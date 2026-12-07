@@ -353,8 +353,8 @@ pub struct Group {
 }
 ```
 
-System-scoped properties (`Topology`) have no handle; they are read off `SonosSystem`
-directly.
+System-wide data such as topology is not a property and has no handle; it is read off
+`SonosSystem` directly.
 
 ## Verification
 

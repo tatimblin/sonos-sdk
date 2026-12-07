@@ -114,7 +114,7 @@ cargo check
 - Only watched pairs emit events, so nothing decodes or fans out work nobody asked for
 - Automatic UPnP subscription management with reference counting
 - Demand-driven subscription lifecycle (subscribes only when properties are watched)
-- Supports Volume, Mute, Bass, Treble, Loudness, PlaybackState, Position, CurrentTrack, GroupVolume, GroupMute, GroupMembership, Topology properties
+- Supports Volume, Mute, Bass, Treble, Loudness, PlaybackState, Position, CurrentTrack, GroupVolume, GroupMute, GroupMembership and more (see `sonos-state/src/property.rs`)
 - Main entry point: `StateManager` with `register_watch()`, `iter()` and `get_property::<P>(speaker_id)`
 
 **sonos-discovery** - Network device discovery
@@ -329,7 +329,7 @@ let subscription = client.subscribe(
 
 ### Adding Reactive Properties (sonos-state)
 1. Define property struct implementing the `Property` trait
-2. Implement `SonosProperty`: `KEY`, `SCOPE` (Speaker/Group/System), `SERVICE`, and
+2. Implement `SonosProperty`: `KEY`, `SCOPE` (Speaker/Group), `SERVICE`, and
    `to_change()`. `to_change()` defaults to `None`, and a property that returns `None`
    updates the store but emits no `ChangeEvent` — override it or the property is
    unwatchable

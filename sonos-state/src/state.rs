@@ -364,8 +364,6 @@ pub struct StateStore {
     pub(crate) groups: HashMap<GroupId, GroupInfo>,
     /// Group properties
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
-    /// System properties
-    pub(crate) system_props: PropertyBag,
     /// Speaker to group mapping for quick lookups
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
     /// Satellite speaker IDs (Invisible="1") from topology
@@ -382,7 +380,6 @@ impl StateStore {
             speaker_props: HashMap::new(),
             groups: HashMap::new(),
             group_props: HashMap::new(),
-            system_props: PropertyBag::new(),
             speaker_to_group: HashMap::new(),
             satellite_ids: HashSet::new(),
             home_theaters: HashMap::new(),
@@ -535,10 +532,6 @@ impl StateStore {
             .entry(group_id.clone())
             .or_insert_with(PropertyBag::new);
         bag.set(value, stamp)
-    }
-
-    fn set_system<P: Property>(&mut self, value: P, stamp: WriteStamp) -> WriteOutcome {
-        self.system_props.set(value, stamp)
     }
 
     /// Update a speaker's IP address in the store. Returns the old IP if changed.
@@ -1136,10 +1129,10 @@ impl StateManager {
         }
 
         // A property with no `PropertyChange` variant cannot be carried in an
-        // event. That is only `Topology` today, which is not watchable through
-        // the SDK, so this is unreachable in practice — but it is a silent
-        // dropped notification if a new watchable property forgets to implement
-        // `to_change`, so it warns rather than returning quietly.
+        // event. Every built-in property has one, so this is unreachable today —
+        // but it is a silent dropped notification if a new watchable property
+        // forgets to implement `to_change`, so it warns rather than returning
+        // quietly.
         let Some(change) = value.to_change() else {
             tracing::warn!(
                 "not emitting a change event for {}: no PropertyChange variant \
@@ -1159,13 +1152,9 @@ impl StateManager {
         for speaker in &topology.speakers {
             store.add_speaker(speaker.clone());
         }
-        for group in &topology.groups {
-            store.add_group(group.clone());
+        for group in topology.groups {
+            store.add_group(group);
         }
-        // `LocalAction`: topology supplied by the caller (a poll result or a
-        // test fixture), not decoded from a NOTIFY. Nothing orders against the
-        // system bag today, but it is stamped for consistency.
-        store.set_system(topology, WriteStamp::now(ChangeSource::LocalAction));
     }
 
     /// Check if initialized with any speakers

@@ -21,7 +21,7 @@ The `KEY` constant is used as the identifier in the state store.
 ```rust
 /// Extended trait for Sonos-specific properties
 pub trait SonosProperty: Property {
-    /// Scope of this property (Speaker, Group, or System)
+    /// Scope of this property (Speaker or Group)
     const SCOPE: Scope;
 
     /// UPnP service this property comes from
@@ -38,9 +38,6 @@ pub enum Scope {
 
     /// Property applies to a speaker group
     Group,
-
-    /// Property is system-wide
-    System,
 }
 ```
 
@@ -50,7 +47,6 @@ pub enum Scope {
 |-------|-------------|----------|
 | `Speaker` | Per-speaker value, independent of grouping | Volume, Mute, Bass, Treble |
 | `Group` | Shared across grouped speakers | GroupVolume (via GroupRenderingControl) |
-| `System` | System-wide, not tied to speakers | ZoneGroupTopology |
 
 ## Complete Property Implementation Pattern
 
