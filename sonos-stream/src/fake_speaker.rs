@@ -19,7 +19,8 @@ pub(crate) enum RenewReply {
 
 /// A scripted speaker on `127.0.0.1:1400`, answering one GENA request per connection.
 ///
-/// A SUBSCRIBE without a `SID` header gets the next SID from `sids`; the first is granted
+/// A SUBSCRIBE without a `SID` header gets the next SID from `sids` (or, once they run out,
+/// a `500` logged as `"SUBSCRIBE UNSCRIPTED"`); the first is granted
 /// `first_grant` seconds and any later one 1800. A RENEW is answered per [`RenewReply`].
 /// An UNSUBSCRIBE gets `200`. Each request is logged as `"METHOD sid"` with the time it
 /// arrived.
@@ -68,8 +69,15 @@ impl FakeSpeaker {
                     }
 
                     let response = match (method.as_str(), &sid, renew) {
+                        ("SUBSCRIBE", None, _) if sids.is_empty() => {
+                            // Answered and logged rather than panicking, so a test that
+                            // counts requests sees an unexpected SUBSCRIBE instead of a
+                            // silently dead speaker thread.
+                            sid = Some("UNSCRIPTED".into());
+                            "HTTP/1.1 500 Internal Server Error\r\n".into()
+                        }
                         ("SUBSCRIBE", None, _) => {
-                            let new_sid = sids.pop_front().expect("unscripted SUBSCRIBE");
+                            let new_sid = sids.pop_front().expect("checked non-empty above");
                             let response = format!(
                                 "HTTP/1.1 200 OK\r\nSID: {new_sid}\r\n\
                                  TIMEOUT: Second-{granted}\r\n"

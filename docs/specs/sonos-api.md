@@ -472,9 +472,13 @@ was created. The timing is one pure function, `renewal_delay(granted, remaining)
 clock reads, so it is unit-tested directly:
 
 - it returns zero once due, once expired, and for a grant of zero;
-- `remaining` is capped at `granted`. More time left than was granted can only mean the wall
-  clock went backwards; the subscription is treated as freshly granted rather than left unrenewed
-  for the size of the jump;
+- `remaining` is capped at `granted`, so one computed delay never exceeds half the grant. More
+  time left than was granted can only mean the wall clock went backwards. The cap does **not**
+  repair that case: `expires_at` is a `SystemTime` that only a renewal moves, so every check sees
+  the same inflated `remaining` and renewal waits until the wall clock catches up, by which time
+  the device may have dropped the SID. Recovery is sonos-stream's resubscribe on 412. Moving
+  expiry to a monotonic clock was considered and not done, since `Instant` does not reliably
+  advance across host sleep either;
 - `TIMEOUT: Second-infinite`, or a missing or malformed header, never reaches it as "infinite":
   soap-client's `granted_timeout` records the *requested* timeout instead, so such a subscription
   is renewed at half of what was asked for. A RENEW the device did not need costs one request.

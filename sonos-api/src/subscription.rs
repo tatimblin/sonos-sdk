@@ -90,9 +90,12 @@ impl SubscriptionState {
 ///
 /// - Returns `Duration::ZERO` when at most `granted / 2` remains, including when nothing
 ///   remains, and for a grant of zero.
-/// - `remaining` is capped at `granted`. More than the grant can only mean the wall clock
-///   went backwards after the subscription was made; the device cannot have granted more
-///   than it said, so the subscription is treated as freshly granted.
+/// - `remaining` is capped at `granted`, so one computed delay is never longer than half
+///   the grant. More than the grant can only mean the wall clock went backwards after the
+///   subscription was made. The cap does not fix that case: `expires_at` is wall-clock time
+///   and only a renewal moves it, so every later check sees the same inflated `remaining`
+///   and renewal waits until the wall clock catches up. If the device drops the SID in the
+///   meantime, the next RENEW fails with 412 and the subscription manager resubscribes.
 fn renewal_delay(granted: Duration, remaining: Duration) -> Duration {
     remaining.min(granted).saturating_sub(granted / 2)
 }
@@ -346,7 +349,7 @@ mod tests {
     fn renewal_delay_edge_cases() {
         // Expired.
         assert_eq!(renewal_delay(secs(1800), Duration::ZERO), Duration::ZERO);
-        // More left than granted: the clock went backwards. Treated as freshly granted.
+        // More left than granted (the wall clock went backwards): capped at half the grant.
         assert_eq!(renewal_delay(secs(60), secs(3600)), secs(30));
         // A zero grant is always due, and does not underflow.
         assert_eq!(
