@@ -13,6 +13,8 @@ pub(crate) enum RenewReply {
     PreconditionFailed,
     /// `200 OK`, granting this many seconds.
     Grant(u32),
+    /// `500 Internal Server Error`: a failure that does not mean the SID is gone.
+    ServerError,
 }
 
 /// A scripted speaker on `127.0.0.1:1400`, answering one GENA request per connection.
@@ -78,6 +80,9 @@ impl FakeSpeaker {
                         }
                         ("SUBSCRIBE", Some(_), RenewReply::PreconditionFailed) => {
                             "HTTP/1.1 412 Precondition Failed\r\n".into()
+                        }
+                        ("SUBSCRIBE", Some(_), RenewReply::ServerError) => {
+                            "HTTP/1.1 500 Internal Server Error\r\n".into()
                         }
                         ("SUBSCRIBE", Some(sid), RenewReply::Grant(secs)) => {
                             format!("HTTP/1.1 200 OK\r\nSID: {sid}\r\nTIMEOUT: Second-{secs}\r\n")

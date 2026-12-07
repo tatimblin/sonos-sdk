@@ -35,6 +35,34 @@ where
     }
 }
 
+/// The wait before retrying a subscription after its first failed renewal or resubscribe.
+const RETRY_BACKOFF_BASE: Duration = Duration::from_secs(2);
+
+/// The longest wait between retries. This matches the fixed 150 s check interval the
+/// renewal loop used before it scheduled by due time, so an unreachable speaker is retried
+/// no more often in steady state than it was then.
+const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(150);
+
+/// How long to wait before retrying a subscription that has failed `failures` times in a row.
+///
+/// Doubles from [`RETRY_BACKOFF_BASE`] and caps at [`RETRY_BACKOFF_MAX`]. A failing
+/// subscription stays due, so without backoff the renewal loop would retry an unplugged
+/// speaker at its 2 s floor for as long as it stayed unplugged. Polling covers the speaker
+/// meanwhile, so retrying faster gains little.
+fn retry_backoff(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    RETRY_BACKOFF_BASE
+        .saturating_mul(1u32 << doublings)
+        .min(RETRY_BACKOFF_MAX)
+}
+
+/// Consecutive failures for one subscription and when it may next be tried.
+#[derive(Debug, Default)]
+struct RetryState {
+    failures: u32,
+    not_before: Option<tokio::time::Instant>,
+}
+
 /// What to do about a subscription whose RENEW failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenewalFailureAction {
@@ -114,6 +142,10 @@ pub struct ManagedSubscriptionWrapper {
 
     /// Number of renewal attempts
     renewal_count: Arc<Mutex<u32>>,
+
+    /// Backoff after failed renewals or resubscribes. Reset by a successful renewal; a
+    /// replacement wrapper starts fresh.
+    retry: std::sync::Mutex<RetryState>,
 }
 
 impl ManagedSubscriptionWrapper {
@@ -131,6 +163,7 @@ impl ManagedSubscriptionWrapper {
             is_polling_active: Arc::new(AtomicBool::new(false)),
             created_at: SystemTime::now(),
             renewal_count: Arc::new(Mutex::new(0)),
+            retry: std::sync::Mutex::new(RetryState::default()),
         }
     }
 
@@ -163,6 +196,45 @@ impl ManagedSubscriptionWrapper {
     /// is inactive. Renewal is due once half the granted timeout has passed.
     pub fn renewal_due_in(&self) -> Option<Duration> {
         self.subscription.renewal_due_in()
+    }
+
+    /// How long until the renewal loop should next try this subscription: when it falls
+    /// due, or when its retry backoff ends, whichever is later. `None` if inactive.
+    fn next_attempt_in(&self) -> Option<Duration> {
+        let due_in = self.renewal_due_in()?;
+        let backoff_left = self
+            .retry_state()
+            .not_before
+            .map(|at| at.saturating_duration_since(tokio::time::Instant::now()))
+            .unwrap_or(Duration::ZERO);
+        Some(due_in.max(backoff_left))
+    }
+
+    /// Whether this subscription is due and not waiting out a retry backoff.
+    fn ready_to_renew(&self) -> bool {
+        self.needs_renewal()
+            && self
+                .retry_state()
+                .not_before
+                .is_none_or(|at| at <= tokio::time::Instant::now())
+    }
+
+    /// Record a failed renewal or resubscribe and push the next attempt back.
+    fn record_failure(&self) {
+        let mut retry = self.retry_state();
+        retry.failures = retry.failures.saturating_add(1);
+        retry.not_before = Some(tokio::time::Instant::now() + retry_backoff(retry.failures));
+    }
+
+    /// Clear the backoff after a successful renewal.
+    fn record_success(&self) {
+        *self.retry_state() = RetryState::default();
+    }
+
+    fn retry_state(&self) -> std::sync::MutexGuard<'_, RetryState> {
+        // Held only for a few field reads or writes, never across an await, so a poisoned
+        // lock can only mean a panic in that code; the state is still usable.
+        self.retry.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether the subscription's lifetime has run out, so the device has dropped the SID.
@@ -469,6 +541,10 @@ impl SubscriptionManager {
 
     /// Check for subscriptions that need renewal and renew them
     ///
+    /// A subscription whose last renewal or resubscribe failed is skipped until its
+    /// backoff ends (see [`retry_backoff`]), so an unreachable speaker is not retried on
+    /// every check.
+    ///
     /// Renewals run concurrently, so a speaker that does not answer costs one timeout
     /// per check rather than one per subscription. The lock is released first, for the
     /// reason given in `remove_subscription`.
@@ -491,7 +567,7 @@ impl SubscriptionManager {
             .read()
             .await
             .values()
-            .filter(|wrapper| wrapper.needs_renewal())
+            .filter(|wrapper| wrapper.ready_to_renew())
             .cloned()
             .collect();
 
@@ -514,6 +590,7 @@ impl SubscriptionManager {
             match result {
                 Ok(()) => {
                     renewed_count += 1;
+                    wrapper.record_success();
                     tracing::debug!(
                         speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
                         service = ?wrapper.speaker_service_pair.service,
@@ -522,6 +599,7 @@ impl SubscriptionManager {
                     );
                 }
                 Err(e) => {
+                    wrapper.record_failure();
                     let action = renewal_failure_action(&e.to_string(), wrapper.is_expired());
                     // Debug either way. A retry may simply succeed next time, and a
                     // resubscribe warns once it has replaced the SID.
@@ -551,8 +629,8 @@ impl SubscriptionManager {
                 Ok(ResubscribeOutcome::Replaced { .. }) => renewed_count += 1,
                 Ok(ResubscribeOutcome::Gone) => {}
                 Err(e) => {
-                    // Retried on the next check: the dead SID stays in place and its next
-                    // RENEW fails the same way. Debug, not warn, because the event detector
+                    // Retried once the backoff (recorded when the RENEW failed) ends: the
+                    // dead SID stays in place and its next RENEW fails the same way. Debug, not warn, because the event detector
                     // notices the silence and polling covers the gap meanwhile.
                     tracing::debug!(
                         speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
@@ -570,15 +648,15 @@ impl SubscriptionManager {
 
     /// How long until the earliest active subscription is due for renewal.
     ///
-    /// Zero if one is already due, which includes one whose last renewal failed. `None`
-    /// when no subscription is active. The renewal loop sleeps this long, within bounds,
+    /// Zero if one is already due. A subscription whose last renewal failed counts from
+    /// the end of its retry backoff instead. `None` when no subscription is active. The renewal loop sleeps this long, within bounds,
     /// between calls to [`Self::check_renewals`].
     pub async fn next_renewal_due_in(&self) -> Option<Duration> {
         self.active_subscriptions
             .read()
             .await
             .values()
-            .filter_map(|wrapper| wrapper.renewal_due_in())
+            .filter_map(|wrapper| wrapper.next_attempt_in())
             .min()
     }
 
@@ -722,6 +800,18 @@ mod tests {
     use crate::fake_speaker::{FakeSpeaker, RenewReply};
 
     #[test]
+    fn test_retry_backoff() {
+        let secs = |n| retry_backoff(n).as_secs();
+        assert_eq!(secs(0), 2);
+        assert_eq!(secs(1), 2);
+        assert_eq!(secs(2), 4);
+        assert_eq!(secs(3), 8);
+        assert_eq!(secs(7), 128);
+        assert_eq!(secs(8), 150);
+        assert_eq!(secs(u32::MAX), 150);
+    }
+
+    #[test]
     fn test_renewal_failure_action() {
         use RenewalFailureAction::{Resubscribe, Retry};
         // The exact text a 412 reaches this crate as.
@@ -762,6 +852,52 @@ mod tests {
     ) -> bool {
         router.route_event(sid.to_string(), String::new()).await;
         rx.try_recv().is_ok()
+    }
+
+    /// A RENEW that fails without meaning the SID is gone is retried, but only after a
+    /// backoff: otherwise the renewal loop, which wakes at its 2 s floor for a due
+    /// subscription, would hammer an unreachable speaker.
+    #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    async fn test_failed_renewal_backs_off_before_retrying() {
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let Some(speaker) = FakeSpeaker::bind(&["uuid:only"], 4, RenewReply::ServerError) else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
+        let manager = SubscriptionManager::new("http://127.0.0.1:1/callback".to_string());
+        let pair = SpeakerServicePair::new("127.0.0.1".parse().unwrap(), Service::AVTransport);
+        let wrapper = manager
+            .create_subscription(RegistrationId::new(1), pair)
+            .await
+            .expect("the fake speaker accepts the SUBSCRIBE");
+        // Past half the 4 s grant, still short of expiry, so a failure is retried rather
+        // than resubscribed.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+
+        assert_eq!(manager.check_renewals().await.expect("check_renewals"), 0);
+        assert_eq!(
+            speaker.requests(),
+            ["SUBSCRIBE uuid:only", "SUBSCRIBE uuid:only"]
+        );
+        assert!(wrapper.needs_renewal(), "the failed RENEW leaves it due");
+
+        // Still due, but inside the backoff: no RENEW is sent, and the loop is told to
+        // sleep until the backoff ends rather than waking at once.
+        manager.check_renewals().await.expect("check_renewals");
+        assert_eq!(
+            speaker.requests().len(),
+            2,
+            "a RENEW inside the backoff must not be sent"
+        );
+        let wait = manager
+            .next_renewal_due_in()
+            .await
+            .expect("the subscription is active");
+        assert!(
+            wait > Duration::from_secs(1),
+            "the loop must wait out the backoff, not wake at once (got {wait:?})"
+        );
     }
 
     /// A speaker that has forgotten the SID answers RENEW with 412. `check_renewals` must
