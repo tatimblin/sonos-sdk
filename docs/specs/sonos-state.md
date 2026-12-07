@@ -209,11 +209,11 @@ manager on demand; `PropertyHandle::watch()` calls it on the first watch
 (`sonos-sdk/src/property/handles.rs:366`). `set_event_manager()` (`src/state.rs:1221`) then
 wires the registry and spawns the worker. Both are set-once, so repeated watches are no-ops.
 
-**Why `fanout` is an `Arc<EventFanout>` and not a channel pair**: `StateManager` is `Clone`
-(`src/state.rs:1290`) and clones share one store and one fan-out. Every `iter()`
-(`src/state.rs:899`) registers a **new subscriber with its own queue** (4.1b), so concurrent
-iterators each receive every event rather than competing over one receiver. A clone never owns
-the worker thread — `_worker` is reset to `None` on clone (`src/state.rs:1306`).
+**Why `fanout` is an `Arc<EventFanout>` and not a channel pair**: the event worker thread
+holds its own `Arc` to the fan-out, the store and the watched set, so it can publish without a
+reference to `StateManager`. Every `iter()` registers a **new subscriber with its own queue**
+(4.1b), so concurrent iterators each receive every event rather than competing over one
+receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManager>`.
 
 **Invariants**:
 - Every speaker in `store.speakers` has a matching `ip_to_speaker` entry, maintained on

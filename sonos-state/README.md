@@ -59,10 +59,10 @@ Watch management:
 - `is_watched(&SpeakerId, property_key) -> bool`
 
 Topology:
-- `add_devices(Vec<Device>)`, `initialize(Topology)`, `is_initialized()`
+- `add_devices(Vec<Device>)`, `initialize(Topology)`
 - `speaker_infos()`, `speaker_info(&SpeakerId)`, `get_speaker_ip(&SpeakerId)`
 - `groups()`, `get_group(&GroupId)`, `get_group_for_speaker(&SpeakerId)`
-- `get_satellite_ids()` / `set_satellite_ids(...)` for bonded surrounds and subs
+- `set_home_theaters(...)`, `satellites(&SpeakerId)` and `get_satellite_ids()` for bonded surrounds and subs
 
 Event iteration:
 - `iter() -> ChangeIterator`

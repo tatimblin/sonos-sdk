@@ -1763,11 +1763,27 @@ mod tests {
     ///
     /// Deliberately does *not* re-key the map itself: ordering is the bug, so
     /// the test must let production decide when filtering happens.
+    ///
+    /// The satellites are bonded to the Basement Playbar, which is the only
+    /// home theater these fixtures have. Their roles do not matter here: only
+    /// their IDs drive the speaker-map filtering.
     fn system_with_satellites(devices: &[Device], satellites: &[&str]) -> SonosSystem {
+        let home_theaters = if satellites.is_empty() {
+            vec![]
+        } else {
+            let bonded = satellites
+                .iter()
+                .map(|id| {
+                    sonos_state::SatelliteMember::new(
+                        SpeakerId::new(*id),
+                        sonos_state::SatelliteRole::Other(String::new()),
+                    )
+                })
+                .collect();
+            vec![(SpeakerId::new("RINCON_PLAYBAR"), bonded)]
+        };
         SonosSystem::from_devices_offline_with_topology(devices.to_vec(), |system| {
-            system
-                .state_manager
-                .set_satellite_ids(satellites.iter().map(|id| SpeakerId::new(*id)).collect());
+            system.state_manager.set_home_theaters(home_theaters);
         })
         .unwrap()
     }
