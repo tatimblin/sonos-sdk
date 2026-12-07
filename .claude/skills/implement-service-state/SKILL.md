@@ -146,19 +146,18 @@ fn decode_new_service(event: &NewServiceState) -> Vec<PropertyChange> {
 Update `decode_event()` to handle the new service:
 
 ```rust
-pub fn decode_event(event: &EnrichedEvent, speaker_id: SpeakerId) -> DecodedChanges {
-    let changes = match &event.event_data {
+pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
+    match &event.event_data {
         EventData::RenderingControl(rc) => decode_rendering_control(rc),
         EventData::AVTransport(avt) => decode_av_transport(avt),
-        EventData::ZoneGroupTopology(zgt) => decode_topology(zgt),
-        // GroupManagement is action-only; group changes surface via
-        // ZoneGroupTopology events. No user-facing properties to decode.
-        EventData::GroupManagement(_) => vec![],
         EventData::GroupRenderingControl(grc) => decode_group_rendering_control(grc),
         EventData::NewService(ns) => decode_new_service(ns),  // Add
-    };
-
-    DecodedChanges { speaker_id, changes }
+        // The event worker hands ZoneGroupTopology to `decode_topology_event`
+        // before it gets here: topology is not a per-speaker property change.
+        // GroupManagement is action-only; group changes surface via
+        // ZoneGroupTopology events. Neither has properties to decode.
+        EventData::ZoneGroupTopology(_) | EventData::GroupManagement(_) => vec![],
+    }
 }
 ```
 
