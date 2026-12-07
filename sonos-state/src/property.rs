@@ -41,8 +41,6 @@ pub enum Scope {
     Speaker,
     /// Property belongs to groups/zones (e.g., group playback state)
     Group,
-    /// Property is system-wide (e.g., topology, alarms)
-    System,
 }
 
 /// Extension trait for Sonos-specific property metadata
@@ -78,11 +76,9 @@ pub trait SonosProperty: Property {
     /// Wrap this value in its [`PropertyChange`] variant, for the change event
     /// payload.
     ///
-    /// Returns `None` for properties that have no variant — currently only
-    /// [`Topology`], which is written wholesale through `initialize()` rather
-    /// than per-property and is not watchable through the SDK. Such a property
-    /// still updates the store; it just cannot be carried in a `ChangeEvent`,
-    /// so no event is emitted for it.
+    /// Returns `None` for a property that has no variant. Every built-in
+    /// property has one. Such a property would still update the store; it just
+    /// could not be carried in a `ChangeEvent`, so no event is emitted for it.
     ///
     /// Defaulted to `None` so adding a property does not silently gain a wrong
     /// payload — a new watchable property must opt in explicitly, and the
@@ -993,23 +989,18 @@ impl GroupMembership {
 }
 
 // ============================================================================
-// System-scoped Properties
+// Topology
 // ============================================================================
 
-/// System-wide topology of all speakers and groups
+/// System-wide topology of all speakers and groups, as handed to
+/// [`StateManager::initialize`](crate::StateManager::initialize).
+///
+/// A plain data type rather than a property: `initialize()` unpacks it into the
+/// speaker and group maps, and nothing stores or watches it whole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Topology {
     pub speakers: Vec<SpeakerInfo>,
     pub groups: Vec<GroupInfo>,
-}
-
-impl Property for Topology {
-    const KEY: &'static str = "topology";
-}
-
-impl SonosProperty for Topology {
-    const SCOPE: Scope = Scope::System;
-    const SERVICE: Service = Service::ZoneGroupTopology;
 }
 
 impl Topology {
@@ -1270,9 +1261,6 @@ mod tests {
     fn test_property_constants() {
         assert_eq!(Volume::KEY, "volume");
         assert_eq!(<Volume as SonosProperty>::SCOPE, Scope::Speaker);
-
-        assert_eq!(Topology::KEY, "topology");
-        assert_eq!(<Topology as SonosProperty>::SCOPE, Scope::System);
     }
 
     #[test]

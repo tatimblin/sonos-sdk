@@ -121,7 +121,6 @@ authoritative for "what changed", the store for "what is true now".
 |  speakers / ip_to_speaker              |                 |
 |  speaker_props: HashMap<SpeakerId, Bag>|                 | blocking recv()
 |  group_props:   HashMap<GroupId, Bag>  |                 |
-|  system_props:  PropertyBag            |                 |
 |  speaker_to_group / satellite_ids      |                 |
 |  PropertyBag = HashMap<TypeId, Box<Any>>  (:545)         |
 +--------------------+-------------------+                 |
@@ -251,7 +250,6 @@ pub struct StateStore {
     pub(crate) speaker_props: HashMap<SpeakerId, PropertyBag>,
     pub(crate) groups: HashMap<GroupId, GroupInfo>,
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
-    pub(crate) system_props: PropertyBag,
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
     pub(crate) satellite_ids: HashSet<SpeakerId>,
 }
@@ -359,20 +357,19 @@ pub trait SonosProperty: Property {
 }
 ```
 
-**Purpose**: `KEY` is the domain-agnostic identifier; `SCOPE` (`Speaker | Group | System`,
+**Purpose**: `KEY` is the domain-agnostic identifier; `SCOPE` (`Speaker | Group`,
 `src/property.rs:39`) and `SERVICE` are the Sonos-specific additions. `SERVICE` is what lets
 `watch()` know which UPnP service to subscribe to from the property type alone, with no lookup
 table to keep in sync. `to_change()` converts a value back into the `PropertyChange` that
 `ChangeEvent` carries; it defaults to `None`, and a property that does not override it cannot
 be announced — `maybe_emit_change()` (`src/state.rs:1098`) warns and drops the notification.
 
-16 types implement `SonosProperty` (`src/property.rs`): `Volume`, `Mute`, `Bass`, `Treble`,
-`Loudness`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable`, `PlaybackState`, `Position`,
-`CurrentTrack`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `GroupMembership`, and `Topology`. `SleepTimer` has
-no decoder arm: AVTransport events carry only `SleepTimerGeneration`, never the remaining
-time, so its value arrives by fetch or local write alone. `Topology` is the one that does not
-override `to_change()`. `GroupInfo` (:580) is a plain data type carried inside `Topology`, not
-a property. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
+Every built-in property implements `SonosProperty` (`src/property.rs`) and overrides
+`to_change()`. `SleepTimer` has no decoder arm: AVTransport events carry only
+`SleepTimerGeneration`, never the remaining time, so its value arrives by fetch or local write
+alone. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
+carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track) and
 `CurrentTrack::source()` applies it to the track URI. Constructors clamp: `Volume::new` caps at 100 (:119), `Bass`/`Treble::new` clamp to
 ±10 (:173, :200), `GroupVolume::new` caps at 100 (:258).
@@ -568,9 +565,9 @@ fn maybe_emit_change<P: SonosProperty>(&self, speaker_id: &SpeakerId, value: &P,
 ```
 
 `SonosProperty::to_change()` maps a typed value to its `PropertyChange` variant. It defaults to
-`None` so a newly added property cannot silently acquire a wrong payload — it must opt in. The
-only property returning `None` today is `Topology`, which is written wholesale by `initialize()`
-and is not watchable; that path warns rather than dropping the notification silently.
+`None` so a newly added property cannot silently acquire a wrong payload — it must opt in. No
+built-in property returns `None`; a new one that forgot to opt in takes the warning path rather
+than dropping the notification silently.
 
 Consumer side:
 
@@ -1469,7 +1466,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | `GroupManagement` decodes to empty | No properties from that service | — | Tracked in `docs/STATUS.md` |
 | Unbounded notification queues, one per subscriber | A never-draining consumer grows memory, and each extra `iter()` adds its own queue plus a `ChangeEvent` clone (~168 bytes, plus heap strings for `CurrentTrack`) per event. Nothing is dropped, which is the intended tradeoff | Drain, or use `try_iter()` per frame; drop iterators you no longer read | Bounded queues with a *detectable* drop policy — a silent drop is exactly what 4.1b rules out |
 | A `ChangeIterator` receives only events emitted after it was created | Taking an iterator after a write misses that write; there is no replay | Subscribe before the writes you want to observe; read current state from `get_property()` | None planned — see 4.1b trade-offs |
-| `system_props` write-only in practice | `Topology` is stored by `initialize()` (`src/state.rs:1128`) but has no public system-scoped getter | Use `groups()` / `speaker_infos()` | Add a system-scope accessor |
 | An empty `ZoneGroupTopology` snapshot cannot express "no groups" | A hypothetical genuine all-groups-dissolved event would be ignored (`src/event_worker.rs:294`) | None needed — Sonos always reports at least one single-member group per speaker | Diff against the previous snapshot instead of replacing |
 | Contained panics drop the event that caused them | A recurring panic silently loses updates for one service while the rest keep working | Watch the `error!` log; the escalated line names the running total | Fix the panicking decode path; there is deliberately no health-check API |
 
@@ -1494,7 +1490,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 |-------------|----------|-----------|--------------|
 | Bounded per-subscriber queues | P1 | Bound memory when a consumer stalls | Choose a *detectable* drop policy |
 | Coalesce notifications per property | P2 | A burst on one property need only wake the consumer once | Timer or dedup on the watched key |
-| System-scope property accessor | P2 | `Topology` is stored but unreachable | — |
 | Decoders for new services | P2 | Follows API/stream layers per `docs/STATUS.md` | `sonos-api`, `sonos-stream` |
 
 ### 15.2 Open Questions

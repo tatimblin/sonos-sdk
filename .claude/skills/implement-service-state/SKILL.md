@@ -51,7 +51,7 @@ impl Property for NewProperty {
 }
 
 impl SonosProperty for NewProperty {
-    const SCOPE: Scope = Scope::Speaker;  // or Group, System
+    const SCOPE: Scope = Scope::Speaker;  // or Group
     const SERVICE: Service = Service::NewService;
 
     // Required for any watchable property. `to_change()` defaults to `None`,
@@ -243,7 +243,6 @@ python .claude/skills/implement-service-state/scripts/analyze_properties.py --co
 |-------|-------------|
 | `Scope::Speaker` | Property is per-speaker (Volume, Mute) |
 | `Scope::Group` | Property applies to speaker group (GroupVolume) |
-| `Scope::System` | Property is system-wide (Topology) |
 
 ## Common Issues
 

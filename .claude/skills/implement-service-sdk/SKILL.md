@@ -115,8 +115,8 @@ use sonos_state::{
 ### Step 5: Add to Speaker or Group Struct
 
 Speaker-scoped properties go on `Speaker` in `sonos-sdk/src/speaker.rs`; group-scoped ones
-go on `Group` in `sonos-sdk/src/group.rs`, aliased to `GroupPropertyHandle`. System-scoped
-properties (`Topology`) have no handle at all — they are read off `SonosSystem`.
+go on `Group` in `sonos-sdk/src/group.rs`, aliased to `GroupPropertyHandle`. System-wide
+data such as topology is not a property and has no handle — it is read off `SonosSystem`.
 
 ```rust
 use crate::property::{
