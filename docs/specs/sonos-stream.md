@@ -98,6 +98,7 @@ src/
 ├── config.rs                 # BrokerConfig - all configuration options
 ├── error.rs                  # Error types hierarchy
 ├── registry.rs               # Speaker/service registration with dedup
+├── fake_speaker.rs           # Test-only scripted speaker on 127.0.0.1:1400
 ├── events/
 │   ├── mod.rs                # Module exports
 │   ├── types.rs              # EnrichedEvent and EventData definitions
@@ -260,9 +261,40 @@ N unreachable subscriptions cost one timeout, not N. `test_stalled_subscribe_doe
 holds a SUBSCRIBE open against a speaker on `127.0.0.1:1400` that never answers, and asserts the
 callback server still answers a NOTIFY.
 
+**Renewal is scheduled from each subscription's grant.** A subscription is due for renewal once
+half the timeout the device granted has passed (`sonos-api`'s `ManagedSubscription`, see its spec;
+900 s into the default 1800 s grant). The renewal loop in `EventBroker` does not tick on a fixed
+interval. Each pass calls `check_renewals`, then asks `SubscriptionManager::next_renewal_due_in`
+for the earliest due time across active subscriptions and sleeps that long, clamped by
+`renewal_check_wait`:
+
+- the **ceiling** is `BrokerConfig::renewal_threshold / 2` (150 s by default), which is also the
+  wait when there are no subscriptions;
+- the **floor** is `RENEWAL_CHECK_FLOOR`, 2 s, so the loop never spins. A grant shorter than
+  about twice the floor can expire before it is renewed; Sonos grants what was asked for
+  (1800 s by default);
+- a ceiling configured below the floor is raised to it rather than panicking in `clamp`.
+
+**Failed renewals back off.** A subscription whose RENEW failed stays due, so without more the
+loop would retry an unreachable speaker at the floor, every 2 s, for as long as it stayed
+unreachable. Each wrapper therefore keeps a private `RetryState`: a failed RENEW (and so a
+failed resubscribe, which always follows one) records a failure and sets the earliest next
+attempt to `retry_backoff(failures)` from now, which doubles from 2 s and caps at 150 s, the
+old fixed check interval. `check_renewals` skips a subscription inside its backoff, and
+`next_renewal_due_in` counts it from the end of the backoff, so the loop sleeps instead of
+waking at the floor. A successful RENEW resets the state; a replacement wrapper from a
+resubscribe starts fresh. Polling covers the speaker while it is unreachable, so the slower
+retry costs only how soon events resume once it is back, at most 150 s.
+
+The sleep is also cut short when `create_subscription` adds a subscription (a private `Notify`
+on the manager, `subscription_added`). Without that, a short grant created while the loop slept
+would not be seen until the ceiling, by which time it had expired. `notify_one` keeps a permit, so
+a subscription added while a check is running wakes the next sleep at once. Previously the loop
+ticked every 150 s against a fixed 300 s margin, so a device granting less than about 300 s could
+see its subscription lapse between ticks, or renewed on every tick.
+
 **A dead SID is replaced, not retried forever.** The renewal loop calls
-`SubscriptionManager::check_renewals`, which RENEWs every subscription inside the renewal
-threshold. A speaker that has forgotten a SID (it rebooted, or the host slept past the timeout)
+`SubscriptionManager::check_renewals`, which RENEWs every subscription that is due. A speaker that has forgotten a SID (it rebooted, or the host slept past the timeout)
 answers every RENEW with `412 Precondition Failed`, so retrying can never succeed; before this,
 such a registration stayed on the polling fallback for the rest of the process. Now a RENEW that
 fails with 412, or fails after the subscription has expired, triggers a resubscribe
@@ -288,8 +320,8 @@ The `EventDetector` is keyed by `RegistrationId`, not SID, so nothing there chan
 SID was dead the detector timed the registration out and started polling; the new subscription's
 initial NOTIFY reaches the processor under the new SID, `get_subscription_by_sid` resolves it to
 the same registration, and `record_event` emits the `PollingAction::Stop`. A failed resubscribe
-is logged at `debug` and retried on the next check, because the dead SID stays in place and its
-next RENEW fails the same way. Resubscribes for different registrations run concurrently; the
+is logged at `debug` and retried once its backoff ends, because the dead SID stays in place and
+its next RENEW fails the same way. Resubscribes for different registrations run concurrently; the
 same registration is never resubscribed twice at once because the renewal loop awaits each
 `check_renewals` before starting the next.
 
@@ -696,7 +728,9 @@ pub struct BrokerConfig {
     pub max_registrations: usize,
     /// Adapt the polling interval to observed change rate (default: true)
     pub adaptive_polling: bool,
-    /// How long before expiry to renew a subscription (default: 300s)
+    /// Upper bound, doubled, on the renewal loop's sleep: it checks at least every
+    /// `renewal_threshold / 2` (default: 300s, so 150s). When renewal falls due is set by
+    /// each subscription's grant, not by this
     pub renewal_threshold: Duration,
     /// Force polling mode — skip UPnP subscriptions entirely (default: false).
     /// Useful for testing firewall fallback behavior without a real firewall
@@ -924,7 +958,7 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
 | Error | Recoverable | Recovery Strategy |
 |-------|-------------|-------------------|
 | `SubscriptionError::CreationFailed` | Yes | Automatic polling fallback |
-| `SubscriptionError::RenewalFailed` | Yes | 412 or expired: resubscribe. Otherwise retried on the next check |
+| `SubscriptionError::RenewalFailed` | Yes | 412 or expired: resubscribe. Otherwise retried after a backoff (2 s doubling to 150 s) |
 | `PollingError::Network` | Yes | Exponential backoff, max 5 retries |
 | `PollingError::TooManyErrors` | No | Task stops, registration remains |
 | `BrokerError::Configuration` | No | Fail fast during initialization |
@@ -950,10 +984,10 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` modules in each source file — 69 tests in total (21
-`#[test]`, 48 `#[tokio::test]`). There is no `tests/` directory. Heaviest: `src/broker.rs` (11),
+**Location**: inline `#[cfg(test)]` modules in each source file — 73 tests in total (23
+`#[test]`, 50 `#[tokio::test]`). There is no `tests/` directory. Heaviest: `src/broker.rs` (13),
 `src/polling/scheduler.rs` (10), `src/registry.rs` (9), `src/events/iterator.rs` (9),
-`src/subscription/event_detector.rs` (8), `src/subscription/manager.rs` (6).
+`src/subscription/manager.rs` (8), `src/subscription/event_detector.rs` (8).
 
 **What to test**:
 - [x] Configuration validation (`src/config.rs`)
@@ -1020,6 +1054,27 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
     the compare-and-swap: a resubscribe whose registration was removed mid-flight cancels the
     new SID instead of storing it; also pins that `remove_subscription` releases its SID from
     the router
+  - `subscription::manager::tests::test_renewal_412_resubscribes_and_swaps_sid` has the fake
+    speaker grant 2 s and waits 1.1 s, past half the grant but short of expiry, so the RENEW is
+    resubscribed on its 412 rather than on expiry
+
+- [x] Renewal scheduling. Each verified to fail with its mechanism reverted:
+  - `broker::tests::test_renewal_check_wait` — the loop sleeps until the earliest due time,
+    no less than `RENEWAL_CHECK_FLOOR` (so an overdue subscription cannot make it spin) and no
+    more than the ceiling; a ceiling below the floor does not panic
+  - `subscription::manager::tests::test_retry_backoff` — the retry wait doubles from 2 s and
+    caps at 150 s
+  - `subscription::manager::tests::test_failed_renewal_backs_off_before_retrying` — a RENEW
+    answered 500 is not resent by an immediate second check, and `next_renewal_due_in` reports
+    the remaining backoff rather than zero. Fails if `check_renewals` ignores the backoff, if
+    `next_renewal_due_in` ignores it, or if the failure is not recorded
+  - `broker::tests::test_renewal_loop_renews_short_grant_before_expiry` — a real broker and a
+    fake speaker that grants 6 s: the first RENEW arrives between 2.5 s and 6 s after the
+    SUBSCRIBE. Fails if renewal is due at once (the old 300 s margin), if the loop sleeps a
+    fixed interval, or if a new subscription does not wake it
+
+`src/fake_speaker.rs` (test-only) holds the scripted `FakeSpeaker` these tests share; its first
+grant and its answer to a RENEW (`412`, or a fresh grant) are set per test.
 
 **Mutation-testing note.** These guards are only meaningful because they drive the real
 call sites. A test that exercises a thin extracted helper directly can pass with the
@@ -1138,7 +1193,7 @@ async fn test_duplicate_detection() {
 | Level | What's Logged | Example |
 |-------|--------------|---------|
 | `error` | Unrecoverable failures | "Failed to create subscription: {}" |
-| `warn` | Recoverable issues | "speaker dropped its event subscription; resubscribed", once per resubscribe, with ip, service, old and new SID. An ordinary failed renewal, and a failed resubscribe, stay at `debug`: both are retried on the next check and polling covers the gap |
+| `warn` | Recoverable issues | "speaker dropped its event subscription; resubscribed", once per resubscribe, with ip, service, old and new SID. An ordinary failed renewal, and a failed resubscribe, stay at `debug`: both are retried after a backoff and polling covers the gap |
 | `info` | Significant lifecycle events | "Starting EventBroker", "Firewall detected" |
 | `debug` | Detailed state transitions | "Event processed: {} {:?}" |
 | `trace` | Full event payloads | XML content (not enabled by default) |
