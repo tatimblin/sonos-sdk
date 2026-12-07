@@ -1552,6 +1552,124 @@ mod tests {
         broker.shutdown().await.expect("shutdown should succeed");
     }
 
+    /// A "speaker" on `127.0.0.1:1400` that accepts a connection and never answers, so a
+    /// SOAP request to it hangs until `release` (or the client's read timeout).
+    ///
+    /// Port 1400 is fixed because the SOAP client always targets it. `None` when that
+    /// port is taken, in which case the caller skips rather than passing vacuously.
+    struct StallingSpeaker {
+        accepted: Option<tokio::sync::oneshot::Receiver<()>>,
+        release: std::sync::mpsc::Sender<()>,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    impl StallingSpeaker {
+        fn bind() -> Option<Self> {
+            let listener = std::net::TcpListener::bind("127.0.0.1:1400").ok()?;
+            let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = accepted_tx.send(());
+                // Hold the connection open, unanswered, until released. Dropping it then
+                // hands the client an immediate EOF so the test does not wait out the
+                // read timeout.
+                let _ = release_rx.recv();
+                drop(stream);
+            });
+            Some(Self {
+                accepted: Some(accepted_rx),
+                release: release_tx,
+                thread,
+            })
+        }
+
+        /// Wait until the request is in flight: the connection has been accepted.
+        async fn wait_for_request(&mut self) {
+            let accepted = self.accepted.take().expect("waited for twice");
+            tokio::time::timeout(Duration::from_secs(5), accepted)
+                .await
+                .expect("the SUBSCRIBE never reached the stalling speaker")
+                .expect("the stalling speaker thread exited before accepting");
+        }
+
+        fn release(self) {
+            let _ = self.release.send(());
+            self.thread
+                .join()
+                .expect("stalling speaker thread panicked");
+        }
+    }
+
+    /// Send a NOTIFY to the callback server and return the response's status line.
+    async fn send_notify(port: u16) -> String {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("callback server should accept connections");
+        let request = "NOTIFY / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n\
+                       NT: upnp:event\r\nNTS: upnp:propchange\r\nSID: uuid:stall-test\r\n\
+                       SEQ: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(request.as_bytes()).await.unwrap();
+
+        let mut status_line = String::new();
+        BufReader::new(stream)
+            .read_line(&mut status_line)
+            .await
+            .unwrap();
+        status_line
+    }
+
+    /// A SUBSCRIBE to a speaker that does not answer must not stop the callback
+    /// server from answering NOTIFYs.
+    ///
+    /// The SUBSCRIBE used to run blocking `ureq` directly inside an `async fn`. On a
+    /// current-thread runtime (what `#[tokio::test]` uses, and what the event worker
+    /// runs) that held the only thread for the SOAP client's full timeout, so the
+    /// callback server, which runs on the same runtime, could not answer any NOTIFY
+    /// for any speaker until the SUBSCRIBE gave up.
+    ///
+    /// The deadline is measured from before the SUBSCRIBE starts: while the thread is
+    /// held, nothing else in this test can run, so only wall-clock time can tell.
+    #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    async fn test_stalled_subscribe_does_not_block_notify_intake() {
+        let Some(mut speaker) = StallingSpeaker::bind() else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no stalling speaker can be bound");
+            return;
+        };
+        let broker = test_broker().await;
+        let callback_port = broker._callback_server.port();
+        let started = std::time::Instant::now();
+
+        let subscribe =
+            broker.register_speaker_service("127.0.0.1".parse().unwrap(), Service::AVTransport);
+        let probe = async {
+            speaker.wait_for_request().await;
+            let status_line = send_notify(callback_port).await;
+            let answered_after = started.elapsed();
+            speaker.release();
+            (status_line, answered_after)
+        };
+        let (registration, (status_line, answered_after)) = tokio::join!(subscribe, probe);
+
+        assert!(
+            status_line.starts_with("HTTP/1.1 "),
+            "the callback server should answer the NOTIFY, got {status_line:?}"
+        );
+        assert!(
+            answered_after < Duration::from_secs(3),
+            "the NOTIFY was answered {answered_after:?} after the SUBSCRIBE started; the \
+             SUBSCRIBE was holding the runtime thread"
+        );
+        registration.expect("a failed SUBSCRIBE falls back to polling, not an error");
+
+        broker.shutdown().await.expect("shutdown should succeed");
+    }
+
     #[test]
     fn test_polling_reason_display() {
         assert_eq!(

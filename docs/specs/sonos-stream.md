@@ -249,6 +249,17 @@ pub struct RegistrationId(u64);
    - Creates a UPnP subscription via SubscriptionManager
    - Evaluates whether to start immediate polling based on firewall status
 
+**GENA calls never run on the caller's runtime thread.** `SonosClient` is blocking `ureq`, so
+`SubscriptionManager` runs every SUBSCRIBE, RENEW and UNSUBSCRIBE through
+`tokio::task::spawn_blocking`, as the polling strategies already do. Run inline, one request to an
+unreachable speaker held the thread for the SOAP client's full connect or read timeout. The
+`sonos-event-manager` worker runs a current-thread runtime that also serves the callback server, so
+that froze NOTIFY intake for every speaker. For the same reason the subscription map's lock is
+released before any network call, and `check_renewals` and `shutdown` run their calls concurrently:
+N unreachable subscriptions cost one timeout, not N. `test_stalled_subscribe_does_not_block_notify_intake`
+holds a SUBSCRIBE open against a speaker on `127.0.0.1:1400` that never answers, and asserts the
+callback server still answers a NOTIFY.
+
 **Duplicate registration is idempotent, and `was_duplicate` is computed under the
 registry's own lock.** `SpeakerServiceRegistry::register_reporting_duplicate` decides the
 duplicate verdict inside the critical section that performs the insert, and
@@ -902,8 +913,8 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` modules in each source file — 63 tests in total (19
-`#[test]`, 44 `#[tokio::test]`). There is no `tests/` directory. Heaviest: `src/broker.rs` (10),
+**Location**: inline `#[cfg(test)]` modules in each source file — 66 tests in total (20
+`#[test]`, 46 `#[tokio::test]`). There is no `tests/` directory. Heaviest: `src/broker.rs` (11),
 `src/polling/scheduler.rs` (10), `src/registry.rs` (9), `src/events/iterator.rs` (9),
 `src/subscription/event_detector.rs` (6).
 
@@ -1076,7 +1087,7 @@ async fn test_duplicate_detection() {
 | Level | What's Logged | Example |
 |-------|--------------|---------|
 | `error` | Unrecoverable failures | "Failed to create subscription: {}" |
-| `warn` | Recoverable issues | "Subscription renewal failed, will retry" |
+| `warn` | Recoverable issues | "Subscription renewal failed, will retry" (currently logged at `debug`; a renewal that never recovers is meant to resubscribe and warn, see the 2026-12-06 roadmap plan) |
 | `info` | Significant lifecycle events | "Starting EventBroker", "Firewall detected" |
 | `debug` | Detailed state transitions | "Event processed: {} {:?}" |
 | `trace` | Full event payloads | XML content (not enabled by default) |
@@ -1169,7 +1180,7 @@ BrokerConfig::firewall_simulation()
 |------------|--------|------------|-------------|
 | `GroupManagementPoller` returns a constant `"{}"` | Polling never surfaces GroupManagement state | None needed — the service is action-only and `sonos-state` ignores its events | Remove the poller, or add Get operations upstream |
 | Single `EventIterator` per broker | Cannot fan out events; `event_iterator()` takes the receiver and later calls fail | Wrap it in your own broadcast, as `sonos-state` does | Consider multi-consumer support |
-| Blocking SOAP client in polling | Occupies a blocking-pool thread per poll | Every poller already wraps its call in `tokio::task::spawn_blocking` | Migrate to an async SOAP client |
+| Blocking SOAP client | Occupies a blocking-pool thread per poll and per SUBSCRIBE/RENEW/UNSUBSCRIBE | Every poller and every `SubscriptionManager` call wraps it in `tokio::task::spawn_blocking` | Migrate to an async SOAP client |
 | **One callback URL for all subscriptions** | A household spanning genuinely different subnets gets a URL only one half can reach; the rest logs a warning and falls back to polling | Polling still delivers state, just less promptly | **Named follow-up**: per-subscription callback URL. `SubscriptionManager::callback_url` is a single `String`, so this needs a signature change from `create_subscription` down. `CallbackServer::local_ip_for_speaker` is the piece to consume. Moot on the current dev network (one flat /22), but multi-subnet households are **not** supported today. |
 
 ### 14.2 Technical Debt

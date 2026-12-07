@@ -98,7 +98,7 @@ src/
 | `lib.rs` | Public API, re-exports from dependencies, prelude module | `pub` |
 | `manager.rs` | SonosEventManager struct and all subscription management logic | `pub` |
 | `timer.rs` | `TeardownTimer`: one thread servicing a deadline-ordered queue of pending teardowns | private |
-| `worker.rs` | Background thread owning the tokio runtime and the `EventBroker` | `pub` |
+| `worker.rs` | Background thread owning the tokio runtime and the `EventBroker`. Commands are handled one at a time on its loop; events are forwarded to the sync channel by a separate task, so a slow command never delays event delivery | `pub` |
 | `iter.rs` | `EventManagerIterator` over the sync event channel | `pub` |
 | `error.rs` | EventManagerError enum and Result type alias | `pub` |
 
@@ -175,7 +175,7 @@ pub(crate) struct TeardownTimer {
 
 **Purpose**: One thread per manager, servicing a deadline-ordered queue of pending teardowns, so that releasing *n* watches costs *n* heap pushes rather than *n* OS threads. An immediate-mode TUI holding ~9 handles at 60 fps produces ~540 releases per second, which is the load this exists to absorb (`src/timer.rs:1-21`).
 
-**Why a dedicated thread rather than the worker's runtime**: the worker runs `new_current_thread`, and the UPnP subscribe path reaches blocking `ureq` calls inside `async fn`s without `spawn_blocking`. One SUBSCRIBE to an unreachable speaker wedges that runtime for the full ~5s connect timeout, during which a `tokio::time::sleep` scheduled on it would not fire; the dedicated thread fires the same teardown at ~50 ms. Teardown timing must be independent of broker health.
+**Why a dedicated thread rather than the worker's runtime**: teardown timing must be independent of broker health. The thread was introduced when the UPnP subscribe path still called blocking `ureq` inside `async fn`s on the worker's `new_current_thread` runtime: one SUBSCRIBE to an unreachable speaker wedged that runtime for the full ~5s connect timeout, during which a `tokio::time::sleep` scheduled on it would not fire, while the dedicated thread fired the same teardown at ~50 ms. `sonos-stream` now runs those calls through `spawn_blocking`, so the runtime no longer wedges, but the thread stays until the manager moves onto `sublease` (see the 2026-12-06 roadmap plan).
 
 **Invariants**:
 - The thread holds only an `Arc<Shared>` and a `WeakUnboundedSender<Command>`, so it borrows no manager state and cannot outlive anything it dereferences. The weak sender is what lets the worker still observe its command channel closing.
@@ -486,7 +486,7 @@ defer it internally, where it can order its own mutations.
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | One shared timer thread | One `std::thread::spawn` per release | ~540 releases/sec on the TUI path made per-release threads the dominant cost: 27.0–28.8 us median release against 2.7–3.2 us. A release is now a mutex, a heap push and a notify |
-| Dedicated OS thread | `tokio::time::sleep` on the worker runtime | The worker is `new_current_thread` and blocks in `ureq`; one SUBSCRIBE to an unreachable speaker wedged it 5,002.7 ms while the dedicated thread fired at 50.4 ms |
+| Dedicated OS thread | `tokio::time::sleep` on the worker runtime | When chosen, the worker's `new_current_thread` runtime blocked in `ureq`: one SUBSCRIBE to an unreachable speaker wedged it 5,002.7 ms while the dedicated thread fired at 50.4 ms. The SUBSCRIBE now runs on the blocking pool, but timing stays independent of broker health |
 | `AtomicBool` claim token, swapped under a mutex | Channel-based cancel; bare `AtomicBool` flag | The swap's return value *is* the claim, which is what makes "exactly one winner" hold. A bare flag cannot order the map mutation against the callback |
 | Registry callback under the pending mutex | `drop(pending)` first; offload to a queue | Ordering the watched-set mutation against `acquire_watch` — see "Callback contract" |
 | `catch_unwind` + in-thread restart loop | Supervisor thread; let it die | A supervisor costs a thread, a join handle, a liveness protocol and a shutdown race with `TeardownTimer::drop`, and buys nothing an in-thread restart does not |
@@ -774,7 +774,7 @@ The crate is thin (bridges sonos-state and sonos-stream), so testing focuses on:
 | Test | What it pins down |
 |------|-------------------|
 | `test_grace_period_cancelled_by_reacquire` | A re-acquire inside the window keeps the subscription |
-| `test_grace_period_fires_after_timeout` | Expiry tears down — and does so while the worker runtime is wedged in `ureq`, which is the timer-independence assertion |
+| `test_grace_period_fires_after_timeout` | Expiry tears down on time while the worker is still servicing a `Subscribe` to an unreachable IP |
 | `test_expiry_then_reacquire_must_resubscribe` | A fired teardown clears its own entry, so the next acquire resubscribes |
 | `test_cancel_then_late_expiry_keeps_subscription` | A claimed teardown firing late does nothing at all |
 | `test_cancel_and_expiry_have_exactly_one_winner` | 500 contended rounds; per-round unregister delta is exactly `usize::from(fired)` |
@@ -834,7 +834,7 @@ use; new tests continue from 6100.
 | `release_watch` (ref count → 0, teardown scheduled) | < 8 us median | 0.92–1.00 us alone and 2.71–3.17 us under the full suite on a cold binary (Apple M-series); 1.71 us on Linux CI | The immediate-mode TUI path runs ~9 handles at 60 fps ≈ 540 releases/sec |
 | First subscription latency | < 500ms | not measured | Includes UPnP network round-trip |
 | Memory per subscription | < 100 bytes | not measured | Support many devices without excessive memory |
-| Teardown latency under a wedged worker | ≈ `GRACE_PERIOD` | ~50 ms | Teardown timing must not depend on broker health, and the worker's runtime can be wedged for the full ~5s `ureq` connect timeout |
+| Teardown latency under a busy worker | ≈ `GRACE_PERIOD` | ~50 ms | Teardown timing must not depend on broker health; the worker can spend the full ~5s `ureq` connect timeout on one `Subscribe` |
 
 `test_immediate_mode_churn_costs_no_threads` (`src/manager.rs:2087`) enforces the median bound
 and reports the measured numbers through `eprintln!`. On Linux it additionally bounds the

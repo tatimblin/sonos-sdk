@@ -13,12 +13,13 @@
 //! creation. Here a release costs a mutex, a heap push and a condvar notify.
 //!
 //! The timer deliberately does **not** live on the event worker's tokio
-//! runtime. That runtime is `new_current_thread`, and the UPnP subscribe path
-//! reaches blocking `ureq` calls inside `async fn`s without `spawn_blocking`.
-//! A single SUBSCRIBE to an unreachable speaker therefore wedges the whole
-//! runtime, and a `tokio::time::sleep` scheduled on it will not fire until the
-//! network I/O returns — which can be seconds, or the socket timeout. Teardown
-//! timing has to be independent of broker health, so it gets its own thread.
+//! runtime: teardown timing has to be independent of broker health, so it gets
+//! its own thread. This was forced on it when the UPnP subscribe path called
+//! blocking `ureq` inside `async fn`s on that `new_current_thread` runtime, so
+//! one SUBSCRIBE to an unreachable speaker wedged the whole runtime and a
+//! `tokio::time::sleep` scheduled on it did not fire until the socket timeout.
+//! `sonos-stream` now runs those calls through `spawn_blocking`; the separate
+//! thread stays until this manager moves onto `sublease`.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;

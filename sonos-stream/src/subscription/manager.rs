@@ -8,17 +8,38 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::{Mutex, RwLock};
+use tokio::task::JoinSet;
 
-use sonos_api::{ManagedSubscription, Service, SonosClient};
+use sonos_api::{ApiError, ManagedSubscription, Service, SonosClient};
 
 use crate::error::{SubscriptionError, SubscriptionResult};
 use crate::registry::{RegistrationId, SpeakerServicePair};
 
+/// Run a blocking GENA call (SUBSCRIBE, RENEW, UNSUBSCRIBE) on tokio's blocking pool.
+///
+/// `SonosClient` speaks blocking `ureq`. Called inline from an `async fn`, one request to
+/// an unreachable speaker holds the calling thread for the SOAP client's full connect or
+/// read timeout. The event worker runs a single-threaded runtime that also serves the
+/// NOTIFY callback server and forwards events, so an inline call froze event delivery for
+/// every speaker, not just the unreachable one. The polling strategies already run their
+/// SOAP calls this way.
+async fn run_blocking<T, F>(call: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::task::spawn_blocking(call).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(join_error) => Err(format!("blocking SOAP task failed: {join_error}")),
+    }
+}
+
 /// Wrapper around ManagedSubscription with additional context for event streaming
 #[derive(Debug)]
 pub struct ManagedSubscriptionWrapper {
-    /// The actual SonosClient subscription
-    subscription: ManagedSubscription,
+    /// The actual SonosClient subscription. Shared so its blocking calls can be moved
+    /// onto the blocking pool, which needs an owned, `'static` handle.
+    subscription: Arc<ManagedSubscription>,
 
     /// Registration ID this subscription belongs to
     registration_id: RegistrationId,
@@ -47,7 +68,7 @@ impl ManagedSubscriptionWrapper {
         speaker_service_pair: SpeakerServicePair,
     ) -> Self {
         Self {
-            subscription,
+            subscription: Arc::new(subscription),
             registration_id,
             speaker_service_pair,
             last_event_time: Arc::new(Mutex::new(None)),
@@ -84,9 +105,10 @@ impl ManagedSubscriptionWrapper {
 
     /// Renew the subscription
     pub async fn renew(&self) -> SubscriptionResult<()> {
-        self.subscription
-            .renew()
-            .map_err(|e| SubscriptionError::RenewalFailed(e.to_string()))?;
+        let subscription = Arc::clone(&self.subscription);
+        run_blocking(move || subscription.renew())
+            .await
+            .map_err(SubscriptionError::RenewalFailed)?;
 
         // Increment renewal count
         let mut count = self.renewal_count.lock().await;
@@ -96,11 +118,14 @@ impl ManagedSubscriptionWrapper {
     }
 
     /// Unsubscribe and clean up
+    ///
+    /// `ManagedSubscription::unsubscribe` marks the subscription inactive before any I/O,
+    /// so the `Drop` that runs when the last handle goes away sends nothing further.
     pub async fn unsubscribe(&self) -> SubscriptionResult<()> {
-        self.subscription
-            .unsubscribe()
-            .map_err(|e| SubscriptionError::NetworkError(e.to_string()))?;
-        Ok(())
+        let subscription = Arc::clone(&self.subscription);
+        run_blocking(move || subscription.unsubscribe())
+            .await
+            .map_err(SubscriptionError::NetworkError)
     }
 
     /// Record that an event was received for this subscription
@@ -165,14 +190,14 @@ impl SubscriptionManager {
         registration_id: RegistrationId,
         pair: SpeakerServicePair,
     ) -> SubscriptionResult<Arc<ManagedSubscriptionWrapper>> {
-        // Convert Service to the format expected by SonosClient (no conversion needed since we're using the same enum)
+        let client = self.sonos_client.clone();
+        let ip = pair.speaker_ip.to_string();
         let service = pair.service;
+        let callback_url = self.callback_url.clone();
 
-        // Create the subscription using SonosClient
-        let subscription = self
-            .sonos_client
-            .subscribe(&pair.speaker_ip.to_string(), service, &self.callback_url)
-            .map_err(|e| SubscriptionError::CreationFailed(e.to_string()))?;
+        let subscription = run_blocking(move || client.subscribe(&ip, service, &callback_url))
+            .await
+            .map_err(SubscriptionError::CreationFailed)?;
 
         // Wrap it with our additional context
         let wrapper = Arc::new(ManagedSubscriptionWrapper::new(
@@ -193,16 +218,16 @@ impl SubscriptionManager {
         &self,
         registration_id: RegistrationId,
     ) -> SubscriptionResult<()> {
-        let mut subscriptions = self.active_subscriptions.write().await;
+        // Release the lock before the network call: event routing looks subscriptions up
+        // by SID under the read lock and must not wait on a speaker that is not answering.
+        let wrapper = self
+            .active_subscriptions
+            .write()
+            .await
+            .remove(&registration_id)
+            .ok_or(SubscriptionError::InvalidState)?;
 
-        if let Some(wrapper) = subscriptions.remove(&registration_id) {
-            // Unsubscribe from the UPnP service
-            wrapper.unsubscribe().await?;
-        } else {
-            return Err(SubscriptionError::InvalidState);
-        }
-
-        Ok(())
+        wrapper.unsubscribe().await
     }
 
     /// Get a subscription by registration ID
@@ -233,35 +258,61 @@ impl SubscriptionManager {
     }
 
     /// Check for subscriptions that need renewal and renew them
+    ///
+    /// Renewals run concurrently, so a speaker that does not answer costs one timeout
+    /// per check rather than one per subscription. The lock is released first, for the
+    /// reason given in `remove_subscription`.
+    ///
+    /// The same SID is never renewed twice at once: each registration has one wrapper,
+    /// and the renewal loop awaits this call before scheduling the next. A renewal can
+    /// overlap an UNSUBSCRIBE for the same SID from `remove_subscription`; the worst
+    /// outcome is the device rejecting the renewal of a SID it has just dropped.
     pub async fn check_renewals(&self) -> SubscriptionResult<usize> {
-        let subscriptions = self.active_subscriptions.read().await;
-        let mut renewed_count = 0;
+        let due: Vec<_> = self
+            .active_subscriptions
+            .read()
+            .await
+            .values()
+            .filter(|wrapper| wrapper.needs_renewal())
+            .cloned()
+            .collect();
 
-        for wrapper in subscriptions.values() {
-            if wrapper.needs_renewal() {
-                match wrapper.renew().await {
-                    Ok(()) => {
-                        renewed_count += 1;
-                        tracing::debug!(
-                            speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
-                            service = ?wrapper.speaker_service_pair.service,
-                            subscription_id = %wrapper.subscription_id(),
-                            "renewed subscription"
-                        );
-                    }
-                    Err(e) => {
-                        // Retried on the next check. If it never recovers the
-                        // event detector notices the silence and falls back to
-                        // polling, so this is not the place to warn.
-                        tracing::debug!(
-                            speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
-                            service = ?wrapper.speaker_service_pair.service,
-                            subscription_id = %wrapper.subscription_id(),
-                            error = %e,
-                            "failed to renew subscription, will retry"
-                        );
-                        // Note: We continue processing other subscriptions even if one fails
-                    }
+        let mut renewals = JoinSet::new();
+        for wrapper in due {
+            renewals.spawn(async move {
+                let result = wrapper.renew().await;
+                (wrapper, result)
+            });
+        }
+
+        let mut renewed_count = 0;
+        while let Some(joined) = renewals.join_next().await {
+            let Ok((wrapper, result)) = joined else {
+                // `renew` reports a failed blocking task as an error rather than
+                // panicking, so a join error here means the task was cancelled.
+                continue;
+            };
+            match result {
+                Ok(()) => {
+                    renewed_count += 1;
+                    tracing::debug!(
+                        speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
+                        service = ?wrapper.speaker_service_pair.service,
+                        subscription_id = %wrapper.subscription_id(),
+                        "renewed subscription"
+                    );
+                }
+                Err(e) => {
+                    // Retried on the next check. If it never recovers the
+                    // event detector notices the silence and falls back to
+                    // polling, so this is not the place to warn.
+                    tracing::debug!(
+                        speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
+                        service = ?wrapper.speaker_service_pair.service,
+                        subscription_id = %wrapper.subscription_id(),
+                        error = %e,
+                        "failed to renew subscription, will retry"
+                    );
                 }
             }
         }
@@ -306,11 +357,25 @@ impl SubscriptionManager {
     }
 
     /// Shutdown all subscriptions
+    ///
+    /// Unsubscribes concurrently, so unreachable speakers cost one timeout in total
+    /// rather than one each.
     pub async fn shutdown(&self) -> SubscriptionResult<()> {
-        let mut subscriptions = self.active_subscriptions.write().await;
+        let drained: Vec<_> = self.active_subscriptions.write().await.drain().collect();
 
-        for (registration_id, wrapper) in subscriptions.drain() {
-            match wrapper.unsubscribe().await {
+        let mut unsubscribes = JoinSet::new();
+        for (registration_id, wrapper) in drained {
+            unsubscribes.spawn(async move {
+                let result = wrapper.unsubscribe().await;
+                (registration_id, wrapper, result)
+            });
+        }
+
+        while let Some(joined) = unsubscribes.join_next().await {
+            let Ok((registration_id, wrapper, result)) = joined else {
+                continue;
+            };
+            match result {
                 Ok(()) => {
                     tracing::debug!(%registration_id, "unsubscribed");
                 }

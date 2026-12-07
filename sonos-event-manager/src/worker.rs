@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use sonos_api::Service;
 use sonos_stream::events::EnrichedEvent;
 use sonos_stream::registry::RegistrationId;
-use sonos_stream::{BrokerConfig, EventBroker};
+use sonos_stream::{BrokerConfig, EventBroker, EventIterator};
 use tokio::sync::mpsc as tokio_mpsc;
 
 /// Commands sent from the sync SonosEventManager to the background worker
@@ -71,7 +71,7 @@ async fn run_event_loop(
     };
 
     // Get event iterator
-    let mut events = match broker.event_iterator() {
+    let events = match broker.event_iterator() {
         Ok(iter) => iter,
         Err(e) => {
             tracing::error!(error = %e, "failed to get event iterator; no events will be delivered");
@@ -82,13 +82,19 @@ async fn run_event_loop(
     // Track registration IDs for each (ip, service) pair
     let mut registration_ids: HashMap<(IpAddr, Service), RegistrationId> = HashMap::new();
 
+    // Events are forwarded on their own task. Handling a command awaits network I/O
+    // (a SUBSCRIBE to an unreachable speaker takes the SOAP client's full timeout), and
+    // when forwarding shared this loop no event reached the sync side until that
+    // command finished. Commands stay on this loop, handled one at a time in arrival
+    // order, which keeps Subscribe and Unsubscribe for the same pair ordered.
+    let mut forwarder = tokio::spawn(forward_events(events, event_tx));
+
     tracing::info!("event worker started");
 
     loop {
         tokio::select! {
             biased;
 
-            // Process commands first (deterministic priority)
             cmd = command_rx.recv() => {
                 match cmd {
                     Some(Command::Subscribe { ip, service }) => {
@@ -135,34 +141,34 @@ async fn run_event_loop(
                     }
                     Some(Command::Shutdown) => {
                         tracing::debug!("worker received shutdown command");
-                        return;
+                        break;
                     }
                     None => {
                         tracing::debug!("command channel closed, shutting down worker");
-                        return;
-                    }
-                }
-            }
-
-            // Forward events to sync channel
-            event = events.next_async() => {
-                match event {
-                    Some(e) => {
-                        if event_tx.send(e).is_err() {
-                            tracing::debug!("event receiver dropped, shutting down worker");
-                            break;
-                        }
-                    }
-                    None => {
-                        tracing::debug!("event stream ended, shutting down worker");
                         break;
                     }
                 }
             }
+
+            // The forwarder only finishes when the event receiver is dropped or the
+            // event stream ends; either way there is nothing left to work for.
+            _ = &mut forwarder => break,
         }
     }
 
+    forwarder.abort();
     tracing::info!("event worker shut down");
+}
+
+/// Forward broker events to the sync channel until either side goes away.
+async fn forward_events(mut events: EventIterator, event_tx: mpsc::Sender<EnrichedEvent>) {
+    while let Some(event) = events.next_async().await {
+        if event_tx.send(event).is_err() {
+            tracing::debug!("event receiver dropped, shutting down worker");
+            return;
+        }
+    }
+    tracing::debug!("event stream ended, shutting down worker");
 }
 
 #[cfg(test)]
