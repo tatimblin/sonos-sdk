@@ -8,4 +8,4 @@ pub mod event_detector;
 pub mod manager;
 
 pub use event_detector::EventDetector;
-pub use manager::{ManagedSubscriptionWrapper, SubscriptionManager};
+pub use manager::{ManagedSubscriptionWrapper, ResubscribeOutcome, SubscriptionManager};

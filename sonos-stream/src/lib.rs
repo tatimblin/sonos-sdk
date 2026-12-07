@@ -72,6 +72,12 @@ pub use registry::{RegistrationId, SpeakerServicePair};
 pub use callback_server::firewall_detection::FirewallStatus;
 pub use sonos_api::Service;
 
+/// Held by every test that binds a fake speaker on `127.0.0.1:1400`. The SOAP client
+/// always targets port 1400, so those tests cannot pick their own port, and run in
+/// parallel all but one would find it taken and skip.
+#[cfg(test)]
+pub(crate) static SPEAKER_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;

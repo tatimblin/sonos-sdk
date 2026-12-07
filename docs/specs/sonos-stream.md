@@ -260,6 +260,39 @@ N unreachable subscriptions cost one timeout, not N. `test_stalled_subscribe_doe
 holds a SUBSCRIBE open against a speaker on `127.0.0.1:1400` that never answers, and asserts the
 callback server still answers a NOTIFY.
 
+**A dead SID is replaced, not retried forever.** The renewal loop calls
+`SubscriptionManager::check_renewals`, which RENEWs every subscription inside the renewal
+threshold. A speaker that has forgotten a SID (it rebooted, or the host slept past the timeout)
+answers every RENEW with `412 Precondition Failed`, so retrying can never succeed; before this,
+such a registration stayed on the polling fallback for the rest of the process. Now a RENEW that
+fails with 412, or fails after the subscription has expired, triggers a resubscribe
+(`renewal_failure_action` decides; any other failure is retried on the next check):
+
+- the fresh SUBSCRIBE runs through `run_blocking` with no lock held;
+- then, under the subscription map's write lock, the new wrapper is swapped in only if the
+  registration still holds the *old* wrapper (`Arc::ptr_eq`). If it was removed or replaced while
+  the SUBSCRIBE was in flight, the new SID is UNSUBSCRIBEd instead and the call reports
+  `ResubscribeOutcome::Gone`;
+- still under that lock, the new SID is registered with the `EventRouter` and the old one
+  unregistered. The manager holds the router (`SubscriptionManager::with_event_router`) for this,
+  which keeps the swap in one place instead of handing swaps back to the broker's loop. Because
+  the swap happens under the map lock, a concurrent `remove_subscription` either runs first (no
+  swap) or sees and releases the new SID; `remove_subscription` therefore unregisters the SID it
+  actually removed, in addition to the one the broker read beforehand;
+- the old wrapper is then UNSUBSCRIBEd, best-effort. That call marks it inactive before any I/O,
+  so its `Drop` never sends a blocking UNSUBSCRIBE from the runtime thread;
+- the new wrapper shares the old one's polling flag (so the fallback stays visible in `stats()`)
+  and starts with `renewal_count` 0, since that counts renewals of one SID.
+
+The `EventDetector` is keyed by `RegistrationId`, not SID, so nothing there changes. While the
+SID was dead the detector timed the registration out and started polling; the new subscription's
+initial NOTIFY reaches the processor under the new SID, `get_subscription_by_sid` resolves it to
+the same registration, and `record_event` emits the `PollingAction::Stop`. A failed resubscribe
+is logged at `debug` and retried on the next check, because the dead SID stays in place and its
+next RENEW fails the same way. Resubscribes for different registrations run concurrently; the
+same registration is never resubscribed twice at once because the renewal loop awaits each
+`check_renewals` before starting the next.
+
 **Duplicate registration is idempotent, and `was_duplicate` is computed under the
 registry's own lock.** `SpeakerServiceRegistry::register_reporting_duplicate` decides the
 duplicate verdict inside the critical section that performs the insert, and
@@ -728,6 +761,8 @@ poll response converge on the same shape before they reach a consumer.
 - **Unregistered**: No registry entry, no subscription, no polling, SID not in EventRouter
 - **Registered/UPnP Only**: Active UPnP subscription, no polling task, EventDetector
   `polling_reason == None`. **Exactly one SID per registration is in the EventRouter.**
+  A resubscribe (see 3.1) keeps this: it registers the new SID and unregisters the old one in
+  the same critical section that swaps the subscription.
   A repeat `register_speaker_service` for an already-registered pair returns the existing
   registration without subscribing again, so it cannot add a second SID and orphan the
   first (see 3.1).
@@ -805,7 +840,8 @@ lock-free-structure dependency: every shared structure here is a `std` collectio
 
 **Error handling**: Network errors trigger polling fallback; device errors logged but not fatal
 
-**Retry strategy**: UPnP subscriptions auto-renew; polling uses exponential backoff on errors
+**Retry strategy**: UPnP subscriptions auto-renew, and a subscription the device has dropped
+(RENEW answered 412, or already expired) is resubscribed; polling uses exponential backoff on errors
 
 ---
 
@@ -888,6 +924,7 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
 | Error | Recoverable | Recovery Strategy |
 |-------|-------------|-------------------|
 | `SubscriptionError::CreationFailed` | Yes | Automatic polling fallback |
+| `SubscriptionError::RenewalFailed` | Yes | 412 or expired: resubscribe. Otherwise retried on the next check |
 | `PollingError::Network` | Yes | Exponential backoff, max 5 retries |
 | `PollingError::TooManyErrors` | No | Task stops, registration remains |
 | `BrokerError::Configuration` | No | Fail fast during initialization |
@@ -913,10 +950,10 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` modules in each source file — 66 tests in total (20
-`#[test]`, 46 `#[tokio::test]`). There is no `tests/` directory. Heaviest: `src/broker.rs` (11),
+**Location**: inline `#[cfg(test)]` modules in each source file — 69 tests in total (21
+`#[test]`, 48 `#[tokio::test]`). There is no `tests/` directory. Heaviest: `src/broker.rs` (11),
 `src/polling/scheduler.rs` (10), `src/registry.rs` (9), `src/events/iterator.rs` (9),
-`src/subscription/event_detector.rs` (6).
+`src/subscription/event_detector.rs` (8), `src/subscription/manager.rs` (6).
 
 **What to test**:
 - [x] Configuration validation (`src/config.rs`)
@@ -969,6 +1006,20 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
     one that matters most. Distinct from the previous test: removing only the backoff guard
     leaves that one passing. Timing-sensitive by nature (it distinguishes "returns at once"
     from "waits ~9s" with a 6s bound), so the timings carry margin on both sides.
+
+- [x] Resubscribe after a dead SID, against a scripted speaker on `127.0.0.1:1400` (skipped,
+      with a message, when the port is taken; tests that bind it hold `SPEAKER_PORT_LOCK`).
+      Each verified to fail with its mechanism reverted:
+  - `subscription::manager::tests::test_renewal_failure_action` — 412 and expiry resubscribe;
+    other failures, and a longer number such as `HTTP 4120`, retry
+  - `subscription::manager::tests::test_renewal_412_resubscribes_and_swaps_sid` — a RENEW
+    answered 412 leads `check_renewals` to SUBSCRIBE again; the registration maps to the new
+    SID, `get_subscription_by_sid` no longer finds the old one, the router forwards the new SID
+    and not the old, the polling flag carries over, and the old SID is UNSUBSCRIBEd
+  - `subscription::manager::tests::test_resubscribe_after_removal_cancels_new_subscription` —
+    the compare-and-swap: a resubscribe whose registration was removed mid-flight cancels the
+    new SID instead of storing it; also pins that `remove_subscription` releases its SID from
+    the router
 
 **Mutation-testing note.** These guards are only meaningful because they drive the real
 call sites. A test that exercises a thin extracted helper directly can pass with the
@@ -1087,13 +1138,11 @@ async fn test_duplicate_detection() {
 | Level | What's Logged | Example |
 |-------|--------------|---------|
 | `error` | Unrecoverable failures | "Failed to create subscription: {}" |
-| `warn` | Recoverable issues | "Subscription renewal failed, will retry" (currently logged at `debug`; a renewal that never recovers is meant to resubscribe and warn, see the 2026-12-06 roadmap plan) |
+| `warn` | Recoverable issues | "speaker dropped its event subscription; resubscribed", once per resubscribe, with ip, service, old and new SID. An ordinary failed renewal, and a failed resubscribe, stay at `debug`: both are retried on the next check and polling covers the gap |
 | `info` | Significant lifecycle events | "Starting EventBroker", "Firewall detected" |
 | `debug` | Detailed state transitions | "Event processed: {} {:?}" |
 | `trace` | Full event payloads | XML content (not enabled by default) |
 
-Note: four call sites in `src/subscription/manager.rs` (renewal and shutdown reporting) still
-use `eprintln!` rather than `tracing`; see §14.2.
 
 ### 11.2 Statistics
 
@@ -1187,7 +1236,6 @@ BrokerConfig::firewall_simulation()
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| `eprintln!` instead of `tracing` | `src/subscription/manager.rs:245`, `:252`, `:310`, `:313` | Low | Replace with `tracing` macros |
 | Error threshold for polling backoff is hardcoded at 5 | `src/polling/scheduler.rs:303` | Low | Move to `BrokerConfig` |
 | `EventParserRegistry` in `sonos-api` is unused here | `src/events/processor.rs` | Low | `EventProcessor` dispatches on a `match`; either adopt the registry or retire it upstream |
 | `EventProcessor` holds `Arc<RwLock<EventProcessorStats>>` but exposes no reset | `src/events/processor.rs:32` | Low | Counters grow for the broker's lifetime |
