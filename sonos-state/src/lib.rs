@@ -75,7 +75,6 @@ pub(crate) mod event_worker;
 
 // Sync-first API
 pub mod iter;
-pub mod speaker;
 pub mod state;
 
 // Error types
@@ -98,41 +97,16 @@ pub use iter::ChangeIterator;
 pub use property::{
     AudioDelay, Bass, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership, GroupMute,
     GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode, PlayMode,
-    PlaybackSource, PlaybackState, Position, Property, Scope, SleepTimer, SonosProperty,
+    PlaybackSource, PlaybackState, Position, Property, SleepTimer, SonosProperty,
     SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
     Topology, Treble, Volume,
 };
 
 // Model types
-pub use model::{GroupId, SatelliteMember, SatelliteRole, SpeakerId, SpeakerInfo};
+pub use model::{GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 
 // Event decoder
 pub use decoder::{decode_topology_event, parse_track_metadata, PropertyChange, TopologyChanges};
 
 // Error types
-pub use error::{Result, StateError};
-
-// ============================================================================
-// Prelude
-// ============================================================================
-
-/// Commonly used types for convenient importing
-pub mod prelude {
-    // Properties
-    pub use crate::property::{
-        Bass, CrossfadeMode, CurrentTrack, GroupMembership, GroupMute, GroupVolume,
-        GroupVolumeChangeable, Loudness, Mute, PlayMode, PlaybackState, Position, Property, Scope,
-        SleepTimer, Topology, Treble, Volume,
-    };
-
-    // Model types
-    pub use crate::model::{GroupId, SpeakerId, SpeakerInfo};
-
-    // State management
-    pub use crate::decoder::PropertyChange;
-    pub use crate::iter::ChangeIterator;
-    pub use crate::state::{ChangeEvent, ChangeSource, StateManager};
-
-    // Error types
-    pub use crate::error::{Result, StateError};
-}
+pub use error::StateError;

@@ -312,7 +312,7 @@ fn position_refresh_target(
 /// 1. Clears existing groups from the store
 /// 2. Adds new groups from the TopologyChanges
 /// 3. Updates GroupMembership for each speaker
-/// 4. Updates boot_seq, speaker IPs, and satellite IDs
+/// 4. Updates boot_seq, speaker IPs, and home theaters
 /// 5. Emits change events for watched GroupMembership properties
 ///
 /// A topology event with no groups is treated as a *partial* event and ignored,
@@ -575,9 +575,7 @@ mod tests {
                 ip_address: "192.168.1.100".parse().unwrap(),
                 port: 1400,
                 model_name: "Test".to_string(),
-                software_version: "1.0".to_string(),
                 boot_seq: 0,
-                satellites: vec![],
             });
         }
 
@@ -618,9 +616,7 @@ mod tests {
                 ip_address: "192.168.1.100".parse().unwrap(),
                 port: 1400,
                 model_name: "Test".to_string(),
-                software_version: "1.0".to_string(),
                 boot_seq: 0,
-                satellites: vec![],
             });
         }
 
@@ -657,9 +653,7 @@ mod tests {
             ip_address: ip.parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            software_version: "1.0".to_string(),
             boot_seq: 0,
-            satellites: vec![],
         }
     }
 

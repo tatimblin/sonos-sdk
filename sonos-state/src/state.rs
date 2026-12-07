@@ -40,11 +40,11 @@ use sonos_event_manager::{SonosEventManager, WatchRegistry};
 use tracing::info;
 
 use crate::decoder::PropertyChange;
+use crate::error::{Result, StateError};
 use crate::event_worker::spawn_state_event_worker;
 use crate::iter::{ChangeIterator, EventFanout};
 use crate::model::{GroupId, SatelliteMember, SpeakerId, SpeakerInfo};
 use crate::property::{GroupInfo, Property, Scope, SonosProperty, Topology};
-use crate::{Result, StateError};
 
 /// Closure type for lazy event manager initialization.
 ///
@@ -803,9 +803,7 @@ impl StateManager {
                 ip_address: ip,
                 port: device.port,
                 model_name: device.model_name.clone(),
-                software_version: "unknown".to_string(),
                 boot_seq: 0,
-                satellites: vec![],
             };
 
             // Update ip_to_speaker mapping
@@ -2092,9 +2090,7 @@ mod tests {
             ip_address: "192.168.1.100".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            software_version: "1.0".to_string(),
             boot_seq: 0,
-            satellites: vec![],
         });
         store.add_group(GroupInfo::new(
             group_id,
@@ -2155,9 +2151,7 @@ mod tests {
             ip_address: "192.168.1.100".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            software_version: "1.0".to_string(),
             boot_seq: 0,
-            satellites: vec![],
         });
         store.add_speaker(SpeakerInfo {
             id: member.clone(),
@@ -2166,9 +2160,7 @@ mod tests {
             ip_address: "192.168.1.101".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            software_version: "1.0".to_string(),
             boot_seq: 0,
-            satellites: vec![],
         });
         store.add_group(GroupInfo::new(
             group_id,
@@ -2203,9 +2195,7 @@ mod tests {
             ip_address: "192.168.1.100".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            software_version: "1.0".to_string(),
             boot_seq: 0,
-            satellites: vec![],
         });
         store.add_speaker(SpeakerInfo {
             id: member.clone(),
@@ -2214,9 +2204,7 @@ mod tests {
             ip_address: "192.168.1.101".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            software_version: "1.0".to_string(),
             boot_seq: 0,
-            satellites: vec![],
         });
         store.add_group(GroupInfo::new(
             group_id,
