@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::SystemTime;
-use tokio::sync::{Mutex, RwLock};
+use std::time::{Duration, SystemTime};
+use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::task::JoinSet;
 
 use callback_server::router::EventRouter;
@@ -159,6 +159,12 @@ impl ManagedSubscriptionWrapper {
         self.subscription.needs_renewal()
     }
 
+    /// How long until the subscription is due for renewal: zero once due, `None` if it
+    /// is inactive. Renewal is due once half the granted timeout has passed.
+    pub fn renewal_due_in(&self) -> Option<Duration> {
+        self.subscription.renewal_due_in()
+    }
+
     /// Whether the subscription's lifetime has run out, so the device has dropped the SID.
     fn is_expired(&self) -> bool {
         self.subscription.expires_at() <= SystemTime::now()
@@ -253,6 +259,10 @@ pub struct SubscriptionManager {
     /// Router to keep in step when a resubscribe replaces a SID, so NOTIFYs for the new
     /// SID are forwarded and the old one is released. `None` outside a broker.
     event_router: Option<Arc<EventRouter>>,
+
+    /// Signalled when a subscription is added, so the renewal loop recomputes its wake
+    /// time instead of sleeping through a short grant it has not seen yet.
+    subscription_added: Notify,
 }
 
 impl SubscriptionManager {
@@ -263,6 +273,7 @@ impl SubscriptionManager {
             callback_url,
             active_subscriptions: Arc::new(RwLock::new(HashMap::new())),
             event_router: None,
+            subscription_added: Notify::new(),
         }
     }
 
@@ -301,6 +312,10 @@ impl SubscriptionManager {
         // Store in our active subscriptions
         let mut subscriptions = self.active_subscriptions.write().await;
         subscriptions.insert(registration_id, Arc::clone(&wrapper));
+        drop(subscriptions);
+        // `notify_one` keeps a permit if the loop is not waiting yet, so a subscription
+        // added while a check is running is not missed.
+        self.subscription_added.notify_one();
 
         Ok(wrapper)
     }
@@ -553,6 +568,25 @@ impl SubscriptionManager {
         Ok(renewed_count)
     }
 
+    /// How long until the earliest active subscription is due for renewal.
+    ///
+    /// Zero if one is already due, which includes one whose last renewal failed. `None`
+    /// when no subscription is active. The renewal loop sleeps this long, within bounds,
+    /// between calls to [`Self::check_renewals`].
+    pub async fn next_renewal_due_in(&self) -> Option<Duration> {
+        self.active_subscriptions
+            .read()
+            .await
+            .values()
+            .filter_map(|wrapper| wrapper.renewal_due_in())
+            .min()
+    }
+
+    /// Resolves when a subscription has been added since the last time this resolved.
+    pub(crate) async fn subscription_added(&self) {
+        self.subscription_added.notified().await;
+    }
+
     /// Record that an event was received for a subscription
     pub async fn record_event_received(&self, subscription_id: &str) {
         if let Some(wrapper) = self.get_subscription_by_sid(subscription_id).await {
@@ -685,6 +719,8 @@ mod tests {
         assert_eq!(stats.polling_active_count, 0);
     }
 
+    use crate::fake_speaker::{FakeSpeaker, RenewReply};
+
     #[test]
     fn test_renewal_failure_action() {
         use RenewalFailureAction::{Resubscribe, Retry};
@@ -703,107 +739,6 @@ mod tests {
 
         // Once expired the SID is gone whatever the error said.
         assert_eq!(renewal_failure_action(transient, true), Resubscribe);
-    }
-
-    /// A scripted speaker on `127.0.0.1:1400`, answering one GENA request per connection.
-    ///
-    /// A SUBSCRIBE without a `SID` header gets the next SID from `sids`; the first is
-    /// granted 60 s, which is inside the 300 s renewal threshold, so it is due for renewal
-    /// at once. A RENEW (a SUBSCRIBE carrying a `SID`) gets `412 Precondition Failed`, as
-    /// from a speaker that rebooted. An UNSUBSCRIBE gets `200`. Each request is logged as
-    /// `"METHOD sid"`.
-    struct FakeSpeaker {
-        log: Arc<std::sync::Mutex<Vec<String>>>,
-        stop: Arc<AtomicBool>,
-        thread: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl FakeSpeaker {
-        /// `None` when port 1400 is taken, in which case the caller skips.
-        fn bind(sids: &[&str]) -> Option<Self> {
-            use std::io::{BufRead, BufReader, Write};
-
-            let listener = std::net::TcpListener::bind("127.0.0.1:1400").ok()?;
-            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let stop = Arc::new(AtomicBool::new(false));
-            let mut sids: std::collections::VecDeque<String> =
-                sids.iter().map(|s| s.to_string()).collect();
-            let mut granted = 60;
-
-            let thread = std::thread::spawn({
-                let log = Arc::clone(&log);
-                let stop = Arc::clone(&stop);
-                move || {
-                    for stream in listener.incoming() {
-                        if stop.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        let Ok(mut stream) = stream else { continue };
-                        let mut reader = BufReader::new(stream.try_clone().unwrap());
-                        let mut method = String::new();
-                        let mut sid = None;
-                        let mut line = String::new();
-                        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                            let trimmed = line.trim_end();
-                            if trimmed.is_empty() {
-                                break;
-                            }
-                            if method.is_empty() {
-                                method = trimmed.split(' ').next().unwrap_or("").to_string();
-                            } else if let Some((name, value)) = trimmed.split_once(':') {
-                                if name.eq_ignore_ascii_case("SID") {
-                                    sid = Some(value.trim().to_string());
-                                }
-                            }
-                            line.clear();
-                        }
-
-                        let response = match (method.as_str(), &sid) {
-                            ("SUBSCRIBE", None) => {
-                                let new_sid = sids.pop_front().expect("unscripted SUBSCRIBE");
-                                let response = format!(
-                                    "HTTP/1.1 200 OK\r\nSID: {new_sid}\r\n\
-                                     TIMEOUT: Second-{granted}\r\n"
-                                );
-                                granted = 1800;
-                                sid = Some(new_sid);
-                                response
-                            }
-                            ("SUBSCRIBE", Some(_)) => "HTTP/1.1 412 Precondition Failed\r\n".into(),
-                            _ => "HTTP/1.1 200 OK\r\n".into(),
-                        };
-                        log.lock()
-                            .unwrap()
-                            .push(format!("{method} {}", sid.as_deref().unwrap_or("-")));
-                        let _ = stream.write_all(
-                            format!("{response}Content-Length: 0\r\nConnection: close\r\n\r\n")
-                                .as_bytes(),
-                        );
-                    }
-                }
-            });
-
-            Some(Self {
-                log,
-                stop,
-                thread: Some(thread),
-            })
-        }
-
-        fn requests(&self) -> Vec<String> {
-            self.log.lock().unwrap().clone()
-        }
-    }
-
-    impl Drop for FakeSpeaker {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::SeqCst);
-            // Wake the blocked `accept` so the thread sees the flag.
-            let _ = std::net::TcpStream::connect("127.0.0.1:1400");
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
     }
 
     /// A manager wired to a router of its own, plus the receiver the router forwards to.
@@ -836,7 +771,13 @@ mod tests {
     #[allow(clippy::print_stderr)] // reports a skip under --nocapture
     async fn test_renewal_412_resubscribes_and_swaps_sid() {
         let _port = crate::SPEAKER_PORT_LOCK.lock().await;
-        let Some(speaker) = FakeSpeaker::bind(&["uuid:first", "uuid:second"]) else {
+        // A 2 s grant is due for renewal after 1 s and still 1 s short of expiry, so the
+        // RENEW below is resubscribed on its 412 alone, not on expiry.
+        let Some(speaker) = FakeSpeaker::bind(
+            &["uuid:first", "uuid:second"],
+            2,
+            RenewReply::PreconditionFailed,
+        ) else {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
@@ -849,9 +790,11 @@ mod tests {
             .await
             .expect("the fake speaker accepts the SUBSCRIBE");
         assert_eq!(first.subscription_id(), "uuid:first");
+        assert!(!first.needs_renewal(), "a fresh 2 s grant is not due yet");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         assert!(
-            first.needs_renewal(),
-            "precondition: a 60s grant is due at once"
+            first.needs_renewal() && !first.is_expired(),
+            "precondition: past half the grant, short of expiry"
         );
         // The broker registers each new SID with the router; do the same.
         router.register("uuid:first".to_string()).await;
@@ -904,7 +847,11 @@ mod tests {
     #[allow(clippy::print_stderr)] // reports a skip under --nocapture
     async fn test_resubscribe_after_removal_cancels_new_subscription() {
         let _port = crate::SPEAKER_PORT_LOCK.lock().await;
-        let Some(speaker) = FakeSpeaker::bind(&["uuid:first", "uuid:second"]) else {
+        let Some(speaker) = FakeSpeaker::bind(
+            &["uuid:first", "uuid:second"],
+            60,
+            RenewReply::PreconditionFailed,
+        ) else {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };

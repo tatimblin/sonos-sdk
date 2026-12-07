@@ -209,7 +209,8 @@ pub struct ManagedSubscription {
 **Invariants**:
 - `sid` is a valid UPnP subscription ID returned by the device
 - `state.active` is `false` after `unsubscribe()` or `drop()`
-- Renewal must happen before `expires_at` to maintain subscription
+- Renewal must happen before `expires_at` to maintain subscription; it falls due once half the
+  granted timeout has passed (see 4.3)
 
 **Ownership**: Created by `SonosClient`, owned by users. `Drop` implementation sends unsubscribe request.
 
@@ -279,7 +280,7 @@ pub struct ManagedSubscription {
 └──────────────────┘     └──────────────────┘     └──────────────────┘
        │                        │                        │
        ▼                        ▼                        ▼
-  client.rs:191            services/events.rs:52   subscription.rs:72-99
+  client.rs:191            services/events.rs:52   subscription.rs:102-129
 ```
 
 **Step-by-step**:
@@ -294,7 +295,7 @@ pub struct ManagedSubscription {
    `&SoapClient` and implement neither operation trait — the UPnP subscription verbs are not
    SOAP actions.
 
-3. **Managed Subscription** (`src/subscription.rs:72`): `ManagedSubscription::create()` — which
+3. **Managed Subscription** (`src/subscription.rs:102`): `ManagedSubscription::create()` — which
    is `pub(crate)`, so the client is the only way in — stores the SID, calculates expiration,
    and returns the managed wrapper.
 
@@ -451,15 +452,37 @@ if subscription.needs_renewal() {
 ```
 
 **Implementation** (`src/subscription.rs:47`):
-- `create()` (`:72`, `pub(crate)`) executes the subscribe operation and stores the SID
-- `renew()` (`:183`) sends the renewal request and updates the expiration
-- `unsubscribe()` (`:220`) ends it explicitly; `Drop` (`:237`) does the same on a best-effort
+- `create()` (`:102`, `pub(crate)`) executes the subscribe operation and stores the SID
+- `renew()` (`:229`) sends the renewal request and updates the expiration
+- `unsubscribe()` (`:266`) ends it explicitly; `Drop` (`:283`) does the same on a best-effort
   basis
 
 Both `renew()` and `unsubscribe()` take `&self`, not `&mut self` — the mutable state lives
 behind an `Arc<Mutex<SubscriptionState>>` (`:55`), so a subscription can be renewed from a
-shared handle. The read-only accessors are `subscription_id()` (`:122`), `is_active()` (`:127`),
-`needs_renewal()` (`:136`), `time_until_renewal()` (`:144`) and `expires_at()` (`:167`).
+shared handle. The read-only accessors are `subscription_id()` (`:152`), `is_active()` (`:157`),
+`needs_renewal()` (`:167`), `time_until_renewal()` (`:178`), `renewal_due_in()` (`:205`) and
+`expires_at()` (`:213`).
+
+**Renewal is due at half the granted timeout.** The grant is the `TIMEOUT` the device returned
+on the last SUBSCRIBE or RENEW (`SubscriptionState::timeout_seconds`), and the subscription is due
+once at most half of it remains: 900 s into the default 1800 s grant. This is the GENA convention,
+and it leaves the second half for a failed or slow renewal to be retried before the device drops
+the SID. It replaced a fixed 300 s margin, which made any grant of 300 s or less due the moment it
+was created. The timing is one pure function, `renewal_delay(granted, remaining)` (`:96`), with no
+clock reads, so it is unit-tested directly:
+
+- it returns zero once due, once expired, and for a grant of zero;
+- `remaining` is capped at `granted`. More time left than was granted can only mean the wall
+  clock went backwards; the subscription is treated as freshly granted rather than left unrenewed
+  for the size of the jump;
+- `TIMEOUT: Second-infinite`, or a missing or malformed header, never reaches it as "infinite":
+  soap-client's `granted_timeout` records the *requested* timeout instead, so such a subscription
+  is renewed at half of what was asked for. A RENEW the device did not need costs one request.
+
+`needs_renewal()` and `time_until_renewal()` are built on it and keep their contracts:
+`time_until_renewal()` still returns the time until *expiry*, and only once renewal is due.
+`renewal_due_in()` is the forward-looking form, `Some(ZERO)` when due and `None` when inactive,
+for a loop that wants to sleep until the next renewal rather than poll.
 
 ### 4.4 Feature: Service-Specific Event Parsing
 
@@ -819,7 +842,7 @@ pub enum ValidationError {
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` modules in each source file — 218 tests in total, and no
+**Location**: inline `#[cfg(test)]` modules in each source file — 221 tests in total, and no
 `tests/` directory. Heaviest: `src/services/rendering_control/operations.rs` (36),
 `src/services/av_transport/operations.rs` (32),
 `src/services/group_rendering_control/operations.rs` (23),
@@ -832,6 +855,12 @@ pub enum ValidationError {
 - [x] Error type conversions
 - [x] Service info retrieval
 - [x] Event XML parsing
+- [x] Subscription renewal timing (`src/subscription.rs`): `renewal_is_due_at_half_the_grant`
+  and `renewal_delay_edge_cases` drive the pure `renewal_delay` (grants of 1800 s, 60 s, 1 s and
+  0; nothing remaining; more remaining than granted); `needs_renewal_flips_at_half_the_grant`
+  builds a `ManagedSubscription` in-crate, without a network call, and checks it either side of
+  half a 60 s grant. Each fails with its mechanism reverted (the 300 s margin back, or the cap on
+  `remaining` removed)
 
 **Example** (`src/services/av_transport/operations.rs:802-822`):
 ```rust

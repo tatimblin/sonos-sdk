@@ -139,7 +139,7 @@ let config = BrokerConfig::default()
 | `max_cached_device_states` | 100 | Cap on that cache |
 | `max_registrations` | 1000 | Cap on speaker/service registrations |
 | `adaptive_polling` | `true` | Scale poll interval with change frequency |
-| `renewal_threshold` | 5min | How far ahead of expiry to renew a subscription |
+| `renewal_threshold` | 5min | The renewal loop checks at least every half of this. Renewal itself falls due at half each subscription's granted timeout |
 | `force_polling_mode` | `false` | Skip UPnP entirely; simulates a blocking firewall |
 
 `BrokerConfig::fast_polling()` is a preset with shorter intervals for tests.

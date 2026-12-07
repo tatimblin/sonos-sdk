@@ -7,6 +7,7 @@
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -66,6 +67,25 @@ impl std::fmt::Display for PollingReason {
             PollingReason::ForcedPolling => write!(f, "forced polling"),
         }
     }
+}
+
+/// The shortest the renewal loop sleeps between checks.
+///
+/// A subscription whose renewal failed stays due, so without a floor the loop would
+/// spin on it. A failed RENEW, and a failed resubscribe, are retried once per floor.
+const RENEWAL_CHECK_FLOOR: Duration = Duration::from_secs(2);
+
+/// How long the renewal loop sleeps before its next check.
+///
+/// `next_due` is how long until the earliest active subscription is due for renewal
+/// (`None` when there is none). The wait is clamped to `[RENEWAL_CHECK_FLOOR, ceiling]`.
+/// The ceiling is `BrokerConfig::renewal_threshold / 2` and also covers the case of no
+/// subscriptions. If `ceiling` is below the floor, the floor wins.
+fn renewal_check_wait(next_due: Option<Duration>, ceiling: Duration) -> Duration {
+    let ceiling = ceiling.max(RENEWAL_CHECK_FLOOR);
+    next_due
+        .unwrap_or(ceiling)
+        .clamp(RENEWAL_CHECK_FLOOR, ceiling)
 }
 
 /// Main EventBroker that coordinates all components
@@ -541,18 +561,18 @@ impl EventBroker {
     }
 
     /// Start subscription renewal monitoring
+    ///
+    /// Each pass renews whatever is due, then sleeps until the earliest subscription
+    /// falls due (see [`renewal_check_wait`]), or until a new subscription is added,
+    /// whichever comes first.
     async fn start_subscription_renewal_monitoring(&mut self) {
         let subscription_manager = Arc::clone(&self.subscription_manager);
-        let renewal_threshold = self.config.renewal_threshold;
+        let ceiling = self.config.renewal_threshold / 2;
 
         let task = tokio::spawn(async move {
             debug!("starting subscription renewal monitoring");
 
-            let mut interval = tokio::time::interval(renewal_threshold / 2); // Check twice as often as threshold
-
             loop {
-                interval.tick().await;
-
                 match subscription_manager.check_renewals().await {
                     Ok(renewed_count) => {
                         if renewed_count > 0 {
@@ -565,6 +585,13 @@ impl EventBroker {
                             "Error during subscription renewal check"
                         );
                     }
+                }
+
+                let wait =
+                    renewal_check_wait(subscription_manager.next_renewal_due_in().await, ceiling);
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = subscription_manager.subscription_added() => {}
                 }
             }
         });
@@ -1051,7 +1078,6 @@ impl std::fmt::Display for BrokerStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn test_broker_creation() {
@@ -1671,6 +1697,89 @@ mod tests {
         registration.expect("a failed SUBSCRIBE falls back to polling, not an error");
 
         broker.shutdown().await.expect("shutdown should succeed");
+    }
+
+    #[test]
+    fn test_renewal_check_wait() {
+        let ceiling = Duration::from_secs(150);
+        // Sleep until the earliest subscription falls due.
+        assert_eq!(
+            renewal_check_wait(Some(Duration::from_secs(30)), ceiling),
+            Duration::from_secs(30)
+        );
+        // Due now, or overdue after a failed renewal: retry at the floor, not in a spin.
+        assert_eq!(
+            renewal_check_wait(Some(Duration::ZERO), ceiling),
+            RENEWAL_CHECK_FLOOR
+        );
+        // Never longer than the ceiling, with or without subscriptions.
+        assert_eq!(
+            renewal_check_wait(Some(Duration::from_secs(900)), ceiling),
+            ceiling
+        );
+        assert_eq!(renewal_check_wait(None, ceiling), ceiling);
+        // A ceiling configured below the floor does not panic; the floor wins.
+        assert_eq!(
+            renewal_check_wait(None, Duration::from_millis(10)),
+            RENEWAL_CHECK_FLOOR
+        );
+    }
+
+    /// The renewal loop must renew a short grant before it expires: neither at once
+    /// (half the grant has not passed) nor after a fixed check interval far longer than
+    /// the grant. A subscription made while the loop sleeps must wake it, or the loop
+    /// would not learn of the short grant until its ceiling, 150 s by default.
+    #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    async fn test_renewal_loop_renews_short_grant_before_expiry() {
+        use crate::fake_speaker::{FakeSpeaker, RenewReply};
+
+        const GRANT: u32 = 6;
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let Some(speaker) = FakeSpeaker::bind(&["uuid:short"], GRANT, RenewReply::Grant(GRANT))
+        else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
+        // Default renewal_threshold, so the loop's ceiling is 150 s.
+        let broker = test_broker().await;
+        // Let the loop run its first check and go to sleep before subscribing.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        broker
+            .register_speaker_service("127.0.0.1".parse().unwrap(), Service::AVTransport)
+            .await
+            .expect("registration");
+
+        let subscribes = || -> Vec<std::time::Instant> {
+            speaker
+                .timed_requests()
+                .into_iter()
+                .filter(|(_, r)| r == "SUBSCRIBE uuid:short")
+                .map(|(at, _)| at)
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(u64::from(GRANT) + 2);
+        while subscribes().len() < 2 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        broker.shutdown().await.expect("shutdown");
+
+        let times = subscribes();
+        assert!(
+            times.len() >= 2,
+            "no RENEW within {GRANT} s grant: {:?}",
+            speaker.requests()
+        );
+        let renewed_after = times[1] - times[0];
+        assert!(
+            renewed_after >= Duration::from_millis(2500),
+            "renewed {renewed_after:?} after SUBSCRIBE, before half the {GRANT} s grant"
+        );
+        assert!(
+            renewed_after < Duration::from_secs(u64::from(GRANT)),
+            "renewed {renewed_after:?} after SUBSCRIBE, after the {GRANT} s grant expired"
+        );
     }
 
     #[test]

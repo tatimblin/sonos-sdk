@@ -79,6 +79,9 @@ pub use sonos_api::Service;
 pub(crate) static SPEAKER_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
+mod fake_speaker;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -60,7 +60,10 @@ pub struct BrokerConfig {
     /// Default: true
     pub adaptive_polling: bool,
 
-    /// Threshold for subscription renewal (time before expiration)
+    /// Caps the renewal loop's sleep at half this value, so it checks at least that
+    /// often (150 s by default). The loop otherwise sleeps until the earliest
+    /// subscription is due, which is once half of that subscription's granted timeout
+    /// has passed; this value no longer decides when renewal is due.
     /// Default: 5 minutes
     pub renewal_threshold: Duration,
 
