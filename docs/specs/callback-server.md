@@ -287,27 +287,27 @@ request.
 
 ```
 ┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   new()      │────▶│ find_port()  │────▶│ detect_ip()  │────▶│ start_server │
+│   new()      │────▶│ bind_port()  │────▶│ detect_ip()  │────▶│ start_server │
 │   Entry      │     │ 3400-3500    │     │ enumerate    │     │ axum::serve  │
 └──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
        │                    │                    │                    │
        ▼                    ▼                    ▼                    ▼
-  new()            find_available_port  detect_local_ip     start_server
+  new()            bind_in_range        detect_local_ip     start_server
                                         (usable_interfaces
                                          + preferred_local_ip)
 ```
 
 **Step-by-step**:
 
-1. **Port Discovery** (`find_available_port`/`is_port_available`): Iterates through port range, attempts TCP bind to find available port.
+1. **Port Binding** (`bind_in_range`): Binds each port in the range in order with `tokio::net::TcpListener::bind` and keeps the first listener that succeeds. That listener is the one the server serves on; see §4.2 for why there is no separate availability probe.
 
 2. **IP Detection** (`detect_local_ip`): Enumerates IPv4 interfaces via `if-addrs` and picks one with `preferred_local_ip`. See §4.5 for why this is not a route probe and why the interface netmask matters.
 
 3. **URL Construction** (`new`): Combines IP and port into `http://ip:port` format.
 
-4. **Server Spawn** (`start_server`): Spawns a tokio task running `axum::serve(listener, app).with_graceful_shutdown(..)`. The router is a single `.fallback(handle_notify)` — `fallback` is what makes the path arbitrary, since the SID header rather than the URL is the routing key.
+4. **Server Spawn** (`start_server`): Spawns a tokio task running `axum::serve(listener, app).with_graceful_shutdown(..)` on the listener bound in step 1. The router is a single `.fallback(handle_notify)` — `fallback` is what makes the path arbitrary, since the SID header rather than the URL is the routing key.
 
-5. **Ready Signal** (`ready_tx`/`ready_rx`): Server signals readiness via channel before `new()` returns, ensuring the server is actually listening. The signal is sent immediately after `TcpListener::bind` returns, because the socket is accepting from that point — so a caller may subscribe knowing events have somewhere to land. If `bind` fails, `ready_tx` is dropped instead, and `new()` reports "Server failed to start" rather than handing back a server nothing can reach.
+5. **Readiness**: no ready signal is needed. The socket is listening as soon as `bind` returns in step 1, before the task is spawned, so connections queue in its backlog even before the task first polls `accept`. Once `new()` returns, a caller may subscribe knowing events have somewhere to land. (An earlier version bound inside the spawned task and waited on a `ready_tx`/`ready_rx` channel; that channel existed only because the bind happened after `new()` had already chosen the port.)
 
 ### 3.3 Secondary Flow: Firewall Detection
 
@@ -444,27 +444,34 @@ Automatic selection eliminates manual port configuration.
 
 #### How
 
-Sequential scan from start to end of range, attempting TCP bind on each (`is_port_available`). First successful bind wins. The bound listener is immediately dropped (just testing availability), then axum binds to the same port.
+Sequential scan from start to end of range, binding each port on `0.0.0.0` once. The first listener that binds is kept and handed to `axum::serve`; a failed bind on one port moves on to the next. If every port fails, `new()` returns "No available port found in range {start}-{end}".
 
 ```rust
-fn find_available_port(start: u16, end: u16) -> Option<u16> {
-    (start..=end).find(|&port| Self::is_port_available(port))
-}
-
-fn is_port_available(port: u16) -> bool {
-    TcpListener::bind(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)),
-        port,
-    ))
-    .is_ok()
+async fn bind_in_range(start: u16, end: u16) -> Option<(tokio::net::TcpListener, u16)> {
+    for port in start..=end {
+        match tokio::net::TcpListener::bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port)).await {
+            Ok(listener) => return Some((listener, port)),
+            Err(e) => trace!(port, error = %e, "callback port unavailable, trying next"),
+        }
+    }
+    None
 }
 ```
+
+**Why bind once rather than probe then bind**: the previous implementation probed with a
+throwaway `std::net::TcpListener`, dropped it, and bound the port again inside the spawned
+server task. Between the two binds another process, or a second `CallbackServer::new` in
+the same process, could take the port; the second bind then failed and `new()` returned
+"Server failed to start" even though other ports in the range were free. Binding is the only
+availability check that cannot go stale, so the listener that proves the port free is the
+one that serves it. `test_concurrent_creation_gets_distinct_ports` pins this.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | Sequential scan | Random selection within range | Predictable behavior; random could theoretically never find port in pathological case |
+| Keep the listener that bound | Probe with a throwaway listener, then rebind | A probe's answer is stale the moment its listener drops; two concurrent `new()` calls both saw the same port free |
 | Small range (100 ports) | Large range or ephemeral | Keeps ports in expected range for firewall rules; 100 is plenty for typical use |
 
 ### 4.3 Feature: Per-Device Firewall Detection
@@ -767,7 +774,6 @@ The crate uses string-based errors for simplicity:
 // Server creation errors (returned from CallbackServer::new)
 "No available port found in range {}-{}"  // Port exhaustion
 "Failed to detect local IP address"       // Network detection failure
-"Server failed to start"                  // Ready signal not received
 ```
 
 HTTP-level errors are one enum, `NotifyRejection`, used as `NotifyRequest`'s
@@ -841,8 +847,9 @@ The callback server emphasizes integration tests because the core value is HTTP 
 **Location**: Inline `#[cfg(test)]` modules in each source file
 
 **What to test**:
-- [x] Port availability detection
-- [x] Port range scanning
+- [x] Concurrent `new()` on one narrow range both succeed on distinct ports (`test_concurrent_creation_gets_distinct_ports`) — fails deterministically under probe-then-bind
+- [x] A taken port is skipped, not fatal (`test_skips_taken_port_in_range`)
+- [x] Whole range taken yields the port-exhaustion error (`test_whole_range_taken_is_an_error`)
 - [x] Local IP detection
 - [x] Subnet containment across a **/22** (`test_selects_interface_across_22_subnet`) — the load-bearing case; fails under a /24 assumption (§4.5)
 - [x] Interface selection among several candidates, most-specific prefix on overlap (`test_selects_interface_on_target_subnet`)
@@ -942,6 +949,15 @@ to bind it, failing with "Address already in use". Separate `CARGO_TARGET_DIR`s 
 not help, because the contended resource is the host's port space, not the build
 directory. Verified with four simultaneous `cargo test` invocations: zero
 collisions.
+
+The three port-selection tests need a *block* of consecutive ports, which
+`free_port_block(len)` in `src/server.rs` provides. It draws from 20000-30999, below
+every OS ephemeral range, because a block taken from the ephemeral range does not stay
+free: macOS hands out ephemeral ports sequentially, so the neighbouring tests' `bind(0)`
+calls landed inside the block and broke the concurrency test in most runs. Blocks
+are disjoint within a process (an atomic offset), start at a PID-derived base so
+concurrent `cargo test` runs begin in different places, and are checked free by holding
+the whole block at once.
 
 ---
 
@@ -1116,7 +1132,8 @@ The crate uses structured `tracing` events:
 
 | Level | What's Logged |
 |-------|--------------|
-| `info` | Server startup and bound address |
+| `info` | Server startup and bound port |
+| `trace` (startup) | Each port in the range that failed to bind, with the error |
 | `debug` | Incoming request details (method, path, body size, headers), event buffering, pending-buffer eviction, replay on register |
 | `trace` | Event XML body — truncated to `TRACE_PREVIEW_BYTES` via `preview()` when longer |
 | `error` | Invalid headers, oversized bodies (with the limit), firewall detection results |
