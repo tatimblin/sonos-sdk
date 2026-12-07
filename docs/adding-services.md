@@ -289,13 +289,11 @@ Then wire it into `decode_event`, and add the arms `PropertyChange::key()` and
 `PropertyChange::service()` need:
 
 ```rust
-pub fn decode_event(event: &EnrichedEvent, speaker_id: SpeakerId) -> DecodedChanges {
-    let changes = match &event.event_data {
+pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
+    match &event.event_data {
         // ... existing ...
         EventData::NewService(ns) => decode_new_service(ns),
-    };
-
-    DecodedChanges { speaker_id, changes }
+    }
 }
 ```
 

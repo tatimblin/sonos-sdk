@@ -176,7 +176,7 @@ def check_state_layer(service_name: str) -> dict:
 
         # Check for a decoder function. Match on the State type the function
         # takes rather than on its name -- decoder names are abbreviated
-        # (ZoneGroupTopology is decoded by `decode_topology`), so a
+        # (ZoneGroupTopology is decoded by `decode_topology_event`), so a
         # name-derived lookup misses real decoders.
         if re.search(rf'fn decode_\w+\([^)]*&{service_name}State\b', content):
             status["decoder"] = True
