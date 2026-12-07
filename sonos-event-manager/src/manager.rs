@@ -1363,10 +1363,11 @@ mod tests {
     }
 
     /// Also guards timer independence: `acquire_watch` queues a `Subscribe`
-    /// for an unreachable IP, and the worker's current-thread runtime blocks
-    /// inside `ureq` servicing it. The teardown must still fire on time, which
-    /// it only does because the timer has its own thread. An earlier attempt
-    /// that slept on the worker runtime failed exactly here.
+    /// for an unreachable IP, and the worker spends the SOAP timeout servicing
+    /// it. The teardown must still fire on time. An earlier attempt that slept
+    /// on the worker runtime failed here back when that `Subscribe` blocked the
+    /// runtime thread inside `ureq`; it now runs on the blocking pool, but the
+    /// timer keeps its own thread so teardown never depends on broker health.
     #[test]
     fn test_grace_period_fires_after_timeout() {
         let config = BrokerConfig::default().with_callback_ports(4600, 4700);
