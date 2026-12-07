@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use parking_lot::RwLock;
 
@@ -244,9 +244,8 @@ impl ChangeEvent {
 ///
 /// - **`direct`** holds come from [`StateManager::register_watch`]: the SDK's
 ///   polling-fallback and cache-only paths, group-member notification
-///   forwarding, `watch_property_with_subscription`, and tests. Each is released
-///   individually by [`StateManager::unregister_watch`], normally from a
-///   `CacheOnlyGuard::drop`. These are what need counting: *n* watchers of one
+///   forwarding, and tests. Each is released individually by
+///   [`StateManager::unregister_watch`], normally from a `CacheOnlyGuard::drop`. These are what need counting: *n* watchers of one
 ///   property must survive *n-1* drops.
 /// - **`subscription`** is a single flag covering every `WatchGuard` acquired
 ///   through [`WatchRegistry::register_watch`]. It cannot be a counter, because
@@ -684,9 +683,6 @@ pub struct StateManager {
     /// Background event processor handle (lazily spawned)
     _worker: Mutex<Option<JoinHandle<()>>>,
 
-    /// Cleanup timeout for subscriptions
-    cleanup_timeout: Duration,
-
     /// Maps property key → Service for WatchRegistry's unregister_watches_for_service.
     /// Shared with StateWatchRegistry via Arc.
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
@@ -784,12 +780,19 @@ impl StateManager {
     /// let manager = StateManager::new()?;
     /// ```
     pub fn new() -> Result<Self> {
-        Self::builder().build()
-    }
-
-    /// Create a StateManager builder for custom configuration
-    pub fn builder() -> StateManagerBuilder {
-        StateManagerBuilder::default()
+        let manager = StateManager {
+            store: Arc::new(RwLock::new(StateStore::new())),
+            watched: Arc::new(RwLock::new(WatchCounts::new())),
+            ip_to_speaker: Arc::new(RwLock::new(HashMap::new())),
+            event_manager: OnceLock::new(),
+            fanout: Arc::new(EventFanout::new()),
+            _worker: Mutex::new(None),
+            key_to_service: Arc::new(RwLock::new(HashMap::new())),
+            position_refresh: Arc::new(OnceLock::new()),
+            event_init: OnceLock::new(),
+        };
+        tracing::debug!("StateManager created");
+        Ok(manager)
     }
 
     /// Add discovered devices (sync)
@@ -1115,61 +1118,6 @@ impl StateManager {
         release_direct_watch(&self.watched, speaker_id, property_key);
     }
 
-    /// Watch a property with automatic UPnP subscription (recommended API)
-    ///
-    /// This is the preferred method for watching properties as it:
-    /// 1. Registers the property for change notifications
-    /// 2. Subscribes to the UPnP service via the event manager
-    ///
-    /// Returns the current cached value if available.
-    pub fn watch_property_with_subscription<P: SonosProperty>(
-        &self,
-        speaker_id: &SpeakerId,
-    ) -> Result<Option<P>> {
-        // Register for change notifications
-        self.register_watch(speaker_id, P::KEY);
-
-        // Subscribe via event manager if available
-        if let Some(em) = self.event_manager.get() {
-            // Get speaker IP from store
-            if let Some(ip) = self.get_speaker_ip(speaker_id) {
-                if let Err(e) = em.ensure_service_subscribed(ip, P::SERVICE) {
-                    tracing::warn!(
-                        speaker = %speaker_id.as_str(),
-                        service = ?P::SERVICE,
-                        property = P::KEY,
-                        error = %e,
-                        "failed to subscribe; this property will not update live"
-                    );
-                }
-            }
-        }
-
-        Ok(self.get_property::<P>(speaker_id))
-    }
-
-    /// Unwatch a property and release UPnP subscription
-    pub fn unwatch_property_with_subscription<P: SonosProperty>(&self, speaker_id: &SpeakerId) {
-        // Unregister from change notifications
-        self.unregister_watch(speaker_id, P::KEY);
-
-        // Release subscription via event manager if available
-        if let Some(em) = self.event_manager.get() {
-            if let Some(ip) = self.get_speaker_ip(speaker_id) {
-                if let Err(e) = em.release_service_subscription(ip, P::SERVICE) {
-                    // Only fails once the event manager's worker is gone, at
-                    // which point nothing is renewed anyway.
-                    tracing::debug!(
-                        speaker = %speaker_id.as_str(),
-                        service = ?P::SERVICE,
-                        error = %e,
-                        "failed to release subscription"
-                    );
-                }
-            }
-        }
-    }
-
     /// Check if a property is being watched
     pub fn is_watched(&self, speaker_id: &SpeakerId, property_key: &'static str) -> bool {
         is_pair_watched(&self.watched.read(), speaker_id, property_key)
@@ -1289,8 +1237,8 @@ impl StateManager {
 
     /// Get access to the event manager (if configured)
     ///
-    /// This allows PropertyHandle::watch() to trigger UPnP subscriptions
-    /// via the event manager's ensure_service_subscribed() method.
+    /// This allows PropertyHandle::watch() to open UPnP subscriptions
+    /// through the event manager's `acquire_watch()`.
     pub fn event_manager(&self) -> Option<&Arc<SonosEventManager>> {
         self.event_manager.get()
     }
@@ -1401,102 +1349,10 @@ impl Clone for StateManager {
             event_manager,
             fanout: Arc::clone(&self.fanout),
             _worker: Mutex::new(None),
-            cleanup_timeout: self.cleanup_timeout,
             key_to_service: Arc::clone(&self.key_to_service),
             position_refresh: Arc::clone(&self.position_refresh),
             event_init,
         }
-    }
-}
-
-// ============================================================================
-// StateManagerBuilder
-// ============================================================================
-
-/// Builder for StateManager configuration
-pub struct StateManagerBuilder {
-    cleanup_timeout: Duration,
-    event_manager: Option<Arc<SonosEventManager>>,
-}
-
-impl Default for StateManagerBuilder {
-    fn default() -> Self {
-        Self {
-            cleanup_timeout: Duration::from_secs(5),
-            event_manager: None,
-        }
-    }
-}
-
-impl StateManagerBuilder {
-    /// Set the cleanup timeout for subscriptions
-    pub fn cleanup_timeout(mut self, timeout: Duration) -> Self {
-        self.cleanup_timeout = timeout;
-        self
-    }
-
-    /// Set the event manager for live event processing
-    ///
-    /// When an event manager is provided, the StateManager will:
-    /// - Spawn a background worker to process events
-    /// - Automatically subscribe/unsubscribe via `watch()`/`unwatch()` on properties
-    /// - Update state from incoming events
-    pub fn with_event_manager(mut self, em: Arc<SonosEventManager>) -> Self {
-        self.event_manager = Some(em);
-        self
-    }
-
-    /// Build the StateManager
-    pub fn build(self) -> Result<StateManager> {
-        let fanout = Arc::new(EventFanout::new());
-        let position_refresh: Arc<OnceLock<PositionRefreshFn>> = Arc::new(OnceLock::new());
-
-        let store = Arc::new(RwLock::new(StateStore::new()));
-        let watched = Arc::new(RwLock::new(WatchCounts::new()));
-        let ip_to_speaker = Arc::new(RwLock::new(HashMap::new()));
-        let key_to_service = Arc::new(RwLock::new(HashMap::new()));
-
-        let event_manager_lock = OnceLock::new();
-        let mut worker = None;
-
-        // If event_manager provided at build time, wire it up eagerly
-        if let Some(em) = self.event_manager {
-            let _ = event_manager_lock.set(Arc::clone(&em));
-
-            // Wire WatchRegistry
-            em.set_watch_registry(Arc::new(StateWatchRegistry {
-                watched: Arc::clone(&watched),
-                ip_to_speaker: Arc::clone(&ip_to_speaker),
-                key_to_service: Arc::clone(&key_to_service),
-            }));
-
-            let worker_handle = spawn_state_event_worker(
-                em,
-                Arc::clone(&store),
-                Arc::clone(&watched),
-                Arc::clone(&fanout),
-                Arc::clone(&ip_to_speaker),
-                Arc::clone(&position_refresh),
-            );
-            info!("state event worker started");
-            worker = Some(worker_handle);
-        }
-
-        let manager = StateManager {
-            store,
-            watched,
-            ip_to_speaker,
-            event_manager: event_manager_lock,
-            fanout,
-            _worker: Mutex::new(worker),
-            cleanup_timeout: self.cleanup_timeout,
-            key_to_service,
-            position_refresh,
-            event_init: OnceLock::new(),
-        };
-
-        tracing::debug!("StateManager created");
-        Ok(manager)
     }
 }
 

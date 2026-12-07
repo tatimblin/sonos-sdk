@@ -30,10 +30,6 @@ ctrlc = "3.4"
 tracing-subscriber = { workspace = true }
 
 [[example]]
-name = "smart_dashboard"
-path = "examples/smart_dashboard.rs"
-
-[[example]]
 name = "property_observer"
 path = "examples/property_observer.rs"
 

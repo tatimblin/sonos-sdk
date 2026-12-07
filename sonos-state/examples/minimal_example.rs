@@ -5,6 +5,10 @@
 //! 2. Adding devices
 //! 3. Getting property values
 //! 4. Watching for changes via blocking iteration
+//!
+//! This drives `StateManager` and `SonosEventManager` by hand, which is what
+//! `sonos-sdk` does internally. Applications should use the SDK's
+//! `Speaker`/`Group` handles instead.
 
 use sonos_event_manager::SonosEventManager;
 use sonos_state::property::SonosProperty;
@@ -18,9 +22,8 @@ use std::time::Duration;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("1. Initializing StateManager with event manager...");
     let event_manager = Arc::new(SonosEventManager::new()?);
-    let manager = StateManager::builder()
-        .with_event_manager(Arc::clone(&event_manager))
-        .build()?;
+    let manager = StateManager::new()?;
+    manager.set_event_manager(Arc::clone(&event_manager))?;
     println!("  StateManager initialized");
 
     println!("2. Discovering devices...");
@@ -62,14 +65,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\n5. Setting up property watches + UPnP subscriptions...");
 
-    // Watch speaker volume: register watch + subscribe to RenderingControl
-    manager.register_watch(&speaker_id, Volume::KEY);
-    event_manager.ensure_service_subscribed(speaker_ip, Volume::SERVICE)?;
+    // Each guard marks the (speaker, property) pair as watched and holds the
+    // service's UPnP subscription open until it is dropped.
+    let _volume_watch =
+        event_manager.acquire_watch(&speaker_id, Volume::KEY, speaker_ip, Volume::SERVICE)?;
     println!("  Watching speaker volume (RenderingControl)");
 
-    // Watch group volume: register watch + subscribe to GroupRenderingControl
-    manager.register_watch(&speaker_id, GroupVolume::KEY);
-    event_manager.ensure_service_subscribed(speaker_ip, GroupVolume::SERVICE)?;
+    let _group_volume_watch = event_manager.acquire_watch(
+        &speaker_id,
+        GroupVolume::KEY,
+        speaker_ip,
+        GroupVolume::SERVICE,
+    )?;
     println!("  Watching group volume (GroupRenderingControl)");
 
     println!("  (Change volume within 30s to see events)");

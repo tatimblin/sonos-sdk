@@ -57,7 +57,6 @@ cargo test --workspace --features sonos-sdk/test-support -- --nocapture
 cargo run -p sonos-api --example cli_example
 
 # Reactive state management examples (sonos-sdk)
-cargo run -p sonos-sdk --example smart_dashboard
 cargo run -p sonos-sdk --example property_observer
 cargo run -p sonos-sdk --example sdk_demo
 
@@ -210,10 +209,10 @@ End Users → sonos-sdk → sonos-state → sonos-event-manager → sonos-stream
 1. **Device Discovery**: Use `sonos-discovery::get()` to find devices
 2. **State Management**: Create `StateManager` from `sonos-state` crate
 3. **Property Watching**: Use `register_watch(speaker_id, P::KEY)` to mark a pair as
-   watched, or `watch_property_with_subscription::<P>(speaker_id)` to also open the
-   UPnP subscription. Then block on `iter()`
+   watched, or the event manager's `acquire_watch(...)` to also open the UPnP
+   subscription for as long as the returned guard lives. Then block on `iter()`
 4. **Property Access**: Use `get_property<P>(speaker_id)` for non-reactive property access
-5. **Testing**: Use the reactive dashboard examples to test state management
+5. **Testing**: Use the `property_observer` example to test state management
 
 ### For Direct Control (Lower-level)
 
@@ -336,7 +335,7 @@ let subscription = client.subscribe(
    unwatchable
 3. Add a `PropertyChange` variant and decode into it in `sonos-state/src/decoder.rs`
 4. Add property type to `sonos-state/src/lib.rs` exports
-5. Test with reactive dashboard examples
+5. Test with the `property_observer` example
 
 ### Adding Event Types (Internal Crates)
 - **sonos-stream**: Add event parsing and enrichment logic

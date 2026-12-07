@@ -754,7 +754,7 @@ pub enum EventManagerError {
 The crate is thin (bridges sonos-state and sonos-stream), so testing focuses on:
 1. Reference counting logic correctness
 2. Device registry operations
-3. Integration via the smart_dashboard example
+3. Integration via the SDK's `property_observer` example
 
 ### 8.2 Unit Tests
 
@@ -804,7 +804,7 @@ use; new tests continue from 6100.
 
 ### 8.3 Integration Tests
 
-**Location**: `examples/smart_dashboard.rs`
+**Location**: `sonos-sdk/examples/property_observer.rs`
 
 **Prerequisites**:
 - [x] At least one Sonos device on the network

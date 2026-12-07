@@ -323,7 +323,6 @@ implementation detail, published only so this crate resolves as a dependency.
 
 ```bash
 cargo run -p sonos-sdk --example basic_usage_sdk
-cargo run -p sonos-sdk --example smart_dashboard
 cargo run -p sonos-sdk --example property_observer
 cargo run -p sonos-sdk --example sdk_demo
 cargo run -p sonos-sdk --example watch_grace_period_demo
