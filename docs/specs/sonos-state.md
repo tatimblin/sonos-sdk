@@ -1132,7 +1132,7 @@ also returns `None`: this value is a cache key for `ip_to_speaker`, not somethin
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `sonos-api` | `Service`, `ServiceScope`, `SpeakerId`, `GroupId`, `ApiError` | Canonical service definitions; `ServiceScope` (`sonos-api/src/service.rs:38`) drives coordinator resolution |
+| `sonos-api` | `Service`, `ServiceScope`, `SpeakerId`, `GroupId` | Canonical service definitions; `ServiceScope` (`sonos-api/src/service.rs:38`) drives coordinator resolution |
 | `sonos-stream` | `EnrichedEvent`, `EventData`, per-service state structs | Already normalizes UPnP events and polling into one shape |
 | `sonos-event-manager` | `SonosEventManager`, `WatchRegistry` | Owns subscription ref counting and grace periods |
 | `sonos-discovery` | `Device` | Input type for `add_devices()` |
@@ -1496,7 +1496,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | Term | Definition |
 |------|------------|
 | Property | A typed value with a `KEY`, a `Scope`, and an owning `Service` (e.g. `Volume`) |
-| Scope | Where a property is stored: `Speaker`, `Group`, or `System` (`src/property.rs:39`) |
+| Scope | Where a property is stored: `Speaker` or `Group` (`src/property.rs:39`) |
 | ServiceScope | How a service subscribes: `PerSpeaker`, `PerNetwork`, `PerCoordinator` (`sonos-api/src/service.rs:38`) |
 | PropertyBag | `HashMap<TypeId, Box<dyn Any>>` holding one entity's property values |
 | Watched set | `HashMap<(SpeakerId, &'static str), WatchHolds>` gating notification emission; an entry exists while any watcher holds the pair (4.2) |
