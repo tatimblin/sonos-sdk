@@ -215,10 +215,12 @@ impl EventBroker {
         // Get the event router from the callback server for subscription registration
         let event_router = Arc::clone(callback_server.router());
 
-        // Initialize subscription manager with the callback server's own URL.
-        let subscription_manager = Arc::new(SubscriptionManager::new(subscription_callback_url(
-            &callback_server,
-        )));
+        // Initialize subscription manager with the callback server's own URL. It holds the
+        // router too, so a resubscribe can swap the SID it routes.
+        let subscription_manager = Arc::new(
+            SubscriptionManager::new(subscription_callback_url(&callback_server))
+                .with_event_router(Arc::clone(&event_router)),
+        );
 
         // Initialize firewall detection coordinator if enabled
         let firewall_coordinator = if config.enable_proactive_firewall_detection {
@@ -1637,6 +1639,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::print_stderr)] // reports a skip under --nocapture
     async fn test_stalled_subscribe_does_not_block_notify_intake() {
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
         let Some(mut speaker) = StallingSpeaker::bind() else {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no stalling speaker can be bound");
             return;
