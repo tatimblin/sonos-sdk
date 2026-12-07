@@ -128,7 +128,7 @@ pub trait Property: Clone + Send + Sync + PartialEq + 'static {
 
 // Sonos-specific extension
 pub trait SonosProperty: Property {
-    const SCOPE: Scope;      // Speaker, Group, or System
+    const SCOPE: Scope;      // Speaker or Group
     const SERVICE: Service;  // UPnP service source
 
     fn to_change(&self) -> Option<PropertyChange>;
