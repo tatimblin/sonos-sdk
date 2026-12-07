@@ -353,7 +353,7 @@ pub(crate) fn is_pair_watched(
 // ============================================================================
 
 /// Internal state storage
-pub struct StateStore {
+pub(crate) struct StateStore {
     /// Speaker metadata
     pub(crate) speakers: HashMap<SpeakerId, SpeakerInfo>,
     /// IP to speaker ID mapping
@@ -366,9 +366,8 @@ pub struct StateStore {
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
     /// Speaker to group mapping for quick lookups
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
-    /// Satellite speaker IDs (Invisible="1") from topology
-    pub(crate) satellite_ids: HashSet<SpeakerId>,
-    /// Main speaker -> its bonded satellites, in display order
+    /// Main speaker -> its bonded satellites (Invisible="1" in topology), in
+    /// display order
     pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
 }
 
@@ -381,7 +380,6 @@ impl StateStore {
             groups: HashMap::new(),
             group_props: HashMap::new(),
             speaker_to_group: HashMap::new(),
-            satellite_ids: HashSet::new(),
             home_theaters: HashMap::new(),
         }
     }
@@ -880,9 +878,16 @@ impl StateManager {
         }
     }
 
-    /// Get all satellite speaker IDs from topology data.
+    /// Get all satellite speaker IDs from topology data: every satellite of
+    /// every home theater.
     pub fn get_satellite_ids(&self) -> Vec<SpeakerId> {
-        self.store.read().satellite_ids.iter().cloned().collect()
+        self.store
+            .read()
+            .home_theaters
+            .values()
+            .flatten()
+            .map(|s| s.id.clone())
+            .collect()
     }
 
     /// The satellites bonded to `speaker_id`, in display order (left surround,
@@ -898,7 +903,7 @@ impl StateManager {
     }
 
     /// Store each main speaker's satellites from topology data, replacing any
-    /// previously stored, and the satellite ID set derived from them.
+    /// previously stored.
     ///
     /// Each list is sorted into display order here, so `satellites()` keeps
     /// that promise whatever order the caller supplied.
@@ -906,12 +911,7 @@ impl StateManager {
         for (_, sats) in &mut home_theaters {
             sats.sort_by(|a, b| a.role.cmp(&b.role));
         }
-        let mut store = self.store.write();
-        store.satellite_ids = home_theaters
-            .iter()
-            .flat_map(|(_, sats)| sats.iter().map(|s| s.id.clone()))
-            .collect();
-        store.home_theaters = home_theaters.into_iter().collect();
+        self.store.write().home_theaters = home_theaters.into_iter().collect();
     }
 
     /// Create a blocking iterator over change events

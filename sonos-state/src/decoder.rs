@@ -23,15 +23,6 @@ use crate::property::{
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
 
-/// Decoded changes from a single event
-#[derive(Debug)]
-pub struct DecodedChanges {
-    /// Speaker ID the changes apply to
-    pub speaker_id: SpeakerId,
-    /// List of property changes
-    pub changes: Vec<PropertyChange>,
-}
-
 /// Changes extracted from a ZoneGroupTopology event
 ///
 /// This struct contains the complete topology update including:
@@ -47,10 +38,9 @@ pub struct TopologyChanges {
     pub boot_seqs: Vec<(SpeakerId, u32)>,
     /// Current IPs extracted from topology location URLs
     pub speaker_ips: Vec<(SpeakerId, IpAddr)>,
-    /// Speakers marked Invisible="1" (satellites: surrounds, subs)
-    pub satellite_ids: Vec<SpeakerId>,
-    /// Each main speaker with bonded satellites, and those satellites with their
-    /// roles in display order. Speakers without satellites are absent.
+    /// Each main speaker with bonded satellites (members marked Invisible="1":
+    /// surrounds, subs), and those satellites with their roles in display
+    /// order. Speakers without satellites are absent.
     pub home_theaters: Vec<(SpeakerId, Vec<SatelliteMember>)>,
 }
 
@@ -97,7 +87,7 @@ impl PropertyChange {
     ///
     /// Returns the [`WriteOutcome`] — `Changed` only if the value actually
     /// changed *and* `stamp` was not older than the stored observation.
-    pub fn apply(
+    pub(crate) fn apply(
         &self,
         store: &mut StateStore,
         speaker_id: &SpeakerId,
@@ -261,20 +251,16 @@ impl PropertyChange {
 }
 
 /// Decode an enriched event into typed property changes
-pub fn decode_event(event: &EnrichedEvent, speaker_id: SpeakerId) -> DecodedChanges {
-    let changes = match &event.event_data {
+pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
+    match &event.event_data {
         EventData::RenderingControl(rc) => decode_rendering_control(rc),
         EventData::AVTransport(avt) => decode_av_transport(avt),
-        EventData::ZoneGroupTopology(zgt) => decode_topology(zgt),
-        // GroupManagement is action-only; group changes surface via ZoneGroupTopology events.
-        // No user-facing properties to decode.
-        EventData::GroupManagement(_) => vec![],
         EventData::GroupRenderingControl(grc) => decode_group_rendering_control(grc),
-    };
-
-    DecodedChanges {
-        speaker_id,
-        changes,
+        // The event worker hands ZoneGroupTopology to `decode_topology_event`
+        // before it gets here: topology is not a per-speaker property change.
+        // GroupManagement is action-only; group changes surface via
+        // ZoneGroupTopology events. Neither has properties to decode.
+        EventData::ZoneGroupTopology(_) | EventData::GroupManagement(_) => vec![],
     }
 }
 
@@ -378,13 +364,9 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
 
     // Playback state
     if let Some(state) = &event.transport_state {
-        let ps = match state.to_uppercase().as_str() {
-            "PLAYING" => PlaybackState::Playing,
-            "PAUSED_PLAYBACK" | "PAUSED" => PlaybackState::Paused,
-            "STOPPED" => PlaybackState::Stopped,
-            _ => PlaybackState::Transitioning,
-        };
-        changes.push(PropertyChange::PlaybackState(ps));
+        changes.push(PropertyChange::PlaybackState(
+            PlaybackState::from_transport_state(state),
+        ));
     }
 
     // Position
@@ -451,16 +433,6 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
     changes
 }
 
-/// Decode ZoneGroupTopology event data into property changes
-///
-/// Note: This returns an empty Vec because topology changes are handled
-/// specially via `decode_topology_event()` which returns `TopologyChanges`.
-fn decode_topology(_event: &ZoneGroupTopologyState) -> Vec<PropertyChange> {
-    // Topology events are handled specially via decode_topology_event()
-    // which returns TopologyChanges instead of PropertyChange
-    vec![]
-}
-
 /// Decode GroupRenderingControl event data
 fn decode_group_rendering_control(event: &GroupRenderingControlState) -> Vec<PropertyChange> {
     let mut changes = vec![];
@@ -497,7 +469,6 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     let mut memberships = Vec::new();
     let mut boot_seqs = Vec::new();
     let mut speaker_ips = Vec::new();
-    let mut satellite_ids = Vec::new();
     let mut home_theaters = Vec::new();
 
     for zone_group in &event.zone_groups {
@@ -532,7 +503,6 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
             for sat in &member.satellites {
                 if sat.invisible == "1" {
                     let sat_id = SpeakerId::new(&sat.uuid);
-                    satellite_ids.push(sat_id.clone());
                     if let Some(ip) = extract_ip_from_location(&sat.location) {
                         speaker_ips.push((sat_id.clone(), ip));
                     }
@@ -557,7 +527,6 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         memberships,
         boot_seqs,
         speaker_ips,
-        satellite_ids,
         home_theaters,
     }
 }
@@ -933,9 +902,6 @@ mod tests {
                 "192.168.4.101".parse().unwrap()
             )
         );
-
-        assert_eq!(changes.satellite_ids.len(), 1);
-        assert_eq!(changes.satellite_ids[0], SpeakerId::new("RINCON_SAT"));
 
         // No channel map: the satellite is still recorded, with an unknown role.
         assert_eq!(

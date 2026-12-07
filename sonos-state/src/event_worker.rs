@@ -240,16 +240,16 @@ fn handle_event(
     }
 
     // Decode event
-    let decoded = decode_event(event, speaker_id.clone());
+    let changes = decode_event(event);
     tracing::trace!(
         speaker = %speaker_id.as_str(),
         service = ?event.service,
         "decoded {} property changes from event",
-        decoded.changes.len()
+        changes.len()
     );
 
     // Apply changes to the originating speaker (coordinator)
-    for change in &decoded.changes {
+    for change in &changes {
         tracing::trace!(speaker = %speaker_id.as_str(), "applying change: {:?}", change);
         apply_property_change(store, watched, fanout, &speaker_id, change, stamp);
     }
@@ -267,13 +267,13 @@ fn handle_event(
             // stamp — but consumers read `ChangeEvent::timestamp` from it, and a
             // member must be told the same observation time as the coordinator,
             // so it reuses the event's stamp rather than taking a fresh one.
-            notify_group_members(watched, fanout, &members, &decoded.changes, stamp);
+            notify_group_members(watched, fanout, &members, &changes, stamp);
         }
     }
 
     let s = store.read();
     let watched = watched.read();
-    position_refresh_target(&s, &watched, &speaker_id, &decoded.changes)
+    position_refresh_target(&s, &watched, &speaker_id, &changes)
 }
 
 /// The coordinator whose `Position` to fetch again after `changes`, if any.
@@ -347,12 +347,12 @@ fn apply_topology_changes(
         // Routine (see above), so debug rather than warn.
         tracing::debug!(
             "ignoring ZoneGroupTopology event with no zone groups \
-             ({} memberships, {} boot_seqs, {} IPs, {} satellites): treating it as a \
+             ({} memberships, {} boot_seqs, {} IPs, {} home theaters): treating it as a \
              partial event rather than clearing cached group state",
             changes.memberships.len(),
             changes.boot_seqs.len(),
             changes.speaker_ips.len(),
-            changes.satellite_ids.len()
+            changes.home_theaters.len()
         );
         return;
     }
@@ -413,8 +413,7 @@ fn apply_topology_changes(
             }
         }
 
-        // 6. Store satellite IDs and each main speaker's satellites
-        store.satellite_ids = changes.satellite_ids.into_iter().collect();
+        // 6. Store each main speaker's satellites
         store.home_theaters = changes.home_theaters.into_iter().collect();
 
         (changed_memberships, changed_ips)
@@ -777,7 +776,6 @@ mod tests {
             ],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
@@ -823,10 +821,6 @@ mod tests {
             memberships: vec![(main.clone(), GroupMembership::new(group_id.clone(), true))],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: home_theaters
-                .iter()
-                .flat_map(|(_, sats)| sats.iter().map(|s| s.id.clone()))
-                .collect(),
             home_theaters,
         };
 
@@ -846,12 +840,10 @@ mod tests {
             store.read().home_theaters.get(&main),
             Some(&vec![sub.clone()])
         );
-        assert!(store.read().satellite_ids.contains(&sub.id));
 
         // The sub is removed in the Sonos app: the next snapshot drops it.
         apply(snapshot(vec![]));
         assert!(store.read().home_theaters.is_empty());
-        assert!(store.read().satellite_ids.is_empty());
     }
 
     #[test]
@@ -893,7 +885,6 @@ mod tests {
             ],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
@@ -967,7 +958,6 @@ mod tests {
             ],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
@@ -1046,7 +1036,6 @@ mod tests {
             ],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
@@ -1107,7 +1096,6 @@ mod tests {
             ],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
@@ -1164,7 +1152,6 @@ mod tests {
             memberships: vec![],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
@@ -1226,7 +1213,6 @@ mod tests {
             memberships: vec![],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1591,7 +1577,6 @@ mod tests {
             )],
             boot_seqs: vec![],
             speaker_ips: vec![],
-            satellite_ids: vec![],
             home_theaters: vec![],
         };
 
