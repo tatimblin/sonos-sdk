@@ -1585,7 +1585,7 @@ mod tests {
     use sonos_state::Property;
 
     fn create_test_state_manager() -> Arc<StateManager> {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         let devices = vec![Device {
             id: "RINCON_TEST123".to_string(),
             name: "Test Speaker".to_string(),
@@ -1914,7 +1914,7 @@ mod tests {
     /// the regrouping rather than on either ID's spelling.
     #[test]
     fn test_handle_reads_none_when_value_becomes_unreachable() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         manager
             .add_devices(vec![
                 Device {

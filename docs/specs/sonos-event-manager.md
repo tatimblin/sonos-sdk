@@ -330,7 +330,7 @@ When the reference count is already above zero:
 ### 3.4 Error Flow
 
 ```
-sonos_stream::BrokerError ──▶ EventManagerError::DeviceRegistration ──▶ sonos_state::StateError
+sonos_stream::BrokerError ──▶ EventManagerError::DeviceRegistration
                               EventManagerError::BrokerInitialization
 ```
 

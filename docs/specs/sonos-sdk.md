@@ -380,10 +380,10 @@ pub enum SdkError {
 Eleven variants, and the enum **is** `#[non_exhaustive]` (`src/error.rs:4`). A downstream
 `match` must carry a wildcard arm; in exchange, adding a variant is not a breaking change.
 
-`SdkError::is_network_error()` reports an unreachable speaker. It exists because the
-underlying `ApiError::NetworkError` can sit at two depths (`ApiError(..)` or
-`StateError(Api(..))`) and `sonos-api` is not re-exported, so without it a consumer either
-adds a `sonos-api` dependency or matches on the display text.
+`SdkError::is_network_error()` reports an unreachable speaker. It exists because
+`sonos-api` is not re-exported, so without it a consumer matching `ApiError(NetworkError(..))`
+either adds a `sonos-api` dependency or matches on the display text. `StateError` never wraps
+an `ApiError`: its only variant is `InvalidIpAddress`.
 
 ---
 
@@ -1097,7 +1097,7 @@ crates: `sonos_state::StateError`, `sonos_api::ApiError` and
 
 | Error | Recoverable | Recovery Strategy |
 |-------|-------------|-------------------|
-| `StateError` | Sometimes | Depends on the underlying variant; check the source |
+| `StateError::InvalidIpAddress` | No | A `Device` carried an unparseable IP; fix the device list |
 | `ApiError::NetworkError` | Yes | Retry with backoff; the speaker may be briefly unreachable |
 | `ApiError::SoapFault(4xx)` | No | The request itself is wrong; retrying cannot help |
 | `ApiError::SoapFault(5xx / 7xx)` | Sometimes | Device-side or state-dependent; may succeed later |

@@ -393,7 +393,7 @@ impl SonosSystem {
     /// is a `watch()` racing teardown, where doing nothing is exactly right.
     fn assemble(devices: Vec<Device>, offline: bool) -> Result<Self, SdkError> {
         // 1. Create shared state FIRST — no event manager yet (lazy init)
-        let state_manager = Arc::new(StateManager::new().map_err(SdkError::StateError)?);
+        let state_manager = Arc::new(StateManager::new());
         state_manager
             .add_devices(devices.clone())
             .map_err(SdkError::StateError)?;
@@ -444,7 +444,7 @@ impl SonosSystem {
                     // own OnceLock. SonosSystem deliberately keeps none: a
                     // second copy of this handle bought nothing and previously
                     // pretended to be the thing keeping it alive.
-                    sm.set_event_manager(em).map_err(SdkError::StateError)?;
+                    sm.set_event_manager(em);
                     *initialized = true;
                     tracing::info!("event manager started");
                     Ok(())
@@ -511,8 +511,7 @@ impl SonosSystem {
             })
             .collect();
 
-        let state_manager =
-            Arc::new(StateManager::new().expect("StateManager::new() should not fail"));
+        let state_manager = Arc::new(StateManager::new());
 
         state_manager
             .add_devices(devices.clone())
