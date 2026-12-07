@@ -514,14 +514,18 @@ impl SonosProperty for PlaybackState {
 }
 
 impl PlaybackState {
-    /// Parse from UPnP transport state string
+    /// Parse a UPnP `TransportState` value, case-insensitively.
+    ///
+    /// The one mapping used for both events and `GetTransportInfo` responses.
+    /// Anything unrecognised, `TRANSITIONING` included, maps to
+    /// `Transitioning`: a state we cannot read is not evidence that playback
+    /// stopped.
     pub fn from_transport_state(state: &str) -> Self {
         match state.to_uppercase().as_str() {
             "PLAYING" => PlaybackState::Playing,
             "PAUSED_PLAYBACK" | "PAUSED" => PlaybackState::Paused,
             "STOPPED" => PlaybackState::Stopped,
-            "TRANSITIONING" => PlaybackState::Transitioning,
-            _ => PlaybackState::Stopped,
+            _ => PlaybackState::Transitioning,
         }
     }
 
@@ -1093,8 +1097,16 @@ mod tests {
             PlaybackState::Stopped
         );
         assert_eq!(
+            PlaybackState::from_transport_state("paused_playback"),
+            PlaybackState::Paused
+        );
+        assert_eq!(
+            PlaybackState::from_transport_state("TRANSITIONING"),
+            PlaybackState::Transitioning
+        );
+        assert_eq!(
             PlaybackState::from_transport_state("unknown"),
-            PlaybackState::Stopped
+            PlaybackState::Transitioning
         );
     }
 

@@ -824,12 +824,7 @@ impl Fetchable for PlaybackState {
     }
 
     fn from_response(response: GetTransportInfoResponse) -> Self {
-        match response.current_transport_state.as_str() {
-            "PLAYING" => PlaybackState::Playing,
-            "PAUSED" | "PAUSED_PLAYBACK" => PlaybackState::Paused,
-            "STOPPED" => PlaybackState::Stopped,
-            _ => PlaybackState::Transitioning,
-        }
+        PlaybackState::from_transport_state(&response.current_transport_state)
     }
 }
 

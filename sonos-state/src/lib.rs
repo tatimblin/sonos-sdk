@@ -107,10 +107,7 @@ pub use property::{
 pub use model::{GroupId, SatelliteMember, SatelliteRole, SpeakerId, SpeakerInfo};
 
 // Event decoder
-pub use decoder::{
-    decode_event, decode_topology_event, parse_track_metadata, DecodedChanges, PropertyChange,
-    TopologyChanges,
-};
+pub use decoder::{decode_topology_event, parse_track_metadata, PropertyChange, TopologyChanges};
 
 // Error types
 pub use error::{Result, StateError};

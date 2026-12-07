@@ -121,7 +121,7 @@ authoritative for "what changed", the store for "what is true now".
 |  speakers / ip_to_speaker              |                 |
 |  speaker_props: HashMap<SpeakerId, Bag>|                 | blocking recv()
 |  group_props:   HashMap<GroupId, Bag>  |                 |
-|  speaker_to_group / satellite_ids      |                 |
+|  speaker_to_group / home_theaters      |                 |
 |  PropertyBag = HashMap<TypeId, Box<Any>>  (:545)         |
 +--------------------+-------------------+                 |
                      ^                                     |
@@ -244,19 +244,21 @@ property keys that belong to it when a subscription is finally torn down.
 #### `StateStore` (`src/state.rs:350`)
 
 ```rust
-pub struct StateStore {
+pub(crate) struct StateStore {
     pub(crate) speakers: HashMap<SpeakerId, SpeakerInfo>,
     pub(crate) ip_to_speaker: HashMap<IpAddr, SpeakerId>,
     pub(crate) speaker_props: HashMap<SpeakerId, PropertyBag>,
     pub(crate) groups: HashMap<GroupId, GroupInfo>,
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
-    pub(crate) satellite_ids: HashSet<SpeakerId>,
+    pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
 }
 ```
 
 **Purpose**: plain in-memory cache. No channels, no reactivity — reactivity is the manager's
-fan-out. Every method on it is `pub(crate)` or private; nothing here is public API.
+fan-out. The type and everything on it are crate-private; nothing here is public API. The set
+of satellite IDs is not stored separately: `get_satellite_ids()` derives it from
+`home_theaters`, so the two cannot disagree.
 
 **Key method — `get_resolved<P>()` (`src/state.rs:448`)**: if `P::SERVICE.scope()` is
 `PerCoordinator` *and* `P::SCOPE == Scope::Speaker`, the read is redirected to the
@@ -398,7 +400,7 @@ handle_event                       src/event_worker.rs:118
         |     yes -> skip (member events carry empty defaults)
         |
         +-- decode_event()                          src/decoder.rs:197
-        |     -> DecodedChanges { Vec<PropertyChange> }
+        |     -> Vec<PropertyChange>
         |
         +-- apply_property_change() per change      src/event_worker.rs:450
         |     PropertyChange::apply(stamp) -> WriteOutcome   src/decoder.rs:82
@@ -432,7 +434,10 @@ handle_event                       src/event_worker.rs:118
 5. **Decode** (`src/decoder.rs:197`): dispatches on `EventData` to
    `decode_rendering_control` (:215), `decode_av_transport` (:255), or
    `decode_group_rendering_control` (:325). `GroupManagement` decodes to an empty vec — it is
-   action-only and surfaces its effects through topology events instead.
+   action-only and surfaces its effects through topology events instead. `ZoneGroupTopology`
+   never reaches this step: the worker diverts it to 3.2 first. `TransportState` goes through
+   `PlaybackState::from_transport_state`, the same mapping the SDK's `fetch()` uses: anything
+   unrecognised becomes `Transitioning`, never `Stopped`.
 6. **Apply** (`src/decoder.rs:82`): `PropertyChange::apply(.., stamp)` routes by scope —
    the nine speaker-scoped variants to `store.set()`, the three group-scoped variants resolve
    `speaker_to_group` first and write to `store.set_group()`. A group-scoped change for a
@@ -453,12 +458,12 @@ describes every speaker at once rather than the one that sent it.
 
 `decode_topology_event()` (`src/decoder.rs:355`) returns a `TopologyChanges`
 (`src/decoder.rs:38`) carrying groups, per-speaker `GroupMembership`, `boot_seq` values,
-current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and the
-IDs of speakers marked `Invisible="1"` (satellites, `:391`).
+current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and each
+main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`).
 
 `apply_topology_changes()` (`src/event_worker.rs:272`) then, under one write lock:
 `clear_groups()`, re-add every group, `set` each `GroupMembership` while recording which
-actually changed, update `boot_seq`, apply IP changes, and replace `satellite_ids`. It
+actually changed, update `boot_seq`, apply IP changes, and replace `home_theaters`. It
 releases the store lock before touching `ip_to_speaker` and before emitting, so the two
 `RwLock`s are never held at once in that order.
 
