@@ -6,7 +6,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use if_addrs::IfAddr;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, trace, warn};
@@ -220,7 +220,7 @@ impl CallbackServer {
     ///
     /// This method creates a single HTTP server that efficiently handles all UPnP
     /// event notifications from multiple speakers and services. The server:
-    /// - Finds an available port in the specified range
+    /// - Binds the first free port in the specified range
     /// - Detects the local IP address for callback URLs
     /// - Starts an HTTP server to receive all UPnP NOTIFY requests
     /// - Routes events through a unified event router to registered handlers
@@ -258,13 +258,17 @@ impl CallbackServer {
         port_range: (u16, u16),
         event_sender: mpsc::UnboundedSender<NotificationPayload>,
     ) -> Result<Self, String> {
-        // Find an available port in the range
-        let port = Self::find_available_port(port_range.0, port_range.1).ok_or_else(|| {
-            format!(
-                "No available port found in range {}-{}",
-                port_range.0, port_range.1
-            )
-        })?;
+        // Bind the port we will serve on. Binding is the availability check: a
+        // separate probe-then-rebind left a window in which another process, or a
+        // second `new()` in this one, could take the port.
+        let (listener, port) = Self::bind_in_range(port_range.0, port_range.1)
+            .await
+            .ok_or_else(|| {
+                format!(
+                    "No available port found in range {}-{}",
+                    port_range.0, port_range.1
+                )
+            })?;
 
         // Detect the local IP address speakers should call back to.
         let local_ip = Self::detect_local_ip()
@@ -278,17 +282,11 @@ impl CallbackServer {
         // Create shutdown channel
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
 
-        // Create ready signal channel
-        let (ready_tx, mut ready_rx) = mpsc::channel::<()>(1);
-
-        // Start the HTTP server
-        let server_handle = Self::start_server(port, event_router.clone(), shutdown_rx, ready_tx);
-
-        // Wait for server to be ready
-        ready_rx
-            .recv()
-            .await
-            .ok_or_else(|| "Server failed to start".to_string())?;
+        // The socket is already listening, so connections queue in its backlog
+        // from here on even before the spawned task first polls `accept`. No
+        // ready signal is needed for callers to subscribe safely.
+        info!(port, "callback server listening for UPnP events");
+        let server_handle = Self::start_server(listener, event_router.clone(), shutdown_rx);
 
         Ok(Self {
             port,
@@ -382,14 +380,24 @@ impl CallbackServer {
         Ok(())
     }
 
-    /// Find an available port in the given range.
-    fn find_available_port(start: u16, end: u16) -> Option<u16> {
-        (start..=end).find(|&port| Self::is_port_available(port))
-    }
-
-    /// Check if a port is available for binding.
-    fn is_port_available(port: u16) -> bool {
-        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), port)).is_ok()
+    /// Bind the first free port in `start..=end` on `0.0.0.0`.
+    ///
+    /// Each port is bound once and the first listener that succeeds is the one the
+    /// server runs on. A failure on one port (typically `EADDRINUSE`) moves on to
+    /// the next rather than failing the call.
+    async fn bind_in_range(start: u16, end: u16) -> Option<(tokio::net::TcpListener, u16)> {
+        for port in start..=end {
+            match tokio::net::TcpListener::bind(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                port,
+            ))
+            .await
+            {
+                Ok(listener) => return Some((listener, port)),
+                Err(e) => trace!(port, error = %e, "callback port unavailable, trying next"),
+            }
+        }
+        None
     }
 
     /// Detect the local IP address to advertise in callback URLs.
@@ -415,12 +423,11 @@ impl CallbackServer {
         select_interface(&usable_interfaces(), speaker_ip)
     }
 
-    /// Start the HTTP server on the given port.
+    /// Serve NOTIFY requests on an already-bound listener.
     fn start_server(
-        port: u16,
+        listener: tokio::net::TcpListener,
         event_router: Arc<EventRouter>,
         mut shutdown_rx: mpsc::Receiver<()>,
-        ready_tx: mpsc::Sender<()>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             // One catch-all endpoint: any path, method gated to NOTIFY inside the
@@ -432,29 +439,6 @@ impl CallbackServer {
                 // Content-Length check. See MAX_NOTIFY_BODY_BYTES.
                 .layer(DefaultBodyLimit::max(MAX_NOTIFY_BODY_BYTES))
                 .with_state(event_router);
-
-            let listener = match tokio::net::TcpListener::bind(SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-                port,
-            ))
-            .await
-            {
-                Ok(listener) => listener,
-                Err(e) => {
-                    // `ready_tx` drops here, so `new()` reports "Server failed to
-                    // start" rather than handing back a server nothing can reach.
-                    error!(port, error = %e, "callback server failed to bind");
-                    return;
-                }
-            };
-
-            info!(
-                address = ?listener.local_addr(),
-                "callback server listening for UPnP events"
-            );
-            // The socket is accepting as soon as `bind` returns, so signalling here
-            // means callers can subscribe knowing events have somewhere to land.
-            let _ = ready_tx.send(()).await;
 
             if let Err(e) = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
@@ -694,20 +678,8 @@ async fn handle_notify(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_is_port_available() {
-        // Port 0 should always be available (OS assigns a free port)
-        assert!(CallbackServer::is_port_available(0));
-
-        // Bind to a port and verify it's no longer available
-        let _listener = TcpListener::bind("0.0.0.0:0").unwrap();
-        let port = _listener.local_addr().unwrap().port();
-        // While the listener is held, the port should not be available
-        assert!(!CallbackServer::is_port_available(port));
-        // Keep listener alive for the assertion
-        drop(_listener);
-    }
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicU16, Ordering};
 
     /// A port range the OS just told us is free.
     ///
@@ -723,15 +695,83 @@ mod tests {
         (port, port)
     }
 
-    #[test]
-    fn test_find_available_port() {
-        // A range whose only port is held is exhausted; the same range is usable
-        // once the holder releases it.
-        let listener = TcpListener::bind("0.0.0.0:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert_eq!(CallbackServer::find_available_port(port, port), None);
-        drop(listener);
-        assert_eq!(CallbackServer::find_available_port(port, port), Some(port));
+    /// `len` consecutive ports that were all free a moment ago.
+    ///
+    /// Drawn from 20000-30999, below every OS ephemeral range (Linux starts at
+    /// 32768, macOS and Windows at 49152). The tests around this one bind port 0,
+    /// and macOS hands ephemeral ports out sequentially, so a block taken from the
+    /// ephemeral range had its neighbours stolen by tests running in parallel.
+    /// Blocks are disjoint within this process via the counter, offset by PID so
+    /// concurrent `cargo test` runs start in different places, and checked free by
+    /// holding the whole block at once.
+    fn free_port_block(len: u16) -> (u16, u16) {
+        static NEXT_OFFSET: AtomicU16 = AtomicU16::new(0);
+        let base = 20_000 + (std::process::id() % 1000) as u16 * 10;
+        loop {
+            let start = base + NEXT_OFFSET.fetch_add(len, Ordering::Relaxed);
+            let end = start + len - 1;
+            let held: Result<Vec<_>, _> = (start..=end)
+                .map(|port| TcpListener::bind(("0.0.0.0", port)))
+                .collect();
+            if held.is_ok() {
+                return (start, end);
+            }
+        }
+    }
+
+    /// Two servers created concurrently from the same range must both start, on
+    /// different ports.
+    ///
+    /// On a current-thread runtime this is deterministic against the old
+    /// probe-then-bind: each `new()` probed with a throwaway listener, saw the first
+    /// port free, and spawned a task to bind it for real. `join!` runs both `new()`s
+    /// up to their first await before either spawned task runs, so both picked the
+    /// same port and the second bind failed with "Server failed to start".
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_concurrent_creation_gets_distinct_ports() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let range = free_port_block(3);
+
+        let (a, b) = tokio::join!(
+            CallbackServer::new(range, tx.clone()),
+            CallbackServer::new(range, tx)
+        );
+        let (a, b) = (a.expect("first server"), b.expect("second server"));
+
+        assert_ne!(a.port(), b.port());
+        for port in [a.port(), b.port()] {
+            assert!((range.0..=range.1).contains(&port));
+        }
+
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap();
+    }
+
+    /// A taken port is skipped, not fatal: the server lands on the next one.
+    #[tokio::test]
+    async fn test_skips_taken_port_in_range() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let range = free_port_block(3);
+        let _held = TcpListener::bind(("0.0.0.0", range.0)).unwrap();
+
+        let server = CallbackServer::new(range, tx).await.unwrap();
+
+        assert_eq!(server.port(), range.0 + 1);
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_whole_range_taken_is_an_error() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let held = TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+
+        let err = CallbackServer::new((port, port), tx).await.err();
+
+        assert_eq!(
+            err.as_deref(),
+            Some(format!("No available port found in range {port}-{port}").as_str())
+        );
     }
 
     #[test]

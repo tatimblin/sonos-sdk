@@ -1439,8 +1439,8 @@ mod tests {
     ///
     /// Unlike `callback_server::server::tests::free_port_range`, this returns a
     /// two-port range: `BrokerConfig::validate` rejects `start >= end`, so a single-port
-    /// `(p, p)` range cannot be used here. `find_available_port` scans `start..=end` in
-    /// order and takes the first free port, so the OS-assigned one is used unless it was
+    /// `(p, p)` range cannot be used here. `CallbackServer::new` binds `start..=end` in
+    /// order and keeps the first port that binds, so the OS-assigned one is used unless it was
     /// taken in the interim, in which case `p + 1` is the fallback.
     fn free_port_range() -> (u16, u16) {
         let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
