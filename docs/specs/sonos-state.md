@@ -154,7 +154,7 @@ consumer thread must not poison state the render loop still needs.
 
 ```
 src/
-+-- lib.rs            # Public surface and re-exports
++-- lib.rs            # Public surface and root re-exports (no prelude; the SDK has one)
 +-- state.rs          # StateManager, StateStore, PropertyBag, ChangeEvent,
 |                     #   WriteStamp/WriteOutcome, WatchCounts,
 |                     #   StateWatchRegistry
@@ -166,7 +166,6 @@ src/
 |   +-- mod.rs
 |   +-- id_types.rs
 |   +-- speaker.rs
-+-- speaker.rs        # Tests only; the Speaker handle lives in sonos-sdk
 +-- error.rs          # StateError, Result
 ```
 
@@ -174,11 +173,10 @@ src/
 |--------|---------------|------------|
 | `state` | Manager, store, type-erased bags, watch registry | `pub` |
 | `event_worker` | Background thread draining the event manager | `pub(crate)` (`src/lib.rs:71`) |
-| `decoder` | `EnrichedEvent` -> `Vec<PropertyChange>` | `pub` |
+| `decoder` | `EnrichedEvent` -> `Vec<PropertyChange>` (`decode_event` is `pub(crate)`; `decode_topology_event` and `parse_track_metadata` are `pub` for the SDK's polling and `fetch()` paths) | `pub` |
 | `iter` | Per-subscriber fan-out; blocking / try / timeout iteration over `ChangeEvent` | `pub` (`EventFanout` is `pub(crate)`) |
 | `property` | `Scope`, `SonosProperty`, built-in property types | `pub` |
 | `model` | Identity and static device metadata | `pub` |
-| `speaker` | Test-only module (`src/speaker.rs:7`) | `pub` (exports nothing) |
 | `error` | Error types | `pub` |
 
 ### 2.3 Key Types
@@ -1006,16 +1004,14 @@ pub struct Speaker {
     pub ip_address: IpAddr,
     pub port: u16,
     pub model_name: String,
-    pub software_version: String,
     pub boot_seq: u32,
-    pub satellites: Vec<SpeakerId>,
 }
 ```
 
-Static device metadata, distinct from the dynamic values in `PropertyBag`. `add_devices()`
-sets `software_version` to `"unknown"` (`src/state.rs:788`) because discovery does not carry
-it. `ip_address` is mutable in place through `update_speaker_ip_address()` (`:513`), the only
-field that changes after insertion.
+Static device metadata, distinct from the dynamic values in `PropertyBag`. `ip_address` is
+mutable in place through `update_speaker_ip_address()`, and `boot_seq` is refreshed from each
+topology snapshot; nothing else changes after insertion. Bonded satellites are not on this
+type: they live in the store's `home_theaters` map, read through `satellites()`.
 
 #### `PropertyChange` (`src/decoder.rs:59`)
 
@@ -1466,7 +1462,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 |-----------|----------|----------|------------------|
 | Watch holds are split across two crates: `WatchHolds.subscription` is a flag here because the real per-guard count lives in `sonos-event-manager`'s `service_refs`, keyed `(ip, service)` rather than `(speaker, key)` | `src/state.rs` (`WatchHolds`), `sonos-event-manager/src/manager.rs` | Low | Have `WatchGuard::drop` release its own `(speaker, key)` hold directly, so one counter covers both kinds and the flag can go |
 | Two DIDL-Lite models: the private one here and `sonos_api::events::DidlItem` | `src/decoder.rs:479`, `sonos-api/src/events/xml_utils.rs:166` | Low | The api one lacks `albumArtist`, which the artist fallback needs. Add it there and drop the local copy |
-| `software_version` hardcoded to `"unknown"` | `src/state.rs:788` | Low | Read from the device description |
 | Write lock retaken per change inside one event | `src/event_worker.rs:460` | Low | Batch under one lock if profiling shows it matters |
 | Panic containment is a net, not a fix | `src/event_worker.rs:92` | Low | Any `error!` from it marks a real bug to be fixed at its source |
 
