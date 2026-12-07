@@ -110,7 +110,7 @@ authoritative for "what changed", the store for "what is true now".
 |  fanout:        Arc<EventFanout>           ---------------+                 |
 |  event_manager: OnceLock<Arc<SonosEventManager>>          |                 |
 |  event_init:    OnceLock<EventInitFn>                     |                 |
-|  key_to_service / cleanup_timeout / _worker               |                 |
+|  key_to_service / position_refresh / _worker              |                 |
 +---------------------------------+-------------------------+-----------------+
                  |                                         |
      read/write  |               EventFanout (src/iter.rs:82) clones each
@@ -158,7 +158,7 @@ src/
 +-- lib.rs            # Public surface and re-exports
 +-- state.rs          # StateManager, StateStore, PropertyBag, ChangeEvent,
 |                     #   WriteStamp/WriteOutcome, WatchCounts,
-|                     #   StateWatchRegistry, StateManagerBuilder
+|                     #   StateWatchRegistry
 +-- event_worker.rs   # spawn_state_event_worker: the std::thread event loop
 +-- decoder.rs        # PropertyChange enum + per-service decode functions
 +-- iter.rs           # EventFanout, ChangeIterator, TryIter, TimeoutIter
@@ -173,7 +173,7 @@ src/
 
 | Module | Responsibility | Visibility |
 |--------|---------------|------------|
-| `state` | Manager, store, type-erased bags, watch registry, builder | `pub` |
+| `state` | Manager, store, type-erased bags, watch registry | `pub` |
 | `event_worker` | Background thread draining the event manager | `pub(crate)` (`src/lib.rs:71`) |
 | `decoder` | `EnrichedEvent` -> `Vec<PropertyChange>` | `pub` |
 | `iter` | Per-subscriber fan-out; blocking / try / timeout iteration over `ChangeEvent` | `pub` (`EventFanout` is `pub(crate)`) |
@@ -194,8 +194,8 @@ pub struct StateManager {
     event_manager: OnceLock<Arc<SonosEventManager>>,
     fanout: Arc<EventFanout>,                                     // src/state.rs:649
     _worker: Mutex<Option<JoinHandle<()>>>,                       // std::sync::Mutex
-    cleanup_timeout: Duration,
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
+    position_refresh: Arc<OnceLock<PositionRefreshFn>>,
     event_init: OnceLock<EventInitFn>,
 }
 ```
@@ -502,11 +502,9 @@ rather than capturing a value — see [sonos-sdk.md](sonos-sdk.md) §4.3. Reads 
 `get_resolved()` and observe only what survived the write ordering in 4.1a; a handle cannot
 report a value the store has already superseded.
 
-`StateManager` also offers `watch_property_with_subscription()` (`src/state.rs:1047`) and
-`unwatch_property_with_subscription()` (`:1073`), which register a watch and subscribe
-directly, without a guard. They are the manual route for a consumer that wants to own the
-lifetime itself; the SDK uses the guard-based route, which is the one with grace-period
-cleanup. There is no `watch_property()` — see 1.3.
+The guard is the only way to subscribe. A consumer driving `StateManager` by hand (as
+`examples/minimal_example.rs` does) calls `acquire_watch` itself and keeps the guard for as long
+as it wants events. There is no `watch_property()` — see 1.3.
 
 Writes from the SDK land via `set_property()` and `set_group_property()`, which update the
 cache and run the same `maybe_emit_change()` gate. `set_property()` routes the write through
@@ -519,7 +517,6 @@ registered.
 ```
 sonos-api            --> StateError::Api            (From impl, src/error.rs:19)
 unparseable IP       --> StateError::InvalidIpAddress   (src/state.rs:773)
-subscribe failure    --> tracing::warn, watch degrades (src/state.rs:1059)
 unknown speaker IP   --> tracing::warn, event skipped   (src/event_worker.rs:173)
 groupless group prop --> tracing::warn, change dropped  (src/decoder.rs:128)
 empty topology event --> tracing::warn, event ignored   (src/event_worker.rs:294)
@@ -899,8 +896,7 @@ cheap while `watch()` stays a single call for the user.
 
 #### How
 
-`StateManagerBuilder::build()` (`src/state.rs:1352`) leaves `event_manager` as an unset
-`OnceLock` unless one was supplied via `with_event_manager()` (`:1346`). The SDK installs an
+`StateManager::new()` leaves `event_manager` as an unset `OnceLock`. The SDK installs an
 `EventInitFn` (`:54`, `set_event_init` at `:1277`); the first `watch()` calls it, which calls
 `set_event_manager()` (`:1221`) — wiring `StateWatchRegistry`, re-registering known devices,
 and spawning the worker. `OnceLock` makes every subsequent watch a no-op.
@@ -1205,7 +1201,6 @@ changing observable behaviour. `Result<T>` (`src/error.rs:4`) is the crate-wide 
 | Principle | Implementation | Rationale |
 |-----------|---------------|-----------|
 | Reject bad input, degrade on bad events | `add_devices` returns `InvalidIpAddress`; the worker logs and skips | Caller data errors are fixable; a malformed event must not stop a dashboard |
-| Warn, do not fail, on subscription problems | `tracing::warn` in `watch_property_with_subscription` (`src/state.rs:1059`) | The property stays readable from cache; the SDK can fall back to polling |
 | Partial decode over total failure | Decoders push only the fields they parsed | One bad field should not discard the rest of the event |
 
 ### 7.3 Error Recovery
@@ -1429,10 +1424,9 @@ No explicit `#[instrument]` spans; observability is event-based logging on the f
 
 ### 12.1 Configuration Options
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `cleanup_timeout` | `Duration` | 5s (`src/state.rs:1327`) | Builder field (`cleanup_timeout()`, `:1335`), stored but read by no code path — subscription teardown timing lives in `sonos-event-manager`'s `GRACE_PERIOD` (`sonos-event-manager/src/manager.rs:28`) |
-| `event_manager` | `Option<Arc<SonosEventManager>>` | `None` | Supply at build time (`with_event_manager()`, `:1346`) for eager events; otherwise events arrive lazily via `EventInitFn` |
+None. `StateManager::new()` takes no options. The event manager is wired in after construction
+by `set_event_manager()`, normally through the SDK's `EventInitFn` on the first `watch()`, and
+subscription teardown timing lives in `sonos-event-manager`'s `GRACE_PERIOD`.
 
 ### 12.2 Environment Variables
 
@@ -1475,7 +1469,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | `GroupManagement` decodes to empty | No properties from that service | — | Tracked in `docs/STATUS.md` |
 | Unbounded notification queues, one per subscriber | A never-draining consumer grows memory, and each extra `iter()` adds its own queue plus a `ChangeEvent` clone (~168 bytes, plus heap strings for `CurrentTrack`) per event. Nothing is dropped, which is the intended tradeoff | Drain, or use `try_iter()` per frame; drop iterators you no longer read | Bounded queues with a *detectable* drop policy — a silent drop is exactly what 4.1b rules out |
 | A `ChangeIterator` receives only events emitted after it was created | Taking an iterator after a write misses that write; there is no replay | Subscribe before the writes you want to observe; read current state from `get_property()` | None planned — see 4.1b trade-offs |
-| `cleanup_timeout` unused | Builder option has no effect | Ignore it | Remove or wire through |
 | `system_props` write-only in practice | `Topology` is stored by `initialize()` (`src/state.rs:1128`) but has no public system-scoped getter | Use `groups()` / `speaker_infos()` | Add a system-scope accessor |
 | An empty `ZoneGroupTopology` snapshot cannot express "no groups" | A hypothetical genuine all-groups-dissolved event would be ignored (`src/event_worker.rs:294`) | None needed — Sonos always reports at least one single-member group per speaker | Diff against the previous snapshot instead of replacing |
 | Contained panics drop the event that caused them | A recurring panic silently loses updates for one service while the rest keep working | Watch the `error!` log; the escalated line names the running total | Fix the panicking decode path; there is deliberately no health-check API |
@@ -1484,7 +1477,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| Two overlapping watch paths: `watch_property_with_subscription` vs. the SDK's guard-based `acquire_watch` | `src/state.rs:1047`, `:1073` | Medium | Remove the manual path once nothing depends on it |
 | Watch holds are split across two crates: `WatchHolds.subscription` is a flag here because the real per-guard count lives in `sonos-event-manager`'s `service_refs`, keyed `(ip, service)` rather than `(speaker, key)` | `src/state.rs` (`WatchHolds`), `sonos-event-manager/src/manager.rs` | Low | Have `WatchGuard::drop` release its own `(speaker, key)` hold directly, so one counter covers both kinds and the flag can go |
 | Unconstructed `StateError` variants | `src/error.rs:8` | Low | Prune to the variants actually produced |
 | Two DIDL-Lite models: the private one here and `sonos_api::events::DidlItem` | `src/decoder.rs:479`, `sonos-api/src/events/xml_utils.rs:166` | Low | The api one lacks `albumArtist`, which the artist fallback needs. Add it there and drop the local copy |

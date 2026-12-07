@@ -57,7 +57,6 @@ Property access:
 Watch management:
 - `register_watch(&SpeakerId, property_key)` / `unregister_watch(&SpeakerId, property_key)`
 - `is_watched(&SpeakerId, property_key) -> bool`
-- `watch_property_with_subscription::<P>(...)` / `unwatch_property_with_subscription::<P>(...)`
 
 Topology:
 - `add_devices(Vec<Device>)`, `initialize(Topology)`, `is_initialized()`

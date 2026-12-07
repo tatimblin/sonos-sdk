@@ -112,7 +112,7 @@ All operations are synchronous - no `async`/`await` required. The SDK handles th
 
 ### 💡 Examples
 - **[Basic Usage](https://github.com/tatimblin/sonos-sdk/blob/main/sonos-sdk/examples/basic_usage_sdk.rs)** - DOM-like API demonstration
-- **[Smart Dashboard](https://github.com/tatimblin/sonos-sdk/blob/main/sonos-sdk/examples/smart_dashboard.rs)** - Reactive property monitoring
+- **[Property Observer](https://github.com/tatimblin/sonos-sdk/blob/main/sonos-sdk/examples/property_observer.rs)** - Reactive property monitoring
 - **[All Examples](https://github.com/tatimblin/sonos-sdk/tree/main/sonos-sdk/examples)** - Complete examples collection
 
 ## Community & Projects
