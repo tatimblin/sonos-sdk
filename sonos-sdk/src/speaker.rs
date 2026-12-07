@@ -754,7 +754,7 @@ mod tests {
     use sonos_discovery::Device;
 
     fn create_test_speaker() -> Speaker {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         let devices = vec![Device {
             id: "RINCON_TEST123".to_string(),
             name: "Test Speaker".to_string(),
@@ -864,7 +864,7 @@ mod tests {
     #[allow(dead_code)]
     fn create_test_group_for_speaker(speaker: &Speaker) -> crate::Group {
         use sonos_state::{GroupId, GroupInfo};
-        let state_manager = Arc::new(StateManager::new().unwrap());
+        let state_manager = Arc::new(StateManager::new());
         let devices = vec![Device {
             id: speaker.id.as_str().to_string(),
             name: speaker.name.clone(),

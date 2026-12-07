@@ -23,7 +23,7 @@ fn create_test_state_manager(
 ) -> Arc<StateManager> {
     let speaker_id = speaker_id.into();
     let ip = ip.into();
-    let manager = StateManager::new().unwrap();
+    let manager = StateManager::new();
     let devices = vec![Device {
         id: speaker_id.clone(),
         name: format!("Test Speaker {speaker_id}"),
@@ -927,7 +927,7 @@ proptest! {
         speaker_id in speaker_id_strategy(),
         ip in ip_strategy(),
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
         let speaker_id_obj = SpeakerId::new(&speaker_id);
 
         // Add a device
@@ -993,7 +993,7 @@ proptest! {
     fn prop_group_access_consistency_multiple_speakers(
         speaker_count in 2usize..5,
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate unique speakers
         let speakers: Vec<(SpeakerId, String)> = (0..speaker_count)
@@ -1068,7 +1068,7 @@ proptest! {
     fn prop_groups_list_consistency(
         group_count in 1usize..4,
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate unique speakers and groups (one speaker per group for simplicity)
         let mut all_groups = Vec::new();
@@ -1270,7 +1270,7 @@ proptest! {
     fn prop_group_membership_synchronization(
         speaker_count in 2usize..5,
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate unique speakers
         let speakers: Vec<(SpeakerId, String)> = (0..speaker_count)
@@ -1358,7 +1358,7 @@ proptest! {
     fn prop_group_membership_after_ungrouping(
         speaker_count in 2usize..5,
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate unique speakers
         let speakers: Vec<(SpeakerId, String)> = (0..speaker_count)
@@ -1447,7 +1447,7 @@ proptest! {
         speaker_id in speaker_id_strategy(),
         ip in ip_strategy(),
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
         let speaker_id_obj = SpeakerId::new(&speaker_id);
 
         // Add device
@@ -1511,7 +1511,7 @@ proptest! {
         // Ensure we have at least as many speakers as groups
         let actual_speaker_count = speaker_count.max(group_count);
 
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate unique speakers
         let speakers: Vec<(SpeakerId, String)> = (0..actual_speaker_count)
@@ -1628,7 +1628,7 @@ proptest! {
     fn prop_topology_groups_match_store(
         group_count in 1usize..4,
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate one speaker per group
         let mut groups = Vec::new();
@@ -1701,7 +1701,7 @@ proptest! {
     fn prop_topology_speakers_have_groups(
         speaker_count in 1usize..5,
     ) {
-        let state_manager = StateManager::new().unwrap();
+        let state_manager = StateManager::new();
 
         // Generate speakers with individual groups
         let mut groups = Vec::new();

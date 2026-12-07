@@ -512,7 +512,6 @@ registered.
 ### 3.4 Error Flow
 
 ```
-sonos-api            --> StateError::Api            (From impl, src/error.rs:19)
 unparseable IP       --> StateError::InvalidIpAddress   (src/state.rs:773)
 unknown speaker IP   --> tracing::warn, event skipped   (src/event_worker.rs:173)
 groupless group prop --> tracing::warn, change dropped  (src/decoder.rs:128)
@@ -1169,29 +1168,16 @@ SSDP multicast on `239.255.255.250:1900` is likewise out of this crate's scope.
 ```rust
 // src/error.rs:8
 pub enum StateError {
-    Init(String),
-    Parse(String),
-    Api(sonos_api::ApiError),
-    AlreadyRunning,
-    ShutdownFailed,
-    LockError(String),
-    SpeakerNotFound(crate::model::SpeakerId),
-    InvalidUrl(String),
-    InitializationFailed(String),
-    DeviceRegistrationFailed(String),
-    SubscriptionFailed(String),
     InvalidIpAddress(String),
-    LockPoisoned,
 }
 ```
 
-13 variants, derived with `thiserror`: `#[derive(Debug, thiserror::Error)]` plus one
-`#[error("...")]` per variant. It is **not** `#[non_exhaustive]`, so adding a variant is a
-breaking change for a downstream exhaustive `match`. Only `Api` exposes a `source`, via
-`#[from]`, which also supplies the `From<ApiError>` conversion the `?` operator needs. A unit
-test (`src/error.rs:63`) pins both the message text and the presence of that source, so an
-accidental `#[error]` reword or a dropped `#[from]` fails the build rather than silently
-changing observable behaviour. `Result<T>` (`src/error.rs:4`) is the crate-wide alias.
+One variant, derived with `thiserror`: the only error this crate produces is a `Device` whose IP
+does not parse, in `add_devices()`. Every other operation is infallible: `StateManager::new()`
+returns `Self` and `set_event_manager()` returns `()`. Variants that nothing constructed were
+removed rather than kept for a future that had not arrived. It is **not**
+`#[non_exhaustive]`, so adding a variant is a breaking change for a downstream exhaustive
+`match`. `Result<T>` (`src/error.rs:4`) is the crate-wide alias.
 
 ### 7.2 Error Philosophy
 
@@ -1474,7 +1460,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
 | Watch holds are split across two crates: `WatchHolds.subscription` is a flag here because the real per-guard count lives in `sonos-event-manager`'s `service_refs`, keyed `(ip, service)` rather than `(speaker, key)` | `src/state.rs` (`WatchHolds`), `sonos-event-manager/src/manager.rs` | Low | Have `WatchGuard::drop` release its own `(speaker, key)` hold directly, so one counter covers both kinds and the flag can go |
-| Unconstructed `StateError` variants | `src/error.rs:8` | Low | Prune to the variants actually produced |
 | Two DIDL-Lite models: the private one here and `sonos_api::events::DidlItem` | `src/decoder.rs:479`, `sonos-api/src/events/xml_utils.rs:166` | Low | The api one lacks `albumArtist`, which the artist fallback needs. Add it there and drop the local copy |
 | `software_version` hardcoded to `"unknown"` | `src/state.rs:788` | Low | Read from the device description |
 | Write lock retaken per change inside one event | `src/event_worker.rs:460` | Low | Batch under one lock if profiling shows it matters |

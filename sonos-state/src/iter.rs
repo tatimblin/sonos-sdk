@@ -12,7 +12,7 @@
 //! ```rust,ignore
 //! use sonos_state::StateManager;
 //!
-//! let manager = StateManager::new()?;
+//! let manager = StateManager::new();
 //! // ... add devices and watch properties ...
 //!
 //! // Blocking iteration — the new value rides along on the event

@@ -22,8 +22,8 @@ use std::time::Duration;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("1. Initializing StateManager with event manager...");
     let event_manager = Arc::new(SonosEventManager::new()?);
-    let manager = StateManager::new()?;
-    manager.set_event_manager(Arc::clone(&event_manager))?;
+    let manager = StateManager::new();
+    manager.set_event_manager(Arc::clone(&event_manager));
     println!("  StateManager initialized");
 
     println!("2. Discovering devices...");

@@ -374,7 +374,7 @@ mod tests {
     fn create_test_state_manager_with_speakers(
         speakers: Vec<(&str, &str, &str)>,
     ) -> Arc<StateManager> {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         let devices: Vec<Device> = speakers
             .into_iter()
             .map(|(id, name, ip)| Device {

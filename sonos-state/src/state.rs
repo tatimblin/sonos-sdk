@@ -10,7 +10,7 @@
 //! use sonos_discovery;
 //!
 //! // Create state manager (sync)
-//! let manager = StateManager::new()?;
+//! let manager = StateManager::new();
 //! let devices = sonos_discovery::get();
 //! manager.add_devices(devices)?;
 //!
@@ -770,9 +770,9 @@ impl StateManager {
     /// # Example
     ///
     /// ```rust,ignore
-    /// let manager = StateManager::new()?;
+    /// let manager = StateManager::new();
     /// ```
-    pub fn new() -> Result<Self> {
+    pub fn new() -> Self {
         let manager = StateManager {
             store: Arc::new(RwLock::new(StateStore::new())),
             watched: Arc::new(RwLock::new(WatchCounts::new())),
@@ -785,7 +785,7 @@ impl StateManager {
             event_init: OnceLock::new(),
         };
         tracing::debug!("StateManager created");
-        Ok(manager)
+        manager
     }
 
     /// Add discovered devices (sync)
@@ -1236,11 +1236,11 @@ impl StateManager {
     ///
     /// Spawns the event worker thread and registers all known devices.
     /// Can only be called once — subsequent calls are no-ops.
-    pub fn set_event_manager(&self, em: Arc<SonosEventManager>) -> Result<()> {
+    pub fn set_event_manager(&self, em: Arc<SonosEventManager>) {
         tracing::debug!("wiring event manager into StateManager");
         if self.event_manager.set(Arc::clone(&em)).is_err() {
             tracing::debug!("event manager already set, ignoring");
-            return Ok(()); // Already set — no-op
+            return; // Already set — no-op
         }
 
         // Wire this StateManager as the WatchRegistry
@@ -1285,8 +1285,6 @@ impl StateManager {
         if let Ok(mut w) = self._worker.lock() {
             *w = Some(worker);
         }
-
-        Ok(())
     }
 
     /// Install the hook that fetches a speaker's `Position` again.
@@ -1318,6 +1316,12 @@ impl StateManager {
     /// to trigger lazy event manager creation on first use.
     pub fn event_init(&self) -> Option<&EventInitFn> {
         self.event_init.get()
+    }
+}
+
+impl Default for StateManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1359,14 +1363,14 @@ mod tests {
 
     #[test]
     fn test_state_manager_creation() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         assert!(!manager.is_initialized());
         assert_eq!(manager.speaker_count(), 0);
     }
 
     #[test]
     fn test_add_devices() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -1383,7 +1387,7 @@ mod tests {
 
     #[test]
     fn test_property_storage() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -1410,7 +1414,7 @@ mod tests {
 
     #[test]
     fn test_watch_registration() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -1438,7 +1442,7 @@ mod tests {
 
     #[test]
     fn test_change_event_emission() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -1471,7 +1475,7 @@ mod tests {
 
     #[test]
     fn test_set_group_property_emits_change_event() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -1516,7 +1520,7 @@ mod tests {
 
     #[test]
     fn test_set_group_property_no_event_when_unwatched() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -1691,7 +1695,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_groups_returns_all_groups() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // Add devices
         let devices = vec![
@@ -1746,7 +1750,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_groups_returns_empty_when_no_groups() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // No groups added
         let groups = manager.groups();
@@ -1755,7 +1759,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_get_group_returns_correct_group() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // Add device
         let devices = vec![Device {
@@ -1784,7 +1788,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_get_group_returns_none_for_unknown() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // No groups added
         let unknown_id = GroupId::new("RINCON_UNKNOWN:1");
@@ -1794,7 +1798,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_get_group_for_speaker_returns_correct_group() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // Add devices
         let devices = vec![
@@ -1842,7 +1846,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_get_group_for_speaker_returns_none_for_unknown() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // No groups added
         let unknown_speaker = SpeakerId::new("RINCON_UNKNOWN");
@@ -1852,7 +1856,7 @@ mod tests {
 
     #[test]
     fn test_state_manager_group_methods_consistency() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         // Add device
         let devices = vec![Device {
@@ -1895,14 +1899,14 @@ mod tests {
 
     #[test]
     fn test_get_boot_seq_returns_none_for_unknown_speaker() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         let unknown = SpeakerId::new("RINCON_UNKNOWN");
         assert!(manager.get_boot_seq(&unknown).is_none());
     }
 
     #[test]
     fn test_boot_seq_defaults_to_zero_for_new_speaker() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_123".to_string(),
@@ -2031,7 +2035,7 @@ mod tests {
     /// watcher two went quiet while still holding its handle.
     #[test]
     fn test_watch_refcount_survives_partial_release() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         let speaker_id = SpeakerId::new("RINCON_123");
 
         manager.register_watch(&speaker_id, "volume");
@@ -2110,7 +2114,7 @@ mod tests {
     /// invisible from both the member and the coordinator.
     #[test]
     fn test_set_property_on_group_member_is_readable_from_both() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![
             Device {
@@ -2337,7 +2341,7 @@ mod tests {
 
     #[test]
     fn test_update_speaker_ip() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_111".to_string(),
@@ -2370,7 +2374,7 @@ mod tests {
 
     #[test]
     fn test_update_speaker_ip_no_change() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         let devices = vec![Device {
             id: "RINCON_111".to_string(),
@@ -2392,7 +2396,7 @@ mod tests {
 
     #[test]
     fn test_satellite_ids() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
 
         assert!(manager.get_satellite_ids().is_empty());
 
@@ -2409,7 +2413,7 @@ mod tests {
     fn test_home_theaters() {
         use crate::model::SatelliteRole;
 
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         let main = SpeakerId::new("RINCON_MAIN");
         let left = SatelliteMember::new(SpeakerId::new("RINCON_L"), SatelliteRole::LeftSurround);
         let sub = SatelliteMember::new(SpeakerId::new("RINCON_SUB"), SatelliteRole::Sub);
@@ -2449,7 +2453,7 @@ mod tests {
     /// preserves what the store cannot.
     #[test]
     fn test_queued_events_preserve_every_intermediate_value() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         manager
             .add_devices(vec![Device {
                 id: "RINCON_QUEUE".to_string(),
@@ -2499,7 +2503,7 @@ mod tests {
 
     /// A manager with one speaker watched for `Volume`, ready to emit.
     fn manager_watching_volume() -> (StateManager, SpeakerId) {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         manager
             .add_devices(vec![Device {
                 id: "RINCON_FANOUT".to_string(),
@@ -2610,7 +2614,7 @@ mod tests {
     /// request were issued first and its response arrived second.
     #[test]
     fn test_stale_fetch_does_not_clobber_newer_event_value() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         manager
             .add_devices(vec![Device {
                 id: "RINCON_RACE".to_string(),
@@ -2660,7 +2664,7 @@ mod tests {
     /// for the wrong reason.
     #[test]
     fn test_newer_write_is_accepted_after_an_earlier_one() {
-        let manager = StateManager::new().unwrap();
+        let manager = StateManager::new();
         manager
             .add_devices(vec![Device {
                 id: "RINCON_FWD".to_string(),

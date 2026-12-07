@@ -18,7 +18,7 @@
 //! use sonos_discovery;
 //!
 //! // Create state manager (sync - no .await!)
-//! let manager = StateManager::new()?;
+//! let manager = StateManager::new();
 //!
 //! // Add discovered devices
 //! let devices = sonos_discovery::get();

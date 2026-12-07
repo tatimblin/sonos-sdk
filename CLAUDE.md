@@ -235,7 +235,7 @@ use sonos_state::{PropertyChange, SpeakerId, StateManager, Volume};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Create state manager (sync - no .await)
-    let manager = StateManager::new()?;
+    let manager = StateManager::new();
 
     // Discover and add devices
     let devices = sonos_discovery::get();
