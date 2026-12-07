@@ -542,7 +542,7 @@ impl SubscriptionManager {
     /// Check for subscriptions that need renewal and renew them
     ///
     /// A subscription whose last renewal or resubscribe failed is skipped until its
-    /// backoff ends (see [`retry_backoff`]), so an unreachable speaker is not retried on
+    /// backoff ends (2 s doubling to 150 s), so an unreachable speaker is not retried on
     /// every check.
     ///
     /// Renewals run concurrently, so a speaker that does not answer costs one timeout
