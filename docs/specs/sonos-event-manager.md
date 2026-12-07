@@ -145,7 +145,7 @@ pub struct SonosEventManager {
 - A subscription exists in EventBroker if and only if the reference count is > 0, or a grace period is pending for that key
 - Device map entries are never removed (devices can be added but not explicitly removed)
 - At most one pending teardown per `(ip, service)`, and its token has exactly one claimant
-- Every path that takes a key's reference count from 0 to 1 claims the pending teardown token first — `acquire_watch` and `ensure_service_subscribed` alike. They share `service_refs`, so a path that skipped the claim would let a teardown fire under a caller holding a live reference, which is precisely how the second invariant above becomes false
+- The only path that takes a key's reference count from 0 to 1, `acquire_watch`, claims the pending teardown token first. A path that skipped the claim would let a teardown fire under a caller holding a live reference, which is precisely how the second invariant above becomes false. Any new acquire path must do the same
 - Locks are taken in the order given in §4.2 and never the reverse
 
 **Ownership**: Created once per application, typically owned by `sonos-state::StateManager`. Handed out as `Arc<SonosEventManager>`; every `WatchGuard` holds one.
@@ -285,10 +285,6 @@ fail synchronously. `Result<T>` (`src/error.rs:73`) is the crate-wide alias.
    `EventManagerError::WorkerDisconnected`.
 5. **Return** a `WatchGuard` holding `Arc<SonosEventManager>` plus the key.
 
-`ensure_service_subscribed()` (`src/manager.rs:726`) runs the same increment-then-claim
-sequence without step 3, because it has no `(speaker_id, property_key)` pair to register
-(`:722-725`).
-
 ### 3.2 Secondary Flow: Service Subscription (Subsequent Watchers)
 
 When the reference count is already above zero:
@@ -331,12 +327,6 @@ When the reference count is already above zero:
    `unregister_watches_for_service` (`:153`) — both still holding that mutex, which is the
    ordering `acquire_watch` depends on.
 
-`release_service_subscription()` (`src/manager.rs:797`) is deliberately **asymmetric**: it
-unsubscribes the instant the count reaches zero, with no grace period and no watched-set
-unregister. Both differences are explained at `src/manager.rs:764-796` — this path is not the
-churning one, and a service-wide unregister here would wipe watched pairs belonging to live
-`WatchGuard`s.
-
 ### 3.4 Error Flow
 
 ```
@@ -372,20 +362,20 @@ thread, reached through a command channel.
 
 ```rust
 // First watcher - sends Command::Subscribe
-manager.ensure_service_subscribed(device_ip, Service::RenderingControl)?;
+let volume = manager.acquire_watch(&speaker_id, "volume", device_ip, Service::RenderingControl)?;
 // count: 0 -> 1
 
 // Second watcher - increments count only
-manager.ensure_service_subscribed(device_ip, Service::RenderingControl)?;
+let mute = manager.acquire_watch(&speaker_id, "mute", device_ip, Service::RenderingControl)?;
 // count: 1 -> 2, no command, no network call
 
 // Second watcher dropped
-manager.release_service_subscription(device_ip, Service::RenderingControl)?;
+drop(mute);
 // count: 2 -> 1, subscription remains
 
 // First watcher dropped
-manager.release_service_subscription(device_ip, Service::RenderingControl)?;
-// count: 1 -> 0, entry removed, Command::Unsubscribe sent
+drop(volume);
+// count: 1 -> 0, entry removed, grace period starts; Command::Unsubscribe on expiry
 ```
 
 #### Trade-offs
@@ -602,7 +592,7 @@ pub struct Device {
 ### 5.2 State Transitions
 
 ```
-                              ensure_service_subscribed()
+                                    acquire_watch()
                              ┌──────────────────────────┐
                              │                          │
                              ▼                          │
@@ -611,8 +601,8 @@ pub struct Device {
 │  (count=0)  │             │  (count=1)  │           │  (count>1)  │
 └─────────────┘             └─────────────┘           └─────────────┘
        ▲                          │                          │
-       │   release_service_       │                          │
-       │   subscription()         │                          │
+       │   last WatchGuard        │                          │
+       │   dropped + grace period │                          │
        │   (count→0)              ▼                          │
        └──────────────────────────┴──────────────────────────┘
                              release (count>1)
@@ -643,7 +633,8 @@ pub struct Device {
 
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
-| `sonos-state` | `StateManager` wraps `SonosEventManager`, calls `ensure_service_subscribed()` for property watches | Internal API; changes coordinated with sonos-state |
+| `sonos-state` | `StateManager` holds the `SonosEventManager`, implements `WatchRegistry`, and drains `iter()` on its event worker | Internal API; changes coordinated with sonos-state |
+| `sonos-sdk` | Property handles call `acquire_watch()` for each `watch()` | Internal API |
 
 ### 6.3 External Systems
 
@@ -758,7 +749,7 @@ The crate is thin (bridges sonos-state and sonos-stream), so testing focuses on:
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` modules — 30 tests in total: `src/manager.rs` (21),
+**Location**: inline `#[cfg(test)]` modules — 28 tests in total: `src/manager.rs` (19),
 `src/timer.rs` (4), `src/iter.rs` (4), `src/worker.rs` (1). All are plain `#[test]`; none is a
 `#[tokio::test]`, since the crate's whole public API is sync.
 
@@ -782,7 +773,6 @@ The crate is thin (bridges sonos-state and sonos-stream), so testing focuses on:
 | `test_registry_panic_does_not_kill_the_timer` | A panicking callback costs one teardown, not the thread — and is contained by `call_unregister` specifically, asserted as `TeardownTimer::restarts() == 0` |
 | `test_timer_thread_restarts_after_a_panic` | The second layer: a panic that escapes `run` restarts the loop rather than ending the service. Unreachable through the registry, so the panic is injected |
 | `test_inline_teardown_contains_a_panicking_registry` | The inline path has no restart loop behind it, so `call_unregister` is all that keeps a registry panic out of `WatchGuard::drop` |
-| `test_ensure_subscribed_inside_grace_window_claims_the_teardown` | `ensure_service_subscribed` claims the pending token instead of subscribing alongside it |
 | `test_inline_teardown_when_timer_unavailable` | With no timer, the teardown resolves inside the drop — asserted without sleeping |
 | `test_release_after_shutdown_still_unregisters` | `shutdown()` does not latch the grace mechanism off — asserted on the *pending* grace period, since the inline fallback reaches the same end state under `stop()` |
 | `test_guard_drop_with_disconnected_worker` | Dropping a guard after shutdown still clears the watched set, and does so after a real grace period |
@@ -866,7 +856,7 @@ design in place.
 
 | Resource | Acquisition | Release | Pooling |
 |----------|-------------|---------|---------|
-| UPnP subscriptions | First ensure_service_subscribed() | Last release_service_subscription() | Yes - via reference counting |
+| UPnP subscriptions | First `acquire_watch()` | Grace-period expiry after the last `WatchGuard` drops | Yes - via reference counting |
 | Event channels | Manager construction | Manager drop | No - single channel |
 | Device entries | add_devices() | Never explicitly | Yes - HashMap retains all |
 
@@ -928,7 +918,7 @@ for ((device_ip, service), ref_count) in stats {
 
 **Span structure**:
 ```
-[ensure_service_subscribed]
+[acquire_watch]
   └── [EventBroker::register_speaker_service]  (if first reference)
 ```
 
@@ -970,7 +960,6 @@ let manager = SonosEventManager::with_config(config)?;   // src/manager.rs:425
 | `SonosEventManager::new()` / `with_config()` | Unstable | Internal crate; may change |
 | `acquire_watch()` | Unstable | The primary API. Returns a `WatchGuard`; RAII subscription management |
 | `release_watch()` | `pub(crate)` | Called from `WatchGuard::Drop`; must never panic |
-| `ensure_service_subscribed()` / `release_service_subscription()` | Unstable | The manual, guard-free pair. Deliberately asymmetric (§3.3) |
 | `iter()` | Unstable | Repeatable; every `EventManagerIterator` shares one receiver |
 | `WatchRegistry` | Unstable | Implementor contract in §2.3 is load-bearing |
 
@@ -994,7 +983,6 @@ workspace (`version.workspace = true`), so it moves in lockstep with `sonos-sdk`
 | Limitation | Impact | Workaround | Planned Fix |
 |------------|--------|------------|-------------|
 | Concurrent `EventManagerIterator`s compete for events | Two consumers each see a subset, silently | Drain from one place, or fan out in `sonos-state` (see [sonos-state.md](sonos-state.md) §4.1b) | Fan out here too, if a second in-crate consumer ever appears |
-| `release_service_subscription()` leaves watched pairs registered | A pair interleaved with a `WatchGuard` on the same key can outlive its subscription | None needed — no events arrive for it, and the next real teardown clears it | Documented at `src/manager.rs:790-793` |
 | No device removal | Cannot remove devices once added | Recreate manager | Evaluate need based on usage |
 | Sibling-key register race | Thread B acquiring `"mute"` while A acquires `"volume"` takes the `should_subscribe == false` path and never touches the pending mutex, so its `register_watch` is unordered against a concurrent expiry | Unreachable on the single-threaded TUI path | Needs the `service_refs` increment under the pending mutex — changes the manager's whole locking shape, so its own PR |
 | Registry callbacks run under a manager lock | `drop`, `shutdown()` and `acquire_watch`'s claim can each block for one callback | The §2.3 contract bounds it | Shard `pending_unsubscribes`, or per-key token locks. Trigger: any callback measured above 100 us, or observed contention |
