@@ -414,13 +414,6 @@ impl StateStore {
         self.group_props.entry(id).or_insert_with(PropertyBag::new);
     }
 
-    /// Get the group a speaker belongs to
-    #[allow(dead_code)]
-    pub(crate) fn get_group_for_speaker(&self, speaker_id: &SpeakerId) -> Option<&GroupInfo> {
-        let group_id = self.speaker_to_group.get(speaker_id)?;
-        self.groups.get(group_id)
-    }
-
     /// Remove and return the property bags of groups that reappear in `next`
     /// with the same ID and the same members, so a topology refresh can carry
     /// them over instead of losing them to [`Self::clear_groups`].
@@ -499,7 +492,7 @@ impl StateStore {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn get<P: Property>(&self, speaker_id: &SpeakerId) -> Option<P> {
         self.speaker_props.get(speaker_id)?.get::<P>()
     }
@@ -548,14 +541,6 @@ impl StateStore {
             }
         }
         None
-    }
-
-    fn is_empty(&self) -> bool {
-        self.speakers.is_empty()
-    }
-
-    fn speaker_count(&self) -> usize {
-        self.speakers.len()
     }
 
     fn group_count(&self) -> usize {
@@ -900,11 +885,6 @@ impl StateManager {
         self.store.read().satellite_ids.iter().cloned().collect()
     }
 
-    /// Store satellite speaker IDs from topology data.
-    pub fn set_satellite_ids(&self, ids: Vec<SpeakerId>) {
-        self.store.write().satellite_ids = ids.into_iter().collect();
-    }
-
     /// The satellites bonded to `speaker_id`, in display order (left surround,
     /// right surround, sub). Empty for a speaker with none, and for a
     /// satellite itself.
@@ -915,16 +895,6 @@ impl StateManager {
             .get(speaker_id)
             .cloned()
             .unwrap_or_default()
-    }
-
-    /// The main speaker `satellite_id` is bonded to, if it is a satellite.
-    pub fn satellite_main(&self, satellite_id: &SpeakerId) -> Option<SpeakerId> {
-        self.store
-            .read()
-            .home_theaters
-            .iter()
-            .find(|(_, sats)| sats.iter().any(|s| &s.id == satellite_id))
-            .map(|(main, _)| main.clone())
     }
 
     /// Store each main speaker's satellites from topology data, replacing any
@@ -1157,16 +1127,6 @@ impl StateManager {
         }
     }
 
-    /// Check if initialized with any speakers
-    pub fn is_initialized(&self) -> bool {
-        !self.store.read().is_empty()
-    }
-
-    /// Get number of speakers
-    pub fn speaker_count(&self) -> usize {
-        self.store.read().speaker_count()
-    }
-
     /// Get number of groups
     pub fn group_count(&self) -> usize {
         self.store.read().group_count()
@@ -1325,30 +1285,6 @@ impl Default for StateManager {
     }
 }
 
-impl Clone for StateManager {
-    fn clone(&self) -> Self {
-        let event_manager = OnceLock::new();
-        if let Some(em) = self.event_manager.get() {
-            let _ = event_manager.set(Arc::clone(em));
-        }
-        let event_init = OnceLock::new();
-        if let Some(f) = self.event_init.get() {
-            let _ = event_init.set(Arc::clone(f));
-        }
-        Self {
-            store: Arc::clone(&self.store),
-            watched: Arc::clone(&self.watched),
-            ip_to_speaker: Arc::clone(&self.ip_to_speaker),
-            event_manager,
-            fanout: Arc::clone(&self.fanout),
-            _worker: Mutex::new(None),
-            key_to_service: Arc::clone(&self.key_to_service),
-            position_refresh: Arc::clone(&self.position_refresh),
-            event_init,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1364,8 +1300,7 @@ mod tests {
     #[test]
     fn test_state_manager_creation() {
         let manager = StateManager::new();
-        assert!(!manager.is_initialized());
-        assert_eq!(manager.speaker_count(), 0);
+        assert!(manager.speaker_infos().is_empty());
     }
 
     #[test]
@@ -1382,7 +1317,7 @@ mod tests {
         }];
 
         manager.add_devices(devices).unwrap();
-        assert_eq!(manager.speaker_count(), 1);
+        assert_eq!(manager.speaker_infos().len(), 1);
     }
 
     #[test]
@@ -1593,44 +1528,6 @@ mod tests {
 
         // Verify group is stored
         assert_eq!(store.groups.get(&group_id), Some(&group));
-    }
-
-    #[test]
-    fn test_get_group_for_speaker_returns_correct_group() {
-        let mut store = StateStore::new();
-
-        let speaker1 = SpeakerId::new("RINCON_111");
-        let speaker2 = SpeakerId::new("RINCON_222");
-        let speaker3 = SpeakerId::new("RINCON_333");
-        let group1_id = GroupId::new("RINCON_111:1");
-        let group2_id = GroupId::new("RINCON_333:1");
-
-        // Group 1: speaker1 (coordinator) + speaker2
-        let group1 = GroupInfo::new(
-            group1_id.clone(),
-            speaker1.clone(),
-            vec![speaker1.clone(), speaker2.clone()],
-        );
-
-        // Group 2: speaker3 alone
-        let group2 = GroupInfo::new(group2_id.clone(), speaker3.clone(), vec![speaker3.clone()]);
-
-        store.add_group(group1.clone());
-        store.add_group(group2.clone());
-
-        // Verify get_group_for_speaker returns correct groups
-        assert_eq!(store.get_group_for_speaker(&speaker1), Some(&group1));
-        assert_eq!(store.get_group_for_speaker(&speaker2), Some(&group1));
-        assert_eq!(store.get_group_for_speaker(&speaker3), Some(&group2));
-    }
-
-    #[test]
-    fn test_get_group_for_speaker_returns_none_for_unknown() {
-        let store = StateStore::new();
-
-        let unknown_speaker = SpeakerId::new("RINCON_UNKNOWN");
-
-        assert!(store.get_group_for_speaker(&unknown_speaker).is_none());
     }
 
     #[test]
@@ -2395,25 +2292,11 @@ mod tests {
     }
 
     #[test]
-    fn test_satellite_ids() {
-        let manager = StateManager::new();
-
-        assert!(manager.get_satellite_ids().is_empty());
-
-        let ids = vec![SpeakerId::new("RINCON_SAT1"), SpeakerId::new("RINCON_SAT2")];
-        manager.set_satellite_ids(ids.clone());
-
-        let stored = manager.get_satellite_ids();
-        assert_eq!(stored.len(), 2);
-        assert!(stored.contains(&SpeakerId::new("RINCON_SAT1")));
-        assert!(stored.contains(&SpeakerId::new("RINCON_SAT2")));
-    }
-
-    #[test]
     fn test_home_theaters() {
         use crate::model::SatelliteRole;
 
         let manager = StateManager::new();
+        assert!(manager.get_satellite_ids().is_empty());
         let main = SpeakerId::new("RINCON_MAIN");
         let left = SatelliteMember::new(SpeakerId::new("RINCON_L"), SatelliteRole::LeftSurround);
         let sub = SatelliteMember::new(SpeakerId::new("RINCON_SUB"), SatelliteRole::Sub);
@@ -2423,8 +2306,6 @@ mod tests {
 
         assert_eq!(manager.satellites(&main), vec![left.clone(), sub.clone()]);
         assert!(manager.satellites(&left.id).is_empty());
-        assert_eq!(manager.satellite_main(&sub.id), Some(main.clone()));
-        assert_eq!(manager.satellite_main(&main), None);
         let mut ids = manager.get_satellite_ids();
         ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         assert_eq!(ids, vec![left.id.clone(), sub.id.clone()]);
@@ -2432,7 +2313,6 @@ mod tests {
         // A later topology without the sub replaces the old set.
         manager.set_home_theaters(vec![(main.clone(), vec![left.clone()])]);
         assert_eq!(manager.satellites(&main), vec![left]);
-        assert_eq!(manager.satellite_main(&sub.id), None);
         assert_eq!(manager.get_satellite_ids().len(), 1);
     }
 
