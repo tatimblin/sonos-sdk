@@ -36,18 +36,20 @@
 **For `sonos-state` integration only.** Every method below is synchronous:
 
 ```rust,ignore
-use sonos_api::Service;
+use std::sync::Arc;
+
+use sonos_api::{Service, SpeakerId};
 use sonos_event_manager::SonosEventManager;
 
 // Create event manager (no .await)
-let manager = SonosEventManager::new()?;
+let manager = Arc::new(SonosEventManager::new()?);
 
 // Add devices from discovery
 manager.add_devices(sonos_discovery::get())?;
 
-// Reference-counted subscription management
-manager.ensure_service_subscribed(device_ip, Service::RenderingControl)?;
-manager.ensure_service_subscribed(device_ip, Service::RenderingControl)?; // Ref count: 2
+// Reference-counted subscription management: each guard is one reference
+let volume = manager.acquire_watch(&speaker_id, "volume", device_ip, Service::RenderingControl)?;
+let mute = manager.acquire_watch(&speaker_id, "mute", device_ip, Service::RenderingControl)?; // Ref count: 2
 
 // Multiplexed event stream
 let events = manager.iter();
@@ -56,8 +58,8 @@ while let Some(enriched_event) = events.recv() {
 }
 
 // Cleanup as references drop
-manager.release_service_subscription(device_ip, Service::RenderingControl)?; // Ref count: 1
-manager.release_service_subscription(device_ip, Service::RenderingControl)?; // 0 -> teardown
+drop(volume); // Ref count: 1
+drop(mute);   // 0 -> teardown after the grace period
 ```
 
 ### Event iteration
@@ -199,8 +201,7 @@ This internal crate wraps:
 **For sonos-sdk workspace maintainers**:
 
 - Watch acquisition and the grace-period claim in `manager.rs:acquire_watch()`
-- Reference counting in `manager.rs:ensure_service_subscribed()`
-- Subscription release in `manager.rs:release_service_subscription()`
+- Watch release and grace-period scheduling in `manager.rs:release_watch()`
 - Device management in `manager.rs:add_devices()` and `manager.rs:device_by_ip()`
 - Event stream access via `manager.rs:iter()`
 - Teardown scheduling and cancellation in `timer.rs`

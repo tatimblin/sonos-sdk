@@ -24,11 +24,12 @@
 //!
 //! ```rust,ignore
 //! use sonos_event_manager::SonosEventManager;
-//! use sonos_api::Service;
+//! use sonos_api::{Service, SpeakerId};
 //! use sonos_discovery;
+//! use std::sync::Arc;
 //!
 //! // Create the event manager (sync - no .await!)
-//! let manager = SonosEventManager::new()?;
+//! let manager = Arc::new(SonosEventManager::new()?);
 //!
 //! // Add discovered devices
 //! let devices = sonos_discovery::get();
@@ -39,16 +40,20 @@
 //! if let Some(device) = devices.first() {
 //!     let device_ip = device.ip_address.parse()?;
 //!
-//!     // Subscribe to events (sync, ref-counted)
-//!     manager.ensure_service_subscribed(device_ip, Service::RenderingControl)?;
+//!     let speaker_id = SpeakerId::new(&device.id);
+//!
+//!     // Subscribe to events (sync, ref-counted). The guard holds the
+//!     // subscription; dropping it starts the grace period.
+//!     let guard =
+//!         manager.acquire_watch(&speaker_id, "volume", device_ip, Service::RenderingControl)?;
 //!
 //!     // Iterate over events (blocking)
 //!     for event in manager.iter() {
 //!         println!("Event from {:?}: {:?}", event.speaker_ip, event.service);
 //!     }
 //!
-//!     // Release subscription when done
-//!     manager.release_service_subscription(device_ip, Service::RenderingControl)?;
+//!     // Release the subscription when done
+//!     drop(guard);
 //! }
 //! ```
 //!
