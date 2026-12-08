@@ -15,7 +15,6 @@ name = "sonos_event_manager"
 # Local workspace dependencies
 sonos-api = { path = "../sonos-api", version = "0.11.3" }
 sonos-stream = { package = "sonos-sdk-stream", path = "../sonos-stream", version = "0.11.3" }
-sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.11.3" }
 
 # Async runtime and utilities
 tokio = { workspace = true }
@@ -24,8 +23,8 @@ tokio = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-# Non-poisoning locks for Drop safety
-parking_lot = { workspace = true }
+# Reference-counted subscriptions with a grace period.
+sublease = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true }

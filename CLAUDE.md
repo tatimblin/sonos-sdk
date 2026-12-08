@@ -134,6 +134,7 @@ cargo check
 - Reference-counted subscription management bridge between sonos-state and sonos-stream
 - Implements Reference-Counted Observable pattern (similar to RxJS refCount)
 - Automatic subscription creation/cleanup based on consumer count
+- Built on the `sublease` crate: a keyed pool of RAII leases with a 50 ms teardown grace period
 
 **callback-server** - HTTP event reception
 - Generic HTTP server for receiving UPnP NOTIFY event callbacks, built on `axum`
@@ -186,7 +187,7 @@ service-specific and belongs here.
 **Reference-Counted Observable Pattern** - Used in sonos-event-manager for efficient subscription management:
 - First property watcher creates UPnP subscription (ref count 0→1)
 - Multiple watchers share same subscription without duplication
-- Last watcher dropping triggers cleanup (ref count 1→0)
+- Last watcher dropping triggers cleanup after a 50 ms grace period (ref count 1→0)
 
 **Multi-Layer Architecture** - Clear separation of concerns. `soap-client`,
 `sonos-discovery` and `callback-server` are leaves with no workspace dependencies;
@@ -359,7 +360,8 @@ let subscription = client.subscribe(
   - `axum` - HTTP server framework for callback-server's single NOTIFY route
   - `reqwest` - **dev-dependency only**, the test client that drives callback-server and discovery fixtures end to end
 - **URLs**: `url` - parsing SSDP `LOCATION` and topology `location` values in sonos-discovery and sonos-state
-- **Concurrency**: `parking_lot` - non-poisoning locks (Drop safety) in sonos-state and sonos-event-manager
+- **Concurrency**: `parking_lot` - non-poisoning locks (Drop safety) in sonos-state
+- **Subscription pooling**: `sublease` - keyed, reference-counted pool with RAII leases and a debounced teardown, used by sonos-event-manager. No dependencies of its own
 - **Error Handling**: `thiserror` (2.x) - all error types are derived; no hand-written `Display`/`Error` impls remain
 - **Tracing**: `tracing` - Distributed logging and diagnostics
 - **Macros**: `paste` - identifier concatenation in sonos-api's operation macros

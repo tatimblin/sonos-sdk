@@ -1456,10 +1456,9 @@ dependencies = [
 name = "sonos-sdk-event-manager"
 version = "0.11.3"
 dependencies = [
- "parking_lot",
  "sonos-api",
- "sonos-sdk-discovery",
  "sonos-sdk-stream",
+ "sublease",
  "thiserror",
  "tokio",
  "tracing",
@@ -1513,6 +1512,12 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "sublease"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4aa03beca6fe6d1dba0bcaefa2cc1edda276a22bd676495993d59a803d7386f"
 
 [[package]]
 name = "subtle"

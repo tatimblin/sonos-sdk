@@ -21,8 +21,6 @@ pub enum Command {
     Subscribe { ip: IpAddr, service: Service },
     /// Unsubscribe from a service on a device
     Unsubscribe { ip: IpAddr, service: Service },
-    /// Shutdown the worker
-    Shutdown,
 }
 
 /// Spawns the background event worker thread
@@ -88,6 +86,7 @@ async fn run_event_loop(
     // command finished. Commands stay on this loop, handled one at a time in arrival
     // order, which keeps Subscribe and Unsubscribe for the same pair ordered.
     let mut forwarder = tokio::spawn(forward_events(events, event_tx));
+    let mut forwarding_done = false;
 
     tracing::info!("event worker started");
 
@@ -139,10 +138,8 @@ async fn run_event_loop(
                             );
                         }
                     }
-                    Some(Command::Shutdown) => {
-                        tracing::debug!("worker received shutdown command");
-                        break;
-                    }
+                    // Every sender is gone and every buffered command has been
+                    // handled, including the pool's final teardowns.
                     None => {
                         tracing::debug!("command channel closed, shutting down worker");
                         break;
@@ -150,9 +147,10 @@ async fn run_event_loop(
                 }
             }
 
-            // The forwarder only finishes when the event receiver is dropped or the
-            // event stream ends; either way there is nothing left to work for.
-            _ = &mut forwarder => break,
+            // The forwarder finishes when the event receiver is dropped or the
+            // event stream ends. Keep handling commands anyway: the last ones
+            // are the pool's teardowns, which arrive as the manager drops.
+            _ = &mut forwarder, if !forwarding_done => forwarding_done = true,
         }
     }
 
@@ -164,11 +162,11 @@ async fn run_event_loop(
 async fn forward_events(mut events: EventIterator, event_tx: mpsc::Sender<EnrichedEvent>) {
     while let Some(event) = events.next_async().await {
         if event_tx.send(event).is_err() {
-            tracing::debug!("event receiver dropped, shutting down worker");
+            tracing::debug!("event receiver dropped, stopping event forwarding");
             return;
         }
     }
-    tracing::debug!("event stream ended, shutting down worker");
+    tracing::debug!("event stream ended, stopping event forwarding");
 }
 
 #[cfg(test)]

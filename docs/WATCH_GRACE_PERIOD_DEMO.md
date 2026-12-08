@@ -70,10 +70,10 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --features sonos-sdk/test-support --locked -- -D warnings
 ```
 
-The teardown timer's own coverage lives in `sonos-event-manager/src/manager.rs` — notably
-`test_expiry_racing_reacquire_keeps_the_watch_registered`,
-`test_cancel_and_expiry_have_exactly_one_winner` and
-`test_immediate_mode_churn_costs_no_threads`.
+The grace period itself comes from the `sublease` crate, which tests it. This crate's coverage
+lives in `sonos-event-manager/src/manager.rs`. The main tests are
+`test_expiry_racing_reacquire_keeps_the_watch_registered` (a re-acquire that races a teardown
+keeps its watch) and `test_drop_tears_down_keys_in_grace`.
 
 Beyond that, run the demo against real speakers and, optionally, watch network traffic to
 confirm no SUBSCRIBE/UNSUBSCRIBE churn during Demo 2.
@@ -86,17 +86,14 @@ Subscriptions are reference counted in `sonos-event-manager`:
 - Additional holders share it without duplication
 - Last holder dropping schedules the teardown (ref count 1→0)
 
-The delay is not a thread per drop. A single OS thread per manager
-(`sonos-event-manager/src/timer.rs`, named `sonos-teardown-timer`) services a
-deadline-ordered queue, so a release costs a mutex, a heap push and a condvar notify. It
-runs off the Tokio runtime deliberately: the worker runtime is single-threaded and the
-subscribe path makes blocking calls, so a `tokio::time::sleep` there would not fire while
-a SUBSCRIBE to an unreachable speaker was in flight.
+The delay is not a thread per drop. The event manager is built on
+[`sublease`](https://crates.io/crates/sublease): one pool keyed `(ip, service)` whose single
+timer thread services a deadline-ordered map, so a release is a hash-map update. That thread
+is not the Tokio worker runtime, so teardown timing never depends on a SUBSCRIBE to an
+unreachable speaker.
 
-Cancellation and expiry race by design, and exactly one wins. Each pending teardown owns
-an `AtomicBool` claim token; whoever swaps it from `false` to `true` — the re-acquiring
-watcher or the expiring timer — owns the outcome. Both swap while holding the pending
-map's mutex, so they cannot interleave.
+Cancellation and expiry race by design, and exactly one wins: both happen under the pool's
+one mutex, and cancelling removes the very deadline row that expiring pops.
 
 ```
 SDK user code
@@ -105,7 +102,7 @@ WatchHandle<P>            RAII lease, live read
     ↓
 StateManager              watched-key set, property store
     ↓
-SonosEventManager         reference counting + teardown timer
+SonosEventManager         reference counting on a sublease pool
     ↓
 sonos-stream              UPnP events / polling fallback
     ↓

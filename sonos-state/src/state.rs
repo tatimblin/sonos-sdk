@@ -683,13 +683,13 @@ pub struct StateManager {
 ///
 /// # Contract this must keep
 ///
-/// `unregister_watches_for_service` is called from the event manager's shared
-/// teardown thread **while that manager holds its pending-unsubscribe mutex**.
+/// `unregister_watches_for_service` is called from the event manager's
+/// teardown thread **while its subscription pool's lock is held**.
 /// Both methods must therefore stay short and lock-local — `watched`,
 /// `ip_to_speaker` and `key_to_service` only — with no I/O, no waiting on
 /// another thread, and no call back into `SonosEventManager`, which would
-/// deadlock on that same mutex. The event manager catches a panic here and logs
-/// it; it cannot do anything about a hang.
+/// deadlock on that same lock. A panic here is caught and logged; nothing can
+/// be done about a hang.
 ///
 /// Note also that `acquire_watch` now calls `register_watch` *after* it has
 /// resolved any pending teardown, not before, so a re-acquire racing an expiry
@@ -815,29 +815,6 @@ impl StateManager {
             );
 
             store.add_speaker(info);
-        }
-
-        // Also add devices to event manager if present
-        drop(store);
-        drop(ip_map);
-
-        if let Some(em) = self.event_manager.get() {
-            let devices_for_em: Vec<_> = self
-                .speaker_infos()
-                .iter()
-                .map(|info| sonos_discovery::Device {
-                    id: info.id.as_str().to_string(),
-                    name: info.name.clone(),
-                    room_name: info.room_name.clone(),
-                    ip_address: info.ip_address.to_string(),
-                    port: info.port,
-                    model_name: info.model_name.clone(),
-                })
-                .collect();
-
-            if let Err(e) = em.add_devices(devices_for_em) {
-                tracing::warn!(error = %e, "failed to add devices to the event manager");
-            }
         }
 
         Ok(())
@@ -1192,7 +1169,7 @@ impl StateManager {
 
     /// Wire an event manager into this StateManager after construction.
     ///
-    /// Spawns the event worker thread and registers all known devices.
+    /// Spawns the event worker thread.
     /// Can only be called once — subsequent calls are no-ops.
     pub fn set_event_manager(&self, em: Arc<SonosEventManager>) {
         tracing::debug!("wiring event manager into StateManager");
@@ -1207,27 +1184,6 @@ impl StateManager {
             ip_to_speaker: Arc::clone(&self.ip_to_speaker),
             key_to_service: Arc::clone(&self.key_to_service),
         }));
-
-        // Register all known devices with the event manager
-        let devices_for_em: Vec<_> = self
-            .speaker_infos()
-            .iter()
-            .map(|info| sonos_discovery::Device {
-                id: info.id.as_str().to_string(),
-                name: info.name.clone(),
-                room_name: info.room_name.clone(),
-                ip_address: info.ip_address.to_string(),
-                port: info.port,
-                model_name: info.model_name.clone(),
-            })
-            .collect();
-
-        if let Err(e) = em.add_devices(devices_for_em) {
-            tracing::warn!(
-                error = %e,
-                "failed to add devices to the event manager during lazy init"
-            );
-        }
 
         // Spawn event worker thread
         let worker = spawn_state_event_worker(
