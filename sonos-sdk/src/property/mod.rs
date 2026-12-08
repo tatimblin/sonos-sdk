@@ -5,8 +5,8 @@
 
 mod handles;
 
-// Re-export the generic PropertyHandle, SpeakerContext, and Fetchable traits
-pub use handles::{Fetchable, FetchableWithContext, PropertyHandle, Settable, SpeakerContext};
+// Re-export the generic PropertyHandle, SpeakerContext, and the Fetchable/Settable traits
+pub use handles::{Fetchable, PropertyHandle, Settable, SpeakerContext};
 
 // Re-export group property handle types
 pub use handles::{GroupContext, GroupFetchable, GroupPropertyHandle, GroupSettable};

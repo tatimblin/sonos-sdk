@@ -281,7 +281,7 @@ pub trait Fetchable: SonosProperty {
 ///
 /// Unlike `Fetchable`, the response contains data for multiple entities and
 /// the correct one must be extracted using context.
-pub trait FetchableWithContext: SonosProperty {
+pub(crate) trait FetchableWithContext: SonosProperty {
     /// The UPnP operation type used to fetch this property
     type Operation: UPnPOperation;
 
@@ -2205,12 +2205,6 @@ mod tests {
             sonos_state::PropertyChange::PlayMode(PlayMode::Shuffle)
         ));
         assert_eq!(wh.value(), Some(PlayMode::Shuffle));
-    }
-
-    #[test]
-    fn test_fetchable_with_context_impls_exist() {
-        fn assert_fetchable_with_context<T: FetchableWithContext>() {}
-        assert_fetchable_with_context::<GroupMembership>();
     }
 
     #[test]

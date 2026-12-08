@@ -29,9 +29,5 @@ proptest = { workspace = true }
 ctrlc = "3.4"
 tracing-subscriber = { workspace = true }
 
-[[example]]
-name = "property_observer"
-path = "examples/property_observer.rs"
-
 [lints]
 workspace = true

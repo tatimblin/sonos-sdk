@@ -1,11 +1,12 @@
 //! Live test of group lifecycle methods using standalone speakers
 //!
 //! Tests add_speaker, remove_speaker, dissolve, create_group, join_group, leave_group
-//! using non-bonded standalone speakers (Bathroom and Bedroom Connect:Amps).
+//! on the first two standalone speakers it finds that are not home theater
+//! devices. It regroups those two speakers and leaves them ungrouped at the end.
 //!
 //! Run with: cargo run -p sonos-sdk --example group_lifecycle_test
 
-use sonos_sdk::{SdkError, SonosSystem};
+use sonos_sdk::{SdkError, SonosSystem, SpeakerId};
 use std::thread;
 use std::time::Duration;
 
@@ -20,25 +21,12 @@ fn main() -> Result<(), SdkError> {
         speaker_names.join(", ")
     );
 
-    // Bootstrap topology by watching group_membership on any speaker
-    println!("Bootstrapping topology...");
+    // `SonosSystem::new()` already fetched the topology once. Watching
+    // group_membership opens the ZoneGroupTopology subscription that keeps
+    // `groups()` current while the tests below regroup speakers.
     let _topology_handle = system
         .speaker(&speaker_names[0])
         .and_then(|s| s.group_membership.watch().ok());
-
-    // Wait for topology event
-    for i in 1..=10 {
-        let groups = system.groups();
-        if !groups.is_empty() {
-            println!(
-                "Topology populated: {} groups (waited {}ms)\n",
-                groups.len(),
-                i * 500
-            );
-            break;
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
 
     // Print current topology
     print_topology(&system);
@@ -287,7 +275,7 @@ fn print_topology(system: &SonosSystem) {
 
 fn wait_for_topology_change(
     system: &SonosSystem,
-    coordinator_id: &sonos_state::SpeakerId,
+    coordinator_id: &SpeakerId,
     condition: fn(usize) -> bool,
     label: &str,
 ) {
