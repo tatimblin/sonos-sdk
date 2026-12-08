@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.3](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.11.2...sonos-sdk-v0.11.3) - 2026-12-07
+
+### Fixed
+
+- *(api)* renew subscriptions at half the granted timeout ([#147](https://github.com/tatimblin/sonos-sdk/pull/147))
+- *(callback-server)* bind the callback port once instead of probe-then-bind ([#148](https://github.com/tatimblin/sonos-sdk/pull/148))
+- *(stream)* resubscribe when a speaker forgets its subscription ([#146](https://github.com/tatimblin/sonos-sdk/pull/146))
+- *(stream)* run GENA calls off the event runtime so one dead speaker can't stall the rest ([#145](https://github.com/tatimblin/sonos-sdk/pull/145))
+
 ## [0.11.2](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.11.1...sonos-sdk-v0.11.2) - 2026-11-23
 
 ### Fixed
