@@ -249,13 +249,15 @@ system.iter() yields ChangeEvent; WatchHandle::value() re-reads the store
 
 #### 5. Firewall Fallback Flow
 ```
-sonos-stream detects no callbacks received
+sonos-stream gets no first NOTIFY within 15 s of a SUBSCRIBE
+(an idle speaker that sent one is never polled)
     │
     ▼
-FirewallDetectionCoordinator marks firewall blocked
+EventDetector requests polling for that subscription;
+FirewallDetectionCoordinator marks the device blocked for later ones
     │
     ▼
-EventBroker switches to polling mode
+EventBroker switches to polling mode until a NOTIFY arrives
     │
     ▼
 sonos-api (GetVolume, GetTransportInfo, etc.)

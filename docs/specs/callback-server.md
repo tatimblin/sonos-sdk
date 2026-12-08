@@ -559,7 +559,8 @@ match coordinator.get_device_status(device_ip).await {
         // Poll at once
     }
     FirewallStatus::Accessible | FirewallStatus::Unknown => {
-        // Rely on events; the consumer's own event timeout covers an undecided device
+        // Rely on events; the consumer's own per-subscription first-event check
+        // covers an undecided device
     }
 }
 ```
@@ -881,7 +882,7 @@ non-UTF-8 value is a malformed request from the client, not a server fault.
 | Pending buffer eviction | Partial | The dropped event's state is recovered on the next NOTIFY or poll for that SID |
 | Unknown subscription | Yes | Register subscription before events arrive |
 | Channel send failure | N/A | Not an error condition; indicates shutdown |
-| Server task error | No | `axum::serve` returning an error is logged at `error`; the server stops and the consumer's event timeout moves its registrations to polling |
+| Server task error | No | `axum::serve` returning an error is logged at `error`; the server stops. `sonos-stream` moves a subscription to polling only when it gets no first NOTIFY or is lost, so a subscription that had already delivered events goes silent rather than polling; this `error` is the signal |
 
 ---
 
