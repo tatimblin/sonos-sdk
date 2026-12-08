@@ -440,8 +440,12 @@ impl Default for SonosConfig {
 The crate emits `tracing` spans and events. Install a subscriber and set `RUST_LOG`:
 
 ```bash
-RUST_LOG=sonos_api=debug,soap_client=debug cargo run -p sonos-api --example cli_example
+RUST_LOG=sonos_api=debug cargo run -p sonos-api --example cli_example
 ```
+
+Failed SOAP calls and each subscription created, renewed or cancelled log at `debug` under
+`sonos_api::soap`. Set `RUST_LOG=sonos_api::soap=trace` to also see every SOAP request and
+response body.
 
 To probe a single action without writing code, `test_operation` sends a raw SOAP body and
 prints the response:

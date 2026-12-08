@@ -24,7 +24,7 @@ The crate contains:
 ## Architecture Role
 
 ```text
-sonos-sdk ──▶ sonos-state ──▶ sonos-events ──▶ sonos-api ──▶ soap-client
+sonos-sdk ──▶ sonos-state ──▶ sonos-events ──▶ sonos-api
                   ▲                 │
                   └── EnrichedEvent ┘   (std::sync::mpsc)
 ```

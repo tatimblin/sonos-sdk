@@ -55,7 +55,7 @@ Two crates are user-facing:
 | [`sonos-sdk`](sonos-sdk/) | Sync-first, DOM-like API over a whole Sonos system. Start here. |
 | [`sonos-api`](sonos-api/) | Stateless, type-safe UPnP/SOAP operations against a single speaker. |
 
-The rest — `sonos-state`, `sonos-events`, `sonos-discovery`, `soap-client` — are implementation details. They are published to crates.io so `sonos-sdk` resolves as a transitive dependency, and their APIs carry no stability promise.
+The rest — `sonos-state`, `sonos-events`, `sonos-discovery` — are implementation details. They are published to crates.io so `sonos-sdk` resolves as a transitive dependency, and their APIs carry no stability promise.
 
 ## Key Concepts
 

@@ -201,7 +201,7 @@ Releases are automated by [release-plz](https://release-plz.ieni.dev/), configur
 | Category | Crates | Behavior |
 |----------|--------|----------|
 | **Public** | `sonos-api`, `sonos-sdk` | Full pipeline: semver checks, changelogs, GitHub releases, crates.io publish |
-| **Internal** | All others (6 crates) | Version bumped as transitive dependencies, no individual releases or changelogs |
+| **Internal** | `sonos-sdk-state`, `sonos-sdk-events`, `sonos-sdk-discovery` | Version bumped as transitive dependencies, no individual releases or changelogs |
 
 **Tag format**: `<package>-v<version>` (e.g., `sonos-api-v0.2.0`)
 
@@ -248,8 +248,7 @@ sonos-sdk/
 ├── sonos-api/               # Public: type-safe UPnP operations
 ├── sonos-state/             # Internal: reactive state management
 ├── sonos-events/            # Internal: UPnP subscriptions, callback server, polling
-├── sonos-discovery/         # Internal: SSDP device discovery
-└── soap-client/             # Internal: SOAP transport
+└── sonos-discovery/         # Internal: SSDP device discovery
 ```
 
 ## Troubleshooting

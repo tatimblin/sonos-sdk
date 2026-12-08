@@ -20,10 +20,9 @@ A multi-crate rust project to provide a sonos SDK capable of live updates and fu
 
 - **`/docs/`** - Living documentation that reflects the current state of the codebase.
 - **`/docs/SUMMARY.md`** - The entry point for the documentation.
-- **`/soap-client/`** - Internal rust crate for SOAP API utilities used by sonos-api providing an http client tailored to SOAP requests.
 - **`/sonos-discovery/`** - Internal crate for discovering Sonos devices on a network (called by sonos-sdk's `SonosSystem::new()`).
 - **`/sonos-events/`** - Internal rust crate (package `sonos-sdk-events`) for UPnP event subscriptions: the callback server that receives NOTIFY requests, the subscriptions, the polling fallback, and the reference-counted `SonosEventManager` built on the [`sublease`](https://crates.io/crates/sublease) pool, which supplies the watch grace period.
-- **`/sonos-api/`** - Public rust crate that provides an Http client for interacting with the local Sonos api.
+- **`/sonos-api/`** - Public rust crate that provides an Http client for interacting with the local Sonos api. Its private `soap` module is the SOAP/GENA transport (formerly the `soap-client` crate).
 - **`/sonos-state/`** - Internal rust crate that registers and holds live Sonos properties.
 - **`/sonos-sdk/`** - Public crate for interacting with a Sonos system at a high level.
 - **`/website/`** - Astro Starlight site published to GitHub Pages. The user-facing docs.

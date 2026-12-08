@@ -160,7 +160,7 @@ Integration Tests
        ↓
     sonos-state (Reactive State)
        ↓
-    sonos-events (Subscriptions,     sonos-api → soap-client (SOAP)
+    sonos-events (Subscriptions,     sonos-api (SOAP)
       callback server, polling)
        ↓                                ↓
     Real Sonos Hardware

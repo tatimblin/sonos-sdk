@@ -29,7 +29,7 @@ Without this crate, developers must manually construct SOAP XML, manage HTTP con
 
 ### 1.3 Non-Goals
 
-- **Connection Management**: The crate delegates HTTP connection pooling to the `soap-client` crate. Connection lifecycle is not managed here.
+- **Connection Management**: HTTP connection pooling is left to the one `ureq::Agent` inside the private `soap` module (§4.6). No API here opens, holds or tunes a connection.
 - **Async Runtime**: Operations are blocking by design to simplify integration. Async wrappers can be added by consumers using `tokio::task::spawn_blocking`.
 - **Device State Caching**: No caching of device responses. Each operation is independent and stateless.
 - **Business Logic**: This crate provides raw UPnP operations. Higher-level abstractions (grouping, playback queues) belong in downstream crates like `sonos-state`.
@@ -71,8 +71,9 @@ Without this crate, developers must manually construct SOAP XML, manage HTTP con
                                     │
                                     ▼
                     ┌───────────────────────────────┐
-                    │         soap-client           │
-                    │  (HTTP transport, blocking)   │
+                    │   soap (private module)       │
+                    │  SOAP + GENA over ureq 3,     │
+                    │  blocking                     │
                     └───────────────────────────────┘
 ```
 
@@ -81,7 +82,8 @@ Without this crate, developers must manually construct SOAP XML, manage HTTP con
 - Operation framework provides extensibility without exposing implementation details
 - Service definitions group related operations logically
 - Support infrastructure handles cross-cutting concerns like service routing
-- All network I/O is delegated to `soap-client` to keep this crate focused on API semantics
+- All network I/O goes through the private `soap` module (§4.6), so the rest of the crate is
+  about API semantics
 
 ### 2.2 Module Structure
 
@@ -103,6 +105,9 @@ src/
 │   ├── mod.rs                 # Re-exports EventProcessor
 │   ├── processor.rs           # EventProcessor: NOTIFY body -> service event type
 │   └── xml_utils.rs           # quick-xml/serde helpers (crate-private)
+├── soap/                      # SOAP + GENA transport (private, §4.6)
+│   ├── mod.rs                 # SoapClient singleton, device_url, envelope scan
+│   └── error.rs               # SoapError
 └── services/
     ├── mod.rs                 # Service modules
     ├── events.rs              # Subscription operations (Subscribe, Renew, Unsubscribe; crate-private)
@@ -145,6 +150,7 @@ Every service directory has the same four-file shape: `mod.rs`, `operations.rs`,
 | `operation` | Operation traits and builder | `pub` |
 | `events` | `EventProcessor`, which dispatches a NOTIFY body to its service's event type | `pub` |
 | `services::*` | Service-specific operations and events | `pub` |
+| `soap` | HTTP transport for SOAP control calls and GENA subscriptions | private |
 
 ### 2.3 Key Types
 
@@ -160,8 +166,9 @@ pub struct SonosClient {
 **Purpose**: Primary entry point for executing operations and managing subscriptions.
 
 **Invariants**:
-- Always holds a valid reference to the shared SOAP client
-- Thread-safe via `Clone` (underlying `SoapClient` uses `Arc`)
+- Always holds a clone of the shared SOAP client
+- Cheap to clone and share across threads: `SoapClient` wraps a `ureq::Agent`, whose clones
+  share one connection pool
 
 **Ownership**: Created by users, owned by users. Multiple clients can coexist sharing the same underlying HTTP resources.
 
@@ -264,7 +271,8 @@ pub struct ManagedSubscription {
    `From<ValidationError>` to `ApiError::InvalidParameter`.
 
 5. **SOAP Transport** (`src/client.rs:81`): the client resolves `Op::SERVICE.info()` and
-   delegates to `soap_client.call()` with endpoint, service URI, action name, and payload.
+   calls `soap_client.call()` with `device_url(ip, endpoint)`, the service URI, the action
+   name and the payload (§4.6).
 
 6. **Response Parsing** (`src/operation/builder.rs:108`): `parse_response(&xml)` forwards to
    `Op::parse_response`, deserializing the raw envelope text into the typed response struct.
@@ -279,32 +287,36 @@ pub struct ManagedSubscription {
 └──────────────────┘     └──────────────────┘     └──────────────────┘
        │                        │                        │
        ▼                        ▼                        ▼
-  client.rs:126            services/events.rs:46   subscription.rs:102-129
+  client.rs:125            services/events.rs:47   subscription.rs:105
 ```
 
 **Step-by-step**:
 
-1. **Entry** (`src/client.rs:126`): the caller invokes `client.subscribe(ip, service, callback_url)`,
+1. **Entry** (`src/client.rs:125`): the caller invokes `client.subscribe(ip, service, callback_url)`,
    which hard-codes a 1800-second timeout and delegates to `create_managed_subscription()`
-   (`:194`). `subscribe_with_timeout()` (`:147`) is the variant that takes the timeout.
+   (`:193`). `subscribe_with_timeout()` (`:146`) is the variant that takes the timeout.
 
-2. **Subscribe Request** (`src/services/events.rs:46`): `SubscribeOperation::execute()` sends
-   HTTP SUBSCRIBE to the service's event endpoint. This and its siblings
-   (`UnsubscribeOperation::execute`, `:100`; `RenewOperation::execute`, `:155`) take a raw
+2. **Subscribe Request** (`src/services/events.rs:47`): `SubscribeOperation::execute()` sends
+   HTTP SUBSCRIBE to `device_url(ip, event_endpoint)`. This and its siblings
+   (`UnsubscribeOperation::execute`, `:99`; `RenewOperation::execute`, `:149`) take a raw
    `&SoapClient` and do not implement `UPnPOperation` — the UPnP subscription verbs are not
    SOAP actions. All three are crate-private: `ManagedSubscription` is their only caller.
 
-3. **Managed Subscription** (`src/subscription.rs:102`): `ManagedSubscription::create()` — which
+3. **Managed Subscription** (`src/subscription.rs:105`): `ManagedSubscription::create()` — which
    is `pub(crate)`, so the client is the only way in — stores the SID, calculates expiration,
    and returns the managed wrapper.
 
 ### 3.3 Error Flow
 
 ```
-[soap-client error] ──▶ [ApiError conversion] ──▶ [Result<T, ApiError>]
+[SoapError]         ──▶ [From<SoapError>]     ──▶ [Result<T, ApiError>]
 [validation error]  ──▶ [ValidationError]     ──▶ [ApiError::InvalidParameter]
 [subscription error]──▶ [ApiError::SubscriptionError]
 ```
+
+`From<SoapError>` (`src/error.rs`) maps `Network` → `NetworkError`, `Parse` → `ParseError`,
+`Fault { code, .. }` → `SoapFault(code)` and `Status(code)` → `HttpStatus(code)`. Only the GENA
+calls produce `Status`, so a SOAP control call never returns `HttpStatus`.
 
 **Error handling philosophy**: Errors are domain-specific and actionable. Network errors are distinguished from parse errors, SOAP faults include error codes, and validation errors specify which parameter failed and why.
 
@@ -359,11 +371,11 @@ A safety rail sits in the no-mapping macro arm: it emits
 `request_xml_mapping:` is supplied.
 
 `parse_response` receives the **raw response body as text**, not a parsed DOM.
-`soap-client` deliberately returns `String`: it owns transport and SOAP-fault detection,
-so an `Ok` body is guaranteed to be a fault-free `<{action}Response>` envelope, but
-response *shape* is service-specific and is this crate's business. That split is what
-lets `soap-client` stay free of any per-service knowledge and lets this crate use one
-XML library (`quick-xml`) end to end.
+`SoapClient::call` deliberately returns `String`: the `soap` module owns transport and
+SOAP-fault detection, so an `Ok` body is guaranteed to be a fault-free `<{action}Response>`
+envelope, but response *shape* is service-specific and is the operation's business. That
+split keeps the transport free of any per-service knowledge, with one XML library
+(`quick-xml`) end to end.
 
 ```rust
 // Example usage
@@ -473,7 +485,7 @@ clock reads, so it is unit-tested directly:
   expiry to a monotonic clock was considered and not done, since `Instant` does not reliably
   advance across host sleep either;
 - `TIMEOUT: Second-infinite`, or a missing or malformed header, never reaches it as "infinite":
-  soap-client's `granted_timeout` records the *requested* timeout instead, so such a subscription
+  the `soap` module's `granted_timeout` records the *requested* timeout instead, so such a subscription
   is renewed at half of what was asked for. A RENEW the device did not need costs one request.
 
 `needs_renewal()` and `time_until_renewal()` are built on it and keep their contracts:
@@ -613,6 +625,102 @@ determines argument order in the SOAP body.
 **Escaping**: both macro arms route every argument value through `xml_escape`.
 Hand-written `UPnPOperation` impls must call it explicitly; see §10.3.
 
+### 4.6 Feature: SOAP transport (`soap` module)
+
+#### What
+
+`src/soap/` is the only code in the crate that touches the network. It is private:
+`SoapClient`, `SoapError` and `device_url` are all `pub(crate)`, and callers see only
+`ApiError`. Until 0.14.0 it was the separate `sonos-sdk-soap-client` crate on `ureq` 2;
+folding it in removed that crate, `ureq` 2 and `base64` from the shipped graph.
+
+- **`device_url(ip, path)`** builds `http://{ip}:1400/{path}`. Port 1400 is written down
+  here and nowhere else; every method below takes a full URL.
+- **`SoapClient::call(url, service_uri, action, payload)`** wraps the payload in a SOAP
+  envelope, POSTs it with a `SOAPACTION` header and returns the response body as text.
+- **`subscribe(url, callback, timeout)`, `renew(url, sid, timeout)`, `unsubscribe(url, sid)`**
+  send the GENA `SUBSCRIBE`/`UNSUBSCRIBE` requests, which are plain HTTP with headers
+  (`CALLBACK`, `NT`, `SID`, `TIMEOUT`) and no SOAP body.
+
+#### Why
+
+- **One connection pool.** `SoapClient::get()` returns a process-wide `LazyLock`
+  singleton, and every `SonosClient` and `ManagedSubscription` holds a clone of it. The
+  clone is a `ureq::Agent` clone, which shares the pool rather than copying it.
+- **A fault is not a network error.** UPnP reports a refused action as **HTTP 500 with a
+  `<s:Fault>` body**. The agent is built with `http_status_as_error(false)`, so every
+  status comes back as a response whose body can be read. Mapping an error status straight
+  to `Network` without reading the body would make fault detection dead code in
+  production: every device refusal would look like an unplugged speaker.
+- **Typed GENA statuses.** A GENA request has no SOAP body to explain a failure, so the
+  status is the whole answer. A non-2xx becomes `SoapError::Status(u16)` and then
+  `ApiError::HttpStatus(u16)`. `sonos-events` resubscribes on `HttpStatus(412)`, the answer
+  for a SID the speaker has forgotten; before 0.14.0 it matched "HTTP 412" in an error string.
+
+#### How
+
+The agent (`SHARED_SOAP_CLIENT` in `src/soap/mod.rs`) is configured once:
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `timeout_connect` | 5 s | Fail fast on an unreachable speaker |
+| `timeout_recv_response` | 10 s | Slow speakers and networks |
+| `timeout_recv_body` | 10 s | Same, for the body |
+| `http_status_as_error(false)` | | Read fault bodies on HTTP 500 (above) |
+| `allow_non_standard_methods(true)` | | `SUBSCRIBE` and `UNSUBSCRIBE` are not standard HTTP methods |
+
+None of these are configurable; changing one means editing the initialiser.
+
+**Control responses** go through `control_result(status, body, action)`:
+
+| Status | Body | Result |
+|--------|------|--------|
+| 2xx | Fault-free `<{action}Response>` envelope | `Ok(body)` |
+| 2xx | Anything else | `Fault` or `Parse` from the envelope scan |
+| non-2xx | `<s:Fault>` envelope | `SoapError::Fault { code, description }` |
+| non-2xx | `<{action}Response>` envelope, no fault | `Network("HTTP {status}")` |
+| non-2xx | Anything else | `Network("HTTP {status}: {body}")` |
+
+Transport failures (refused connection, timeout, DNS) are `SoapError::Network`. An `Ok` from
+`call` is therefore a contract: the body is an envelope carrying `<{action}Response>` and no
+top-level `<Fault>`.
+
+**The envelope scan** (`scan_envelope`) is one streaming `quick-xml` pass, with no DOM. It
+keeps a stack of element *local* names (so `s:Body` matches `Body`) and answers three
+questions at once: is there a `<Body>`, a `<Fault>` under it, and a `<{action}Response>`.
+Three details are deliberate:
+
+- **Path-exact matching.** `Fault` counts only as a direct child of `Body`. A `<Fault>`
+  inside legitimate response content, such as a queue item titled "Fault", must not turn a
+  successful call into an error (`test_extract_response_ignores_non_toplevel_fault`).
+- **Truncated bodies are rejected.** `quick-xml` reports `Eof`, not an error, for a document
+  whose tags are still open, so the scan requires an empty element stack at EOF and reports
+  `<{tag}> was never closed` (`test_extract_response_rejects_truncated_envelope`).
+- **Both fault spellings.** The UPnP spec spells the detail element `UPnPError`; the legacy
+  `UpnPError` is accepted on read. Each spelling collects into its own buffer, so the spec
+  spelling wins if both appear. Fault text is trimmed, a missing or non-numeric
+  `<errorCode>` falls back to 500, and a blank `<errorDescription>` becomes `None`.
+
+`From<SoapError>` drops the fault description at the `ApiError` boundary, since widening
+`SoapFault(u16)` would break the public type. Callers see the description only in the
+`debug` log line (§11.1).
+
+**GENA responses** must be 2xx, or the call fails with `Status`. `subscribe` reads the `SID`
+header (missing is a `Parse` error) and both `subscribe` and `renew` read the granted
+`TIMEOUT: Second-N` through `granted_timeout`. A missing, `infinite` or malformed header
+falls back to the requested timeout instead of failing, because a non-compliant header is
+not a reason to abandon a working subscription.
+
+#### Trade-offs
+
+| Decision | Alternative Considered | Why We Chose This |
+|----------|----------------------|-------------------|
+| Private module in `sonos-api` | Separate published crate | It had one consumer. A separate crate cost a release, a semver surface and its own `ureq` major |
+| `call` returns `String` | Return a parsed tree | Response shape belongs to the operation; the transport only answers "did the device refuse?" |
+| Global singleton | Per-client agents | Shares one pool across every client and thread |
+| Fixed timeouts | Caller-configurable | No caller has needed different values |
+| Fall back to the requested timeout | Fail on a bad `TIMEOUT` header | Tolerates non-compliant firmware |
+
 ---
 
 ## 5. Data Model
@@ -703,7 +811,7 @@ backwards compatibility.
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `soap-client` | HTTP SOAP transport | Workspace crate providing shared HTTP client with connection pooling |
+| `ureq` (3.x, workspace dependency) | Blocking HTTP for the `soap` module | No async runtime, and the agent pools connections. Built with `default-features = false`: speakers are plain HTTP, so no TLS stack. The same version `sonos-discovery` uses, so the workspace has one HTTP client |
 | `sonos-discovery` | Device information types | Used for `Device` type in examples, not required for core functionality |
 | `serde` | Serialization framework | Industry standard, enables derive macros for request/response types |
 | `quick-xml` | XML parsing **and** escaping | Lightweight, serde-compatible, handles UPnP XML well. The single XML dependency: it deserializes responses and events, and `escape::escape` backs `operation::xml_escape` |
@@ -745,6 +853,7 @@ backwards compatibility.
 
 ```rust
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ApiError {
     #[error("Network error: {0}")]
     NetworkError(String),
@@ -760,8 +869,16 @@ pub enum ApiError {
 
     #[error("Subscription error: {0}")]
     SubscriptionError(String),
+
+    /// GENA SUBSCRIBE, renewal or UNSUBSCRIBE answered with a non-2xx status
+    #[error("HTTP status {0}")]
+    HttpStatus(u16),
 }
 ```
+
+`HttpStatus` is returned only by the subscription calls. Before 0.14.0 the same failure was a
+`NetworkError` with the status in its text; `412 Precondition Failed` on a renewal (the speaker
+forgot the SID) is the case callers act on.
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -781,7 +898,7 @@ pub enum ValidationError {
 
 | Principle | Implementation | Rationale |
 |-----------|---------------|-----------|
-| Domain-specific errors | `ApiError` variants for network, parse, SOAP, validation | Enables appropriate handling at each layer |
+| Domain-specific errors | `ApiError` variants for network, parse, SOAP fault, GENA status, validation | Enables appropriate handling at each layer |
 | Actionable messages | Include parameter names, values, valid ranges | Users can fix issues without debugging |
 | No panic | All fallible operations return `Result` | Library should not crash host application |
 | Error conversion | `From<SoapError>`, `From<ValidationError>` | Seamless error propagation with `?` |
@@ -795,6 +912,8 @@ pub enum ValidationError {
 | `SoapFault` | Sometimes | Device-specific; retry after fixing request or device state |
 | `InvalidParameter` | Yes | Fix parameter value and retry |
 | `SubscriptionError` | Yes | Create new subscription |
+| `HttpStatus(412)` | Yes | The speaker forgot the SID; subscribe again, as `sonos-events` does |
+| `HttpStatus` (other) | Sometimes | Retry, or treat the subscription as failed |
 
 ---
 
@@ -816,10 +935,11 @@ pub enum ValidationError {
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` modules in each source file — 221 tests in total, and no
-`tests/` directory. Heaviest: `src/services/rendering_control/operations.rs` (36),
-`src/services/av_transport/operations.rs` (32),
-`src/services/group_rendering_control/operations.rs` (23),
+**Location**: inline `#[cfg(test)]` modules in each source file — 206 tests in total
+(`cargo test -p sonos-api --lib -- --list`), and no `tests/` directory. Heaviest:
+`src/services/rendering_control/operations.rs` (39),
+`src/services/av_transport/operations.rs` (31), `src/soap/mod.rs` (23),
+`src/services/group_rendering_control/operations.rs` (21),
 `src/services/group_management/operations.rs` (16), `src/operation/mod.rs` (13).
 
 **What to test**:
@@ -835,6 +955,11 @@ pub enum ValidationError {
   builds a `ManagedSubscription` in-crate, without a network call, and checks it either side of
   half a 60 s grant. Each fails with its mechanism reverted (the 300 s margin back, or the cap on
   `remaining` removed)
+- [x] Transport (`src/soap/mod.rs`): envelope scanning and fault mapping on inline XML
+  (`test_extract_response_*`, `test_soap_fault_*`, `test_status_*`), and the `ureq` wiring
+  against a one-shot local TCP server (`serve`): GENA methods and headers, SID and TIMEOUT
+  parsing (`test_gena_requests_over_http`), a typed 412 (`test_gena_error_status_is_typed`),
+  and a fault read from an HTTP 500 (`test_call_reads_fault_body_from_error_status`)
 
 **Example** (`src/services/av_transport/operations.rs`). `request()` and `action()` on
 `ComposableOperation` are `#[cfg(test)]` accessors for exactly this:
@@ -930,10 +1055,10 @@ proptest! {
 
 ### 9.2 Critical Paths
 
-1. **`SonosClient::execute_enhanced()`** (`src/client.rs:123`)
+1. **`SonosClient::execute_enhanced()`** (`src/client.rs:70`)
    - **Complexity**: O(n) where n = response size
    - **Bottleneck**: network I/O dominates
-   - **Optimization**: connection reuse via the `soap-client` singleton
+   - **Optimization**: connection reuse via the `SoapClient` singleton (§4.6)
 
 2. **`operation::response_text()`** (`src/operation/mod.rs:252`)
    - **Complexity**: O(n) where n = XML length
@@ -948,7 +1073,7 @@ proptest! {
 
 | Resource | Acquisition | Release | Pooling |
 |----------|-------------|---------|---------|
-| HTTP connections | On first SOAP call | On client drop | Yes - via `soap-client` singleton |
+| HTTP connections | On first request to a host | `ureq`'s idle timeout | Yes - one pool in the `SoapClient` singleton |
 | Subscriptions | On `subscribe()` | On `drop()` or `unsubscribe()` | No - per-service lifecycle |
 | XML buffers | Per operation | After parsing | No - short-lived |
 
@@ -1026,7 +1151,10 @@ Logs through `tracing`, never above `debug`; every failure is also returned to t
 | `debug` | A best-effort unsubscribe that failed in `ManagedSubscription::drop` | `src/subscription.rs` |
 | `trace` | Each raw NOTIFY body handed to an event type's `from_xml` | `src/services/*/events.rs` |
 
-SOAP request/response bodies are logged one layer down, by `soap-client`.
+The `soap` module (§4.6) logs at `debug` each failed SOAP call (with URL and action) and each
+failed or completed GENA subscribe, renew and unsubscribe, and at `trace` every SOAP request and
+response body, including rejected and error-status bodies. `RUST_LOG=sonos_api::soap=trace`
+selects it.
 
 ### 11.2 Tracing
 
@@ -1064,7 +1192,7 @@ There are no spans. The natural structure, if `execute_enhanced` is instrumented
 |-----|-----------|-------|
 | `SonosClient::execute_enhanced` | Stable | The execution path every call site uses |
 | `UPnPOperation` | Stable | The operation trait |
-| `ApiError` | Stable | **Not** `#[non_exhaustive]`, so adding a variant is breaking |
+| `ApiError` | Stable | `#[non_exhaustive]` since 0.14.0 (which added `HttpStatus`), so adding a variant is no longer breaking; matches need a wildcard arm |
 | Service modules | Stable | Adding operations is non-breaking |
 | Event types | Evolving | Fields may be added (non-breaking) |
 
@@ -1090,7 +1218,7 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 | Blocking I/O only | Cannot be used from an async runtime directly | `spawn_blocking()` wrapper, as `sonos-events` does | Consider an async variant |
 | No retry logic | Network failures require manual retry | Implement retry in the consumer | May add a retry policy |
 | Limited operation set | Not every UPnP operation is implemented; there is no DeviceProperties or ContentDirectory service | Add operations via the macros | Expand as needed |
-| No per-operation timeout | Every call uses `soap-client`'s fixed 5s connect / 10s read timeouts | None | Thread a timeout into the transport if a caller needs one |
+| No per-operation timeout | Every call uses the `soap` module's fixed 5s connect / 10s response / 10s body timeouts | None | Thread a timeout into the transport if a caller needs one |
 | `ValidationLevel::None` does not skip validation | `build()` skips the check, but `build_payload()` validates at `Basic` anyway, so an invalid request still fails at execute time | None needed: the request would be rejected | Remove the level, or let `build_payload` honour it |
 
 ### 14.2 Technical Debt
@@ -1109,7 +1237,7 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 
 | Enhancement | Priority | Rationale | Dependencies |
 |-------------|----------|-----------|--------------|
-| Async operation support | P1 | Better integration with async runtimes | `async-trait`, `soap-client` async variant |
+| Async operation support | P1 | Better integration with async runtimes | `async-trait`, an async `soap` transport |
 | Retry policies | P2 | Automatic retry with backoff | None |
 | Additional services | P2 | ContentDirectory, MusicServices | Service documentation |
 | OpenAPI/JSON RPC | P2 | Alternative to SOAP for newer Sonos APIs | API research |
@@ -1117,7 +1245,7 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 ### 15.2 Open Questions
 
 - [ ] **Should validation be async?**: Current validation is synchronous. Some validations might benefit from async (e.g., checking device state).
-- [ ] **Should we support custom HTTP clients?**: Current design assumes `soap-client`. Some users might want to use their own HTTP client.
+- [ ] **Should we support custom HTTP clients?**: Current design assumes the private `soap` module's `ureq` agent. Some users might want to use their own HTTP client.
 
 ---
 

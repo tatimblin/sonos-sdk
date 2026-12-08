@@ -202,7 +202,7 @@ impl ManagedSubscription {
     ///
     /// The grant is the timeout the device returned on the last SUBSCRIBE or RENEW.
     /// When the device answers `TIMEOUT: Second-infinite`, or sends no usable
-    /// `TIMEOUT` header, soap-client records the requested timeout instead, so such a
+    /// `TIMEOUT` header, the SOAP client records the requested timeout instead, so such a
     /// subscription is renewed at half of what was asked for. Renewing a subscription
     /// that would never have expired costs one request and does no harm.
     pub fn renewal_due_in(&self) -> Option<Duration> {

@@ -33,7 +33,7 @@ pub(crate) struct SubscribeResponse {
 impl SubscribeOperation {
     /// Execute a subscription request for a specific service
     ///
-    /// This method uses the soap-client's subscribe functionality to create
+    /// This method uses `SoapClient::subscribe` to create
     /// a UPnP event subscription for the specified service.
     ///
     /// # Arguments
@@ -85,7 +85,7 @@ pub(crate) struct UnsubscribeResponse;
 impl UnsubscribeOperation {
     /// Execute an unsubscribe request for a specific service
     ///
-    /// This method uses the soap-client's unsubscribe functionality to cancel
+    /// This method uses `SoapClient::unsubscribe` to cancel
     /// an existing UPnP event subscription for the specified service.
     ///
     /// # Arguments
@@ -135,7 +135,7 @@ pub(crate) struct RenewResponse {
 impl RenewOperation {
     /// Execute a subscription renewal request for a specific service
     ///
-    /// This method uses the soap-client's renew_subscription functionality to
+    /// This method uses `SoapClient::renew` to
     /// extend an existing UPnP event subscription for the specified service.
     ///
     /// # Arguments

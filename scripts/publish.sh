@@ -15,11 +15,12 @@ set -euo pipefail
 
 # Leaf crates have no workspace dependencies — safe for full dry-run.
 LEAF_CRATES=(
-  sonos-sdk-soap-client
   sonos-sdk-discovery
 )
 
-# Non-leaf crates depend on other workspace crates.
+# Non-leaf crates depend on other workspace crates. sonos-api's only one is a
+# versioned dev-dependency on sonos-sdk-discovery, which a full dry-run would
+# look up on crates.io before that version is published.
 NON_LEAF_CRATES=(
   sonos-api
   sonos-sdk-events
