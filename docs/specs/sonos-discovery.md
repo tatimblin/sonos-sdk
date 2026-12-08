@@ -21,7 +21,7 @@ Without this crate, every application would need to implement SSDP multicast com
 |----------|------|-----------|
 | P0 | Reliable device discovery | Core functionality - must find all Sonos devices on the local network |
 | P0 | Zero-configuration operation | Users should not need to know IP addresses or configure network settings |
-| P1 | Resource efficiency | UDP sockets and HTTP connections must be properly cleaned up, even on early termination |
+| P1 | Resource efficiency | UDP sockets live only as long as their probe thread; nothing is held after the search |
 | P1 | Accurate device filtering | Must distinguish Sonos devices from other UPnP devices (routers, smart TVs, etc.) |
 | P2 | Flexible consumption patterns | Support both collect-all and streaming iterator patterns for different use cases |
 | P2 | Configurable timeouts | Allow tuning discovery duration based on network conditions |
@@ -38,7 +38,7 @@ Without this crate, every application would need to implement SSDP multicast com
 
 - [x] Discovers all Sonos devices on a local network within the timeout period
 - [x] Returns zero results (not errors) when no devices are found
-- [x] Properly cleans up UDP sockets and HTTP connections on iterator drop
+- [x] Closes every UDP socket when its probe thread ends, so an iterator holds no socket
 - [x] Filters out non-Sonos UPnP devices (routers, smart TVs, media servers)
 - [x] Deduplicates devices that respond multiple times to SSDP requests
 - [x] Provides accurate device metadata (name, room, model, ID)
@@ -94,8 +94,8 @@ src/
 ├── lib.rs              # Public API surface and Device/DeviceEvent types
 ├── discovery.rs        # DiscoveryIterator implementation
 ├── ssdp.rs            # SSDP protocol implementation (internal)
-├── device.rs          # UPnP XML parsing and Sonos validation (pub for testing)
-└── error.rs           # Error types
+├── device.rs          # UPnP XML parsing and Sonos validation (internal)
+└── error.rs           # Internal error type
 ```
 
 | Module | Responsibility | Visibility |
@@ -103,8 +103,13 @@ src/
 | `lib` | Public API functions, `Device`, `DeviceEvent` types | `pub` |
 | `discovery` | `DiscoveryIterator` coordinating the discovery workflow | `pub` (type only) |
 | `ssdp` | SSDP client and response parsing | `pub(crate)` |
-| `device` | UPnP XML parsing and Sonos device validation | `pub` (for test access) |
-| `error` | `DiscoveryError` enum and `Result` alias | `pub` |
+| `device` | UPnP XML parsing and Sonos device validation | private |
+| `error` | `DiscoveryError` enum and `Result` alias | private |
+
+The public surface is `Device`, `DeviceEvent`, `DiscoveryIterator` (a nameable return type
+with no public constructor) and the four functions `get`, `get_with_timeout`, `get_iter`,
+`get_iter_with_timeout`. No error type is public: discovery reports nothing it can fail on
+(see §7).
 
 ### 2.3 Key Types
 
@@ -153,7 +158,6 @@ pub struct DiscoveryIterator {
     buffer_index: usize,                 // Current position in buffer
     seen_locations: HashSet<String>,     // For deduplication
     http_client: ureq::Agent,
-    finished: bool,
 }
 ```
 
@@ -162,9 +166,9 @@ pub struct DiscoveryIterator {
 **Invariants**:
 - `ssdp_client` is `Some` only before first `next()` call
 - `seen_locations` prevents duplicate devices
-- `finished` is `true` after SSDP search completes
 
-**Ownership**: Created by `get_iter*` functions, owned by caller. Implements `Drop` for resource cleanup.
+**Ownership**: Created by `get_iter*` functions, owned by caller. It holds no socket: the SSDP
+search runs to completion inside the first `next()`, so dropping it needs no `Drop` impl.
 
 ---
 
@@ -175,8 +179,7 @@ pub struct DiscoveryIterator {
 ```
 ┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
 │   get_iter() │────▶│  SSDP Search │────▶│  HTTP Fetch  │────▶│ Parse & Emit │
-│   lib.rs:147 │     │  ssdp.rs:70  │     │discovery.rs: │     │device.rs:48  │
-│              │     │              │     │     118      │     │              │
+│    lib.rs    │     │   ssdp.rs    │     │ discovery.rs │     │  device.rs   │
 └──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
        │                    │                    │                    │
        │                    ▼                    ▼                    ▼
@@ -187,44 +190,42 @@ pub struct DiscoveryIterator {
        │
        ▼
   DiscoveryIterator::new()
-  discovery.rs:48
 ```
 
 **Step-by-step**:
 
-1. **Entry** (`src/lib.rs:147`): `get_iter()` calls `get_iter_with_timeout()` (`:175`) with a
+1. **Entry** (`src/lib.rs`): `get_iter()` calls `get_iter_with_timeout()` with a
    3-second default timeout, falling back to `DiscoveryIterator::empty()` if construction
    fails rather than panicking.
 
-2. **Iterator Creation** (`src/discovery.rs:48`, `DiscoveryIterator::new`): creates:
+2. **Iterator Creation** (`DiscoveryIterator::new`, `pub(crate)`): creates:
    - `SsdpClient` holding the list of usable IPv4 interfaces and the configured timeout
-   - a `ureq::Agent` (`src/discovery.rs:70`) configured with `timeout_global(Some(timeout))` —
+   - a `ureq::Agent` (`http_agent`) configured with `timeout_global(Some(timeout))` —
      one deadline covering connect, send and body read — and `http_status_as_error(false)`, so
-     `fetch_device_description` (`:118`) owns the status check and can name the offending
+     `fetch_device_description` owns the status check and can name the offending
      location instead of surfacing a bare `StatusCode` error that would interleave with
      genuine transport failures
    - Empty `HashSet` for deduplication
 
-3. **SSDP M-SEARCH** (`src/ssdp.rs:70`): on the first `next()` call, via `fill_buffer`
-   (`src/discovery.rs:143`):
+3. **SSDP M-SEARCH** (`SsdpClient::search`): on the first `next()` call, via `fill_buffer`:
    - Sends M-SEARCH multicast to `239.255.255.250:1900` from every usable interface, one socket per interface, concurrently
    - Target: `urn:schemas-upnp-org:device:ZonePlayer:1`
-   - Collects all responses into buffer until timeout
+   - Collects responses until none has arrived for `timeout` (it is a socket read timeout,
+     so a steady trickle of responses extends the window)
    - One `std::thread` per interface, joined before returning, so wall-clock stays ~`timeout`
-     regardless of interface count (`src/ssdp.rs:81-101`)
+     regardless of interface count
    - Interfaces that fail to send are skipped; an error is returned only if every interface
-     fails *and* no responses arrived (`src/ssdp.rs:104-110`)
+     fails *and* no responses arrived
 
-4. **Response Processing** (`src/discovery.rs:163-212`): for each SSDP response:
-   - Skip if the location was already seen (deduplication, `:180`)
-   - Skip if not likely Sonos (early filtering by URN/USN/SERVER, `:186`)
+4. **Response Processing** (`Iterator::next`): for each SSDP response:
+   - Skip if the location was already seen (deduplication)
+   - Skip if not likely Sonos (early filtering by URN/USN/SERVER, `is_likely_sonos`)
    - Fetch the device description via HTTP, **checking the status before touching the body**.
      Without that check a 404 or 500 HTML error page reaches the XML parser and surfaces as a
      confusing parse error rather than the HTTP failure it is
-   - Parse XML with `DeviceDescription::from_xml()` (`src/device.rs:48`)
-   - Validate with `is_sonos_device()` (`src/device.rs:77`)
-   - Extract the host from the location URL with `extract_ip_from_url` (`src/device.rs:98`;
-     see 5.2a)
+   - Parse XML with `DeviceDescription::from_xml()`
+   - Validate with `is_sonos_device()`
+   - Extract the host from the location URL with `extract_ip_from_url` (see 5.2a)
    - Yield `DeviceEvent::Found(device)`
 
    A device that fails any of these steps is *skipped*, not fatal: one unreachable or
@@ -234,28 +235,10 @@ pub struct DiscoveryIterator {
 
 ### 3.2 Secondary Flow: Early Termination
 
-When a consumer breaks out of the iterator early:
-
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│  for event   │────▶│    break;    │────▶│  Drop impl   │
-│  in get_iter │     │              │     │ discovery.rs │
-│              │     │              │     │    216-222   │
-└──────────────┘     └──────────────┘     └──────────────┘
-                                                 │
-                                                 ▼
-                                          ┌────────────┐
-                                          │ UDP Socket │
-                                          │   Closed   │
-                                          └────────────┘
-```
-
-**Step-by-step**:
-
-1. Consumer calls `break` or drops iterator
-2. `Drop::drop()` (`src/discovery.rs:216-222`) is invoked
-3. `ssdp_client.take()` ensures UDP socket is closed
-4. HTTP client automatically cleaned up by Rust's drop semantics
+A consumer that breaks out of the loop simply drops the iterator. The search has already
+finished by then (it runs inside the first `next()`), and each probe socket was owned by its
+probe thread and closed when that thread returned. What early termination saves is the HTTP
+fetches for the remaining buffered responses, one per `next()` not called.
 
 ### 3.3 Error Flow
 
@@ -290,7 +273,7 @@ SSDP (Simple Service Discovery Protocol) is the standard mechanism for UPnP devi
 #### How
 
 ```rust
-// M-SEARCH request format (ssdp.rs:71-79)
+// M-SEARCH request format (SsdpClient::search)
 let request = format!(
     "M-SEARCH * HTTP/1.1\r\n\
      HOST: 239.255.255.250:1900\r\n\
@@ -334,7 +317,7 @@ SSDP discovery can return many non-Sonos devices (routers, smart TVs, NAS device
 #### How
 
 ```rust
-// Stage 1: Early filtering (discovery.rs:96-114)
+// Stage 1: Early filtering (DiscoveryIterator::is_likely_sonos)
 fn is_likely_sonos(response: &SsdpResponse) -> bool {
     response.urn.contains("ZonePlayer") ||
     response.usn.contains("RINCON") ||
@@ -344,7 +327,7 @@ fn is_likely_sonos(response: &SsdpResponse) -> bool {
 // Stage 2: HTTP fetch success (implicit)
 // Failed fetches are silently skipped
 
-// Stage 3: XML validation (device.rs:77-81)
+// Stage 3: XML validation (DeviceDescription::is_sonos_device)
 fn is_sonos_device(&self) -> bool {
     self.manufacturer.to_lowercase().contains("sonos") ||
     self.device_type.contains("ZonePlayer") ||
@@ -373,7 +356,7 @@ Sonos devices often send multiple SSDP responses (for different services, or due
 #### How
 
 ```rust
-// Deduplication by location URL (discovery.rs:180-183)
+// Deduplication by location URL (Iterator::next)
 if self.seen_locations.contains(&ssdp_response.location) {
     continue;
 }
@@ -385,30 +368,20 @@ Location URL is used as the deduplication key because:
 - It's available before HTTP fetch (saves network requests)
 - It's more reliable than USN which can vary
 
-### 4.4 Feature: Resource Cleanup on Early Termination
+### 4.4 Feature: No Resources Held Between Calls
 
 #### What
 
-Implements `Drop` trait to ensure UDP sockets and HTTP connections are properly released when an iterator is dropped before completion.
+A `DiscoveryIterator` owns no socket. Each M-SEARCH socket is created, used and closed inside
+its probe thread during the first `next()`, and the HTTP agent's pooled connections close when
+the iterator drops.
 
 #### Why
 
-Consumers may find the device they need and break out of the iterator early. Without explicit cleanup, UDP sockets could remain open, eventually exhausting system resources.
-
-#### How
-
-```rust
-// discovery.rs:216-222
-impl Drop for DiscoveryIterator {
-    fn drop(&mut self) {
-        if let Some(client) = self.ssdp_client.take() {
-            drop(client);
-        }
-    }
-}
-```
-
-The `Option::take()` pattern ensures the socket is closed exactly once, even if `drop` is called multiple times.
+A consumer that stops early (it found the speaker it wanted) must not leave sockets open.
+Scoping the sockets to the probe threads makes that true by construction, so the iterator
+needs no `Drop` impl. An earlier no-op `Drop` and a `finished` flag that nothing read were
+removed for that reason.
 
 ---
 
@@ -419,7 +392,6 @@ The `Option::take()` pattern ensures the socket is closed exactly once, even if 
 #### `SsdpResponse`
 
 ```rust
-// ssdp.rs:11
 pub(crate) struct SsdpResponse {
     pub location: String,      // URL to device description XML
     pub urn: String,           // ST header: device type URN
@@ -438,23 +410,22 @@ pub(crate) struct SsdpResponse {
 #### `DeviceDescription`
 
 ```rust
-// device.rs:20-36
 #[derive(Debug, Deserialize)]
-pub struct DeviceDescription {
-    pub device_type: String,
-    pub friendly_name: String,
-    pub manufacturer: String,
-    pub manufacturer_url: Option<String>,
-    pub model_description: Option<String>,
-    pub model_name: String,
-    pub model_number: Option<String>,
-    pub model_url: Option<String>,
-    pub serial_number: Option<String>,
-    pub udn: String,
-    pub room_name: Option<String>,
-    pub display_name: Option<String>,
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeviceDescription {
+    device_type: String,
+    friendly_name: String,
+    manufacturer: String,
+    model_name: String,
+    #[serde(rename = "UDN")]
+    udn: String,
+    room_name: Option<String>,
 }
 ```
+
+Only the fields `is_sonos_device()` and `to_device()` read are declared. The description
+carries many more (serial number, model URL, the embedded `deviceList` and `serviceList`);
+serde skips undeclared elements, so they cost nothing to ignore.
 
 **Lifecycle**:
 1. **Creation**: Deserialized from XML by `quick_xml::de::from_str()`
@@ -475,7 +446,7 @@ pub struct DeviceDescription {
 #### 5.2a `extract_ip_from_url`: `host_str()`, and why the brackets matter
 
 ```rust
-pub fn extract_ip_from_url(url: &str) -> Option<String> {
+pub(crate) fn extract_ip_from_url(url: &str) -> Option<String> {
     let parsed = Url::parse(url).ok()?;
     parsed.host_str().map(|host| host.to_string())
 }
@@ -497,9 +468,9 @@ job is to be pasted back into a URL.
 because there the value is a `HashMap` key, not a URL component. Same crate, opposite
 choice, for the right reason each time.)
 
-#### 5.2b Two deliberate non-changes
+#### 5.2b A deliberate non-change
 
-Recorded so a future cleanup pass does not "fix" them:
+Recorded so a future cleanup pass does not "fix" it:
 
 **`port: 1400` stays hardcoded in `to_device()`.** It looks like a magic number worth
 extracting, but the deeper problem is that `soap-client` hardcodes `:1400` in every request
@@ -508,12 +479,6 @@ from 1400 would therefore be a *silent inconsistency*: callers would read the fi
 it, and still have every request go to 1400. Making the port genuinely configurable means
 threading it through `soap-client` first. Until then, one honest constant beats two values
 that can disagree.
-
-**`DiscoveryError::Timeout` is declared but never constructed.** A discovery run that finds
-nothing is not an error — the iterator simply ends — so nothing produces this variant.
-It stays in place because `DiscoveryError` is public and non-`#[non_exhaustive]`: removing a
-variant is a breaking change for any downstream `match`, and the cost of carrying an unused
-variant is zero.
 
 ---
 
@@ -527,7 +492,7 @@ variant is zero.
 | `quick-xml` | XML deserialization | Fast, serde-compatible, handles UPnP namespaces |
 | `url` | `LOCATION` host extraction | Correct for IPv6 literals and userinfo, which hand-splitting on `':'` was not. See 5.2a |
 | `serde` | Struct serialization derive | Standard Rust serialization framework |
-| `thiserror` | `DiscoveryError` derivation | Replaced hand-written `Display`/`Error` impls with derives producing byte-identical messages |
+| `thiserror` | `DiscoveryError` derivation | `Display` for the internal error that is logged when a step fails |
 | `if-addrs` | IPv4 interface enumeration | Needed to pick multicast egress interfaces; std has no equivalent. Pulls only `libc` |
 | `tracing` | Diagnostic logging | Surfaces which interfaces were probed and why a send failed; matches the rest of the workspace |
 
@@ -535,11 +500,9 @@ variant is zero.
 
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
-| `sonos-api` | Provides `Device` IP for operation execution | `Device.ip_address` and `Device.port` are stable |
-| `sonos-state` | Initial device population for `StateManager` | `Device.id` format is stable (UDN) |
-| `sonos-stream` | Device info for subscription management | Full `Device` struct consumed |
-| `sonos-event-manager` | Device identification | `Device.id` used as key |
-| `sonos-sdk` | Re-exports discovery API | All public API is stable |
+| `sonos-sdk` | `get_with_timeout()` in `SonosSystem::new()` and its cache refresh; `Device` as the input to every constructor | Re-exports only `Device`, and only under the `test-support` feature (`sonos_sdk::sonos_discovery::Device`) |
+| `sonos-state` | `Device` as the input to `StateManager::add_devices` | `Device.id` format is stable (UDN) |
+| `sonos-api`, `sonos-stream` | Dev-dependency only: examples call `get_with_timeout()` | None |
 
 ### 6.3 External Systems
 
@@ -568,28 +531,21 @@ variant is zero.
 ### 7.1 Error Types
 
 ```rust
-// error.rs:7-21
 #[derive(Debug, thiserror::Error)]
-pub enum DiscoveryError {
-    /// Network-related errors (socket creation, HTTP requests)
+pub(crate) enum DiscoveryError {
+    /// Socket creation, M-SEARCH send, or the description HTTP request failed
     #[error("Network error: {0}")]
     NetworkError(String),
-    /// Parsing errors (XML, SSDP response)
+    /// A device description could not be parsed
     #[error("Parse error: {0}")]
     ParseError(String),
-    /// Operation timed out waiting for responses
-    #[error("Operation timed out")]
-    Timeout,
-    /// Invalid device data or non-Sonos device detected
-    #[error("Invalid device: {0}")]
-    InvalidDevice(String),
 }
 ```
 
-Derived with `thiserror` (`src/error.rs:7`), four variants, **not** `#[non_exhaustive]`.
-`Result<T>` (`src/error.rs:26`) is the crate-wide alias.
-
-`Timeout` is declared but never constructed — see 5.2b for why it stays.
+The type is crate-private. No public function returns it: every failure is either a skipped
+device or an empty result, logged through `tracing`. A run that finds nothing is normal
+completion, not an error, so there is no `Timeout` variant; a non-Sonos responder is filtered,
+not failed, so there is no `InvalidDevice` variant.
 
 ### 7.2 Error Philosophy
 
@@ -610,9 +566,7 @@ Derived with `thiserror` (`src/error.rs:7`), four variants, **not** `#[non_exhau
 | `NetworkError` (HTTP) | Yes | Skip device, continue discovery |
 | `ParseError` (SSDP) | Yes | Skip response, continue iteration |
 | `ParseError` (XML) | Yes | Skip device, continue discovery |
-| `Timeout` | N/A | Never constructed. A run that finds nothing is normal completion, not an error (5.2b) |
 | `NetworkError` (non-success HTTP status) | Yes | Skip device. Checked before the body is read, so a 404 HTML page can't reach the XML parser and be reported as a parse error |
-| `InvalidDevice` | Yes | Skip device (filtered out) |
 
 ---
 
@@ -620,84 +574,39 @@ Derived with `thiserror` (`src/error.rs:7`), four variants, **not** `#[non_exhau
 
 ### 8.1 Testing Philosophy
 
-```
-                    ┌───────────────────┐
-                    │  Integration/E2E  │  Real network tests
-                    └─────────┬─────────┘
-              ┌───────────────┴───────────────┐
-              │     Fixture-Based Tests       │  XML parsing with mocks
-              └───────────────┬───────────────┘
-    ┌─────────────────────────┴─────────────────────────┐
-    │                   Unit Tests                       │  Pure functions
-    └────────────────────────────────────────────────────┘
-```
+Parsing and filtering are tested offline as unit tests, against description XML captured from
+real speakers. The network path is tested against whatever devices the LAN has; with none
+(CI) those tests find nothing and pass.
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` in `src/ssdp.rs` (18 tests) and `src/device.rs` (8).
+**Location**: inline `#[cfg(test)]` in `src/ssdp.rs` and `src/device.rs`.
 `src/discovery.rs`, `src/lib.rs` and `src/error.rs` carry none; their behaviour is covered by
-the integration tests in `tests/` (§8.4).
+the live tests in `tests/` (§8.3).
 
-**What to test**:
+**What is tested**:
 - [x] SSDP response parsing (valid, invalid, case-insensitive headers)
 - [x] Header value extraction
-- [x] XML parsing for various device types
-- [x] Sonos device identification logic
-- [x] IP extraction from URLs
-- [x] Device type conversion
+- [x] Interface selection (loopback and link-local excluded)
+- [x] Every captured fixture parses to the expected model, room and UDN, with the top-level
+      device winning over the nested `deviceList` sub-devices
+- [x] The router fixture is rejected; a non-Sonos manufacturer with a ZonePlayer type is accepted
+- [x] IP extraction from URLs, including IPv6 literals
+- [x] Missing `roomName` becomes `"Unknown"`
 
-**Example**:
-```rust
-#[test]
-fn test_parse_ssdp_response_valid() {
-    let response = "HTTP/1.1 200 OK\r\n\
-        LOCATION: http://192.168.1.100:1400/xml/device_description.xml\r\n\
-        ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\
-        USN: uuid:RINCON_000E58A0123456::...\r\n";
+### 8.3 Live-Network Tests
 
-    let parsed = parse_ssdp_response(response).unwrap();
-    assert_eq!(parsed.location, "http://192.168.1.100:1400/xml/device_description.xml");
-}
-```
+**Location**: `tests/discovery_integration.rs`. Each device the iterator and
+`get_with_timeout()` return must be a well-formed Sonos device (RINCON UDN, port 1400,
+non-empty fields), and the iterator must report each ID and IP once.
 
-### 8.3 Component Tests
+`tests/capture_fixtures.rs` holds one `#[ignore]`d test that prints every device's
+description XML for saving as a new fixture. It asserts nothing.
 
-**Location**: `tests/fixture_based_integration.rs` — 8 plain `#[test]`s plus 5 `#[rstest]`s
-that expand to 21 generated cases. Offline: driven by `mockito` and the captured fixtures in
-`tests/fixtures/`.
+### 8.4 Test Fixtures
 
-**What to test**:
-- [x] Device parsing with real captured XML fixtures
-- [x] Sonos device identification across all model types
-- [x] Non-Sonos device filtering
-- [x] HTTP mock server integration
-- [x] Error handling for invalid XML
-
-### 8.4 Integration Tests
-
-**Location**: `tests/discovery_integration.rs` (13 tests), `tests/resource_cleanup.rs` (4).
-`tests/capture_fixtures.rs` holds 3 more, all `#[ignore]`d — they exist to re-capture fixtures
-from real hardware, not to assert behaviour.
-
-**Prerequisites**:
-- [x] May require Sonos devices on network (tests pass with 0 devices)
-- [x] No environment variables needed
-
-**What to test**:
-- [x] Full discovery flow with iterator API
-- [x] Deduplication logic
-- [x] Early iterator termination
-- [x] Convenience function behavior
-- [x] Multiple sequential discoveries
-- [x] Resource cleanup on drop
-
-### 8.5 Test Fixtures & Mocks
-
-| Dependency | Mock Strategy | Location |
-|------------|--------------|----------|
-| Sonos device XML | Pre-captured fixtures | `tests/fixtures/*.xml` |
-| HTTP responses | mockito server | `tests/fixture_based_integration.rs` |
-| SSDP responses | Synthetic generation | `tests/helpers/mod.rs` |
+`tests/fixtures/*.xml`, loaded with `include_str!` by the unit tests in `src/device.rs`. The
+directory is in the manifest's `exclude`, so the unit tests compile only in-repo.
 
 **Available fixtures**:
 - `sonos_one_device.xml` - Sonos One (S18)
@@ -722,12 +631,12 @@ from real hardware, not to assert behaviour.
 
 ### 9.2 Critical Paths
 
-1. **SSDP Response Collection** (`src/ssdp.rs:81-114`)
+1. **SSDP Response Collection** (`SsdpClient::search`)
    - **Complexity**: O(n) where n = number of responses
    - **Bottleneck**: Network timeout (blocks entire collection)
    - **Optimization**: Responses buffered to minimize timeout impact
 
-2. **HTTP Fetch Loop** (`src/discovery.rs:163-212`)
+2. **HTTP Fetch Loop** (`Iterator::next`)
    - **Complexity**: O(m) where m = unique locations
    - **Bottleneck**: Sequential HTTP requests
    - **Optimization**: Early filtering reduces HTTP requests to likely Sonos devices
@@ -739,6 +648,7 @@ from real hardware, not to assert behaviour.
 | UDP sockets | First `next()` call (one per interface) | End of each probe thread | No - one per interface per discovery |
 | HTTP connections | On-demand per request | After response | Yes - `ureq::Agent` internal pool |
 | SSDP response buffer | First `next()` call | When iterator dropped | No - transient |
+| Probe threads | First `next()` call (one per interface) | Joined before the first `next()` returns | No |
 
 ---
 
@@ -776,21 +686,13 @@ from real hardware, not to assert behaviour.
 
 ### 11.1 Logging
 
-The crate emits `tracing` events at the two points where silence would be actively
-misleading. There are no spans yet.
+The crate emits `tracing` events. There are no spans yet.
 
 | Level | What's Logged | Where |
 |-------|--------------|-------|
-| `warn` | Every interface failed to send the M-SEARCH. Without this, a total send failure is indistinguishable from "no speakers on this network" | `src/discovery.rs` (`fill_buffer`) |
-| `debug` | Which interfaces were probed | `src/ssdp.rs` |
-
-Not yet logged (candidates, not commitments):
-
-| Level | What Would Be Logged | Example |
-|-------|---------------------|---------|
-| `debug` | Device validation results | "Device at 192.168.1.100 identified as Sonos One" |
-| `trace` | Raw XML content | "Device description XML: ..." |
-| `warn` | Skipped devices | "Skipping device: HTTP fetch failed" — currently a silent `continue` |
+| `warn` | The search could not start (no usable interface), or every interface failed to send the M-SEARCH. Without these, a total failure is indistinguishable from "no speakers on this network" | `get_iter_with_timeout`, `fill_buffer` |
+| `debug` | Which interfaces were probed; a probe that failed on one interface; the response count; each discovered device; each device skipped because its description fetch failed or its location had no host | `src/ssdp.rs`, `src/discovery.rs` |
+| `trace` | Responses skipped as unparseable, non-Sonos, or not a Sonos description | `src/ssdp.rs`, `src/discovery.rs` |
 
 ---
 
@@ -820,15 +722,17 @@ let devices = get_with_timeout(Duration::from_secs(10));
 
 | API | Stability | Notes |
 |-----|-----------|-------|
-| `get()` | Stable | Core API, unlikely to change |
-| `get_with_timeout()` | Stable | Core API |
-| `get_iter()` | Stable | Core API |
-| `get_iter_with_timeout()` | Stable | Core API |
-| `Device` struct | Stable | Fields may be added (non-breaking) |
+| `get()` | Stable | Used by examples |
+| `get_with_timeout()` | Stable | What `sonos-sdk` calls |
+| `get_iter()` | Stable | Kept public for a planned `sonos-cli` startup screen that lists speakers as they are found |
+| `get_iter_with_timeout()` | Stable | As `get_iter()` |
+| `DiscoveryIterator` | Stable | Nameable return type only; no public constructor |
+| `Device` struct | Stable | Adding a field is breaking: the struct is not `#[non_exhaustive]` and callers build it with a literal |
 | `DeviceEvent` enum | Stable | Single variant `Found`; **not** `#[non_exhaustive]`, so adding one is breaking |
-| `DiscoveryError` | Stable | **Not** `#[non_exhaustive]`, so adding a variant is breaking |
-| `device::DeviceDescription` | Evolving | Public only so fixture-based tests can deserialize a description directly |
-| `device::DeviceDescription` | Semi-stable | Public for testing, internal use discouraged |
+
+0.12 made `device` (and `DeviceDescription`, `Root`, `extract_ip_from_url`), `DiscoveryError`
+and the `Result` alias private, and removed `DiscoveryIterator::new`. They had no caller
+outside this crate's own tests.
 
 ### 13.2 Breaking Changes
 
@@ -862,7 +766,6 @@ published crate.
 |-----------|----------|----------|------------------|
 | No tracing spans (events are emitted; spans are not) | All files | Low | Add tracing spans for debugging |
 | Hardcoded port 1400 | `src/device.rs` (`to_device`) | Low | **Deliberately left as-is** — extracting a constant would not fix it. `soap-client` hardcodes `:1400` in every request URL, so a `Device.port` that could differ would be a silent lie. Real fix: thread the port through `soap-client` first. See 5.2b |
-| `DiscoveryError::Timeout` never constructed | `src/error.rs` | Low | **Deliberately left as-is** — removing a public enum variant is a breaking change, and the carrying cost is zero. See 5.2b |
 
 ---
 

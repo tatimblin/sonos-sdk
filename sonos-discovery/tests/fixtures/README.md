@@ -47,51 +47,25 @@ These fixtures were captured from actual Sonos devices on a network using the `c
 
 ## Usage in Tests
 
-These fixtures can be used to:
+The unit tests in `src/device.rs` load these files with `include_str!` and check that each
+Sonos fixture parses to the expected model, room and UDN, and that the router fixture is
+rejected:
 
-1. **Mock HTTP responses** - Return fixture content instead of making real network requests
-2. **Test XML parsing** - Validate device description parsing logic
-3. **Test device validation** - Ensure Sonos vs non-Sonos device detection works
-4. **Test edge cases** - Use minimal fixture to test handling of missing optional fields
-
-### Parameterized Integration Tests
-
-The `fixture_based_integration.rs` test file provides comprehensive parameterized tests using these fixtures:
-
-```rust,ignore
-// Test helper for loading fixtures
-use helpers::{DeviceFixture, FixtureSet};
-
-// Load individual fixtures
-let fixture = DeviceFixture::load("sonos_one_device.xml", "192.168.1.100");
-
-// Use predefined fixture sets
-let fixtures = FixtureSet::all_sonos_devices();  // All 5 Sonos devices
-let fixtures = FixtureSet::mixed_devices();      // Mix of Sonos and non-Sonos
-```
-
-Run the fixture-based tests:
 ```bash
-cargo test -p sonos-sdk-discovery --test fixture_based_integration
+cargo test -p sonos-sdk-discovery device::tests
 ```
-
-These tests cover 33 test cases including device parsing, identification, filtering, HTTP mocking, and error handling.
 
 ## Capturing New Fixtures
 
-To capture additional device data from your network:
+To print the description XML of every Sonos device on your network:
 
 ```bash
 cargo test -p sonos-sdk-discovery --test capture_fixtures -- --nocapture --ignored
 ```
 
-This will:
-- Discover all Sonos devices on your network
-- Display device information
-- Fetch and print device XML descriptions
-- Suggest fixture filenames
-
-Save the XML output to new files in this directory as needed.
+It prints each description with a suggested filename. Replace the MAC addresses, serial
+numbers and RINCON IDs with synthetic values before saving one here (see the privacy note
+below), then add a row for it to `SONOS_FIXTURES` in `src/device.rs`.
 
 ## Fixture Characteristics
 

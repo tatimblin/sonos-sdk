@@ -135,11 +135,11 @@ knows nothing about SOAP or Sonos. Outbound SOAP always travels `sonos-api → s
 ```
 SonosSystem::new()
     │
-    ▼ sonos_discovery::get()
+    ▼ sonos_discovery::get_with_timeout()
 sonos-discovery
     │ SSDP M-SEARCH multicast
     ▼
-Network (224.0.0.250:1900)
+Network (239.255.255.250:1900)
     │ SSDP responses
     ▼
 sonos-discovery
@@ -398,7 +398,7 @@ where the complexity lives, not as a precise figure — regenerate with
 |-------|--------------|---------|----------------|------------------------|
 | sonos-sdk | `sonos-sdk` | ~5,400 | **Public** | DOM-like API (main entry point) |
 | sonos-api | `sonos-api` | ~9,500 | Public | Type-safe UPnP operations |
-| sonos-discovery | `sonos-sdk-discovery` | ~1,200 | Public | SSDP device discovery |
+| sonos-discovery | `sonos-sdk-discovery` | ~1,200 | Internal | SSDP device discovery |
 | sonos-stream | `sonos-sdk-stream` | ~6,500 | Internal | Event streaming with fallback |
 | sonos-state | `sonos-sdk-state` | ~7,500 | Internal | Reactive state management |
 | callback-server | `sonos-sdk-callback-server` | ~2,100 | Internal | HTTP event server (axum) |

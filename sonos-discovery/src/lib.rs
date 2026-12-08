@@ -19,7 +19,9 @@
 //!
 //! # Iterator-based Discovery
 //!
-//! For more control, use the iterator API:
+//! The iterator API yields each device as soon as its description is fetched,
+//! instead of after every device has been fetched. The SSDP search itself still
+//! takes at least the timeout before the first device comes out.
 //!
 //! ```no_run
 //! use sonos_discovery::{get_iter, DeviceEvent};
@@ -41,13 +43,12 @@
 // (a TUI draws on them).
 #![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
-pub mod device;
+mod device;
 mod discovery;
 mod error;
 mod ssdp;
 
 pub use discovery::DiscoveryIterator;
-pub use error::{DiscoveryError, Result};
 
 /// Information about a discovered Sonos device.
 ///

@@ -17,9 +17,11 @@ use ureq::Agent;
 
 /// Iterator that discovers Sonos devices on the local network.
 ///
-/// This iterator performs network discovery using SSDP and yields `DeviceEvent::Found`
-/// for each discovered Sonos device. The iterator automatically handles deduplication,
-/// filtering of non-Sonos devices, and resource cleanup.
+/// The first call to `next()` sends the SSDP M-SEARCH and blocks until no
+/// response has arrived for the timeout. After that, each call fetches one
+/// device description over HTTP and yields `DeviceEvent::Found` for it, so
+/// devices arrive one description fetch at a time rather than all at the end.
+/// Responses are deduplicated by location and non-Sonos devices are skipped.
 ///
 /// # Examples
 ///
@@ -40,12 +42,11 @@ pub struct DiscoveryIterator {
     buffer_index: usize,
     seen_locations: HashSet<String>,
     http_client: Agent,
-    finished: bool,
 }
 
 impl DiscoveryIterator {
     /// Create a new discovery iterator with the specified timeout
-    pub fn new(timeout: Duration) -> Result<Self> {
+    pub(crate) fn new(timeout: Duration) -> Result<Self> {
         let ssdp_client = SsdpClient::new(timeout)?;
         let http_client = Self::http_agent(timeout);
 
@@ -55,7 +56,6 @@ impl DiscoveryIterator {
             buffer_index: 0,
             seen_locations: HashSet::new(),
             http_client,
-            finished: false,
         })
     }
 
@@ -79,8 +79,8 @@ impl DiscoveryIterator {
     /// Create an empty iterator that yields no results
     /// Used as a fallback when initialization fails
     pub(crate) fn empty() -> Self {
-        // `finished` is true and the buffer stays empty, so this agent never
-        // issues a request; its config is irrelevant.
+        // There is no SSDP client, so the buffer stays empty and this agent
+        // never issues a request; its config is irrelevant.
         let http_client = Agent::new_with_defaults();
         Self {
             ssdp_client: None,
@@ -88,7 +88,6 @@ impl DiscoveryIterator {
             buffer_index: 0,
             seen_locations: HashSet::new(),
             http_client,
-            finished: true,
         }
     }
 
@@ -153,7 +152,6 @@ impl DiscoveryIterator {
                     tracing::warn!(error = %e, "ssdp search failed");
                 }
             }
-            self.finished = true;
         }
     }
 }
@@ -240,19 +238,5 @@ impl Iterator for DiscoveryIterator {
             // Yield the found device event
             return Some(DeviceEvent::Found(device));
         }
-    }
-}
-
-impl Drop for DiscoveryIterator {
-    fn drop(&mut self) {
-        // Drop the SSDP client if the search never ran, so an unused iterator
-        // releases it promptly. Probe sockets are owned by their own threads
-        // and closed when each thread finishes, so there is nothing else to
-        // release here.
-        if let Some(client) = self.ssdp_client.take() {
-            drop(client);
-        }
-        // HTTP client is automatically cleaned up when dropped
-        // No additional cleanup needed for other fields
     }
 }

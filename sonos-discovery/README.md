@@ -6,12 +6,12 @@ Discovers Sonos devices on the local network using SSDP (Simple Service Discover
 
 ## Features
 
-- Simple API for one-time device discovery
-- Iterator-based streaming for flexible processing
-- Automatic deduplication of devices
-- Filters out non-Sonos devices
+- One call returns every Sonos device on the LAN
+- An iterator that hands out each device as soon as its description is fetched
+- Probes every usable IPv4 interface, so a VPN or Docker bridge winning the
+  multicast route does not hide the speakers
+- Deduplicates devices and filters out non-Sonos UPnP devices
 - Configurable timeout
-- Resource cleanup on early termination
 
 ## Usage
 
@@ -20,7 +20,7 @@ Within the workspace, the crate is depended on by its published name and bound t
 
 ```toml
 [dependencies]
-sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.8.0" }
+sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.11.2" }
 ```
 
 ### Quick Start
@@ -54,8 +54,10 @@ fn main() {
 
 ### Iterator API
 
-`get_iter()` returns a `DiscoveryIterator`, which yields devices as they respond rather than
-waiting for the full timeout. Dropping it early releases the socket:
+`get_iter()` returns a `DiscoveryIterator`. Its first `next()` runs the SSDP search, which
+blocks for at least the timeout. After that it fetches one device description per `next()` and
+yields that device, so a caller can show devices one by one, or stop early and skip fetching
+the rest:
 
 ```rust
 use sonos_discovery::{get_iter, DeviceEvent};
@@ -90,15 +92,16 @@ Each discovered `Device` includes:
 
 ## How It Works
 
-1. Sends SSDP M-SEARCH multicast request for Sonos ZonePlayer devices
-2. Receives SSDP responses from devices on the network
-3. Filters responses to identify likely Sonos devices
-4. Fetches device description XML via HTTP
-5. Parses and validates device information
-6. Yields discovered devices as events
+1. Sends an SSDP M-SEARCH for Sonos ZonePlayer devices from every usable IPv4 interface,
+   one short-lived socket per interface, and collects responses until none has arrived for
+   the timeout
+2. Deduplicates responses by location and drops ones that do not look like Sonos
+3. Fetches each device description XML over HTTP
+4. Parses and validates it, then yields the device
 
-`DiscoveryError` covers socket, HTTP and XML-parsing failures. `get()` and `get_with_timeout()`
-swallow per-device errors and return whatever was found; the iterator surfaces them.
+Discovery has no error type in its API. A device whose description cannot be fetched or
+parsed is skipped, and a search that cannot start at all yields no devices; both are logged
+through `tracing`.
 
 ## Example
 
@@ -112,8 +115,9 @@ cargo run -p sonos-sdk-discovery --example discover_json
 cargo test -p sonos-sdk-discovery
 ```
 
-Tests are excluded from the published package. Fixture-backed tests parse XML captured from
-real hardware — see [`tests/fixtures/README.md`](tests/fixtures/README.md).
+Tests are excluded from the published package. Unit tests in `src/device.rs` parse
+description XML captured from real hardware; see
+[`tests/fixtures/README.md`](tests/fixtures/README.md).
 
 ## License
 
