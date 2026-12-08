@@ -8,8 +8,8 @@
 
 The lower-level crates in this workspace each solve one problem well and none of them alone.
 `sonos-discovery` finds speakers, `sonos-api` speaks UPnP/SOAP, `sonos-state` caches values and
-announces changes, `sonos-event-manager` reference-counts subscriptions, `sonos-stream` delivers
-events and falls back to polling. Building an application directly on those five means:
+announces changes, and `sonos-events` reference-counts subscriptions, receives their events and
+falls back to polling. Building an application directly on those means:
 
 1. **Discovering devices and tracking their IPs**, including across a DHCP move.
 2. **Constructing and validating a typed operation** for every read and every command.
@@ -41,10 +41,10 @@ and owns the coordination behind it.
 - **Low-level UPnP access.** Operations that the SDK does not surface are reached through
   `sonos-api` directly. This crate does not aim to expose all 52 of them.
 - **Manual subscription management.** Ref counting, grace periods, renewal and polling fallback
-  live in `sonos-event-manager` and `sonos-stream`. The SDK says which service a property needs
+  live in `sonos-events`, behind `sonos-state`. The SDK says which service a property needs
   and holds a guard.
 - **Async.** There is no `tokio` dependency, no `async fn` and no `.await` in this crate. A
-  tokio runtime exists inside `sonos-event-manager`, created lazily on the first `watch()` and
+  tokio runtime exists inside `sonos-events`, created lazily on the first `watch()` and
   never surfaced here.
 - **Persistence beyond a discovery cache.** The only thing written to disk is the device list
   (§4.6); property values live for the life of the `SonosSystem`.
@@ -104,10 +104,10 @@ and owns the coordination behind it.
 |  cache + fan-out     |  |  execute_enhanced    |  |  SSDP sweep          |
 +----------------------+  +----------------------+  +----------------------+
                  |
-                 v  (lazily, on first watch())
+                 v  (lazily, on first watch(): StateManager::start_events())
 +---------------------------------------------------------------------------+
-| sonos-event-manager -> sonos-stream -> callback-server                    |
-|   subscription ref counting, event delivery, polling fallback             |
+| sonos-events (one worker thread, one current-thread tokio runtime)        |
+|   subscription ref counting, callback server, polling fallback            |
 +---------------------------------------------------------------------------+
 ```
 
@@ -118,8 +118,10 @@ in one type where they cannot acquire inconsistent semantics.
 
 Everything is synchronous because the two layers below the SDK already are: `sonos-api` blocks
 on `ureq`, and `sonos-state` is a `std::thread` plus `std::sync::mpsc`. The async machinery
-that does exist is confined to `sonos-event-manager`'s worker thread, which owns its own
-current-thread runtime. A caller never sees it.
+that does exist is confined to `sonos-events`' worker thread, which owns its own
+current-thread runtime. A caller never sees it, and this crate does not depend on
+`sonos-events` at all: it reaches the event manager through `StateManager::event_manager()` and
+names `WatchGuard` through `sonos_state::WatchGuard`.
 
 ### 2.2 Module Structure
 
@@ -338,9 +340,10 @@ pub enum WatchMode {
 `mode()` is read live. A handle that resolved to `Events` builds its reader with
 `mode_reader` (`src/property/handles.rs`), which asks
 `StateManager::is_polling(ip, service)` about the subscription the handle holds — the
-coordinator's for a `PerCoordinator` property. sonos-stream switches a subscription to polling
-when its NOTIFYs stop (30 s without one, or a failed firewall check) and back when one arrives,
-and tells nobody; but every `EnrichedEvent` carries its `EventSource`, and the state worker
+coordinator's for a `PerCoordinator` property. `sonos-events` switches a subscription to
+polling when its NOTIFYs cannot arrive (no first NOTIFY within 15 s of the SUBSCRIBE, a
+subscription lost and not renewed, a device already known to be firewalled, or a failed
+SUBSCRIBE) and back when one arrives, and tells nobody; but every `EnrichedEvent` carries its `EventSource`, and the state worker
 records the source of each subscription's latest update ([sonos-state.md](sonos-state.md)).
 So the handle reports `Polling` from the first polled update and `Events` again from the next
 NOTIFY. A handle that resolved to `Polling` (the event worker is gone) or `CacheOnly` holds no
@@ -489,7 +492,7 @@ unit — but silently discarding a controllable speaker is the worse outcome in 
 
 **Why the init closure captures a `Weak<StateManager>`** (`src/system.rs`): the
 `EventInitFn` built in `assemble()` needs the `StateManager` in order to call
-`set_event_manager()` on it — but the closure is then *stored on that same manager*, via
+`start_events()` on it — but the closure is then *stored on that same manager*, via
 `set_event_init()`, which parks it in a `OnceLock`. A strong `Arc<StateManager>` capture would
 close a reference cycle:
 
@@ -667,7 +670,7 @@ operations, the alarm operations — write nothing and rely on the resulting dev
 sonos_state::StateError            --> SdkError::StateError        (#[from])
 sonos_api::ApiError                --> SdkError::ApiError          (#[from])
 sonos_api::operation::ValidationError --> SdkError::ValidationFailed (#[from])
-event-manager init failure (boxed) --> SdkError::EventManager
+event-manager init failure (boxed) --> SdkError::EventManager  (the SDK's closure never fails today)
 name lookup miss after rediscovery --> None from speaker(); SpeakerNotFound where a name is required
 unparseable device IP             --> SdkError::InvalidIpAddress
 coordinator self-add / self-remove --> SdkError::InvalidOperation
@@ -851,10 +854,13 @@ subscription open. Making the cost opt-in on first use keeps the fetch-only path
 
 `assemble()` (`src/system.rs`) builds an `EventInitFn` and installs it on the `StateManager`
 with `set_event_init()`. `PropertyHandle::watch()` (`src/property/handles.rs`) checks
-`state_manager.event_manager()` and, on a miss, invokes the stored closure exactly once. The
-closure constructs a `SonosEventManager`, hands it to `StateManager::set_event_manager()` — which
-wires the `WatchRegistry`, re-registers known devices, and spawns the state event worker — and is
-a no-op thereafter because the manager lives in a `OnceLock`.
+`state_manager.event_manager()` and, on a miss, invokes the stored closure. The closure calls
+`StateManager::start_events()`, which creates the `SonosEventManager` inside
+`OnceLock::get_or_init`, wires the `WatchRegistry` and spawns the state event worker. Several
+first `watch()` calls racing on different threads may all invoke the closure, but
+`get_or_init` builds the manager once, and the rest are no-ops; the SDK holds no lock of its
+own for this. The `SonosSystem` keeps no handle to the event manager: the `StateManager` owns
+it.
 
 A `watch()` on a system with no `EventInitFn` — an offline test system — succeeds in
 `WatchMode::CacheOnly` rather than failing. The property is still registered in the watched set,
@@ -1066,7 +1072,7 @@ specific enough to import them by name.
   worker is running, and watched properties emit through `system.iter()`
 
 The transition to *live* is one-way for a given `SonosSystem`. What does come back is
-subscription state, managed by `sonos-event-manager` after its 50 ms grace period.
+subscription state, managed by `sonos-events` after its 50 ms grace period.
 
 ### 5.4 Serialization
 
@@ -1083,18 +1089,19 @@ subscription state, managed by `sonos-event-manager` after its 50 ms grace perio
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `sonos-state` (pkg `sonos-sdk-state`) | `StateManager`, property types, `ChangeIterator` | The cache, the change stream, and the coordinator-resolution and write-ordering rules the SDK routes through |
+| `sonos-state` (pkg `sonos-sdk-state`) | `StateManager`, property types, `ChangeIterator`, `WatchGuard` (re-exported from `sonos-events`) | The cache, the change stream, the coordinator-resolution and write-ordering rules the SDK routes through, and the event manager it creates on `start_events()` |
 | `sonos-api` | `SonosClient`, `Service`, operations, `SpeakerId`/`GroupId` | Typed UPnP operations and the SOAP execution path |
 | `sonos-discovery` (pkg `sonos-sdk-discovery`) | `Device`, `get_with_timeout()` | SSDP discovery |
-| `sonos-event-manager` (pkg `sonos-sdk-event-manager`) | `SonosEventManager`, `WatchGuard` | Reference-counted subscription lifetime behind `watch()` |
 | `thiserror` | `SdkError` derive | Workspace convention |
 | `tracing` | Diagnostics | `trace`/`debug` on the watch and discovery paths |
 | `serde`, `serde_json` | The discovery cache | The only thing this crate serializes |
 | `dirs` | Platform cache directory | Resolving `~/.cache/sonos` and its platform equivalents |
 
-**Not a dependency: `tokio`.** The workspace defines it, but `sonos-sdk` never opts in. It
-enters the graph only transitively, inside `sonos-event-manager`, `sonos-stream` and
-`callback-server`.
+**Not a dependency: `tokio`, or `sonos-events`.** The workspace defines `tokio`, but
+`sonos-sdk` never opts in; it enters the graph only transitively, inside `sonos-events`. The
+SDK uses the event manager only through `sonos-state` (`StateManager::start_events()`,
+`event_manager()`, the `WatchGuard` re-export), so its normal dependencies on workspace crates
+are `sonos-state`, `sonos-api` and `sonos-discovery`.
 
 Dev-dependencies: `proptest`, `ctrlc`, `tracing-subscriber` — the last two for the examples,
 which CI compiles.
@@ -1160,7 +1167,7 @@ crates: `sonos_state::StateError`, `sonos_api::ApiError` and
 | `ApiError::SoapFault(5xx / 7xx)` | Sometimes | Device-side or state-dependent; may succeed later |
 | `ValidationFailed` | No | A caller bug — the argument is out of range or malformed |
 | `InvalidOperation` | No | A caller bug — e.g. adding a coordinator to its own group |
-| `EventManager` | Sometimes | The event infrastructure failed to start; `get()`/`fetch()` still work |
+| `EventManager` | Sometimes | The event init closure failed. `start_events()` is infallible and the SDK's closure always returns `Ok`, so nothing produces this today; a worker that cannot start shows up as `acquire_watch` failing, and `watch()` then returns a `Polling` handle with no subscription |
 | `DiscoveryFailed` | Yes | Re-run discovery; check that SSDP multicast reaches the network |
 | `SpeakerNotFound` | Yes | The name is wrong, or discovery is stale — a lookup miss already retries once |
 | `InvalidIpAddress` | No | Malformed data from discovery or from a caller-supplied device list |
@@ -1214,6 +1221,11 @@ A bare `cargo test -p sonos-sdk` fails to compile `tests/property_tests.rs`.
       `test_dissolve_standalone_returns_empty_result`, and the `set_*_rejects_invalid` family
 - [x] `WatchHandle` semantics: `value()` re-reads, `mode()` reports `CacheOnly` with no event
       manager, dropping one handle does not silence a sibling
+- [x] `mode()` follows the delivery source (`test_mode_follows_delivery_source`, gated on
+      `test-support`): a watch through a real event manager on loopback reports `Events`, then
+      `Polling` after `StateManager::record_test_delivery(.., polled: true)`, then `Events` again.
+      Fails if `mode_reader` ignores `is_polling` or `record_delivery` stops recording polled
+      updates
 - [x] Leak assertions (§8.7)
 
 ### 8.3 Component Tests
@@ -1509,8 +1521,8 @@ construction paths.
 | `trace` | Every `watch()` call, with property service and speaker | `src/property/handles.rs` |
 | `warn` | Duplicate room names, cache write failures | — |
 
-Deeper diagnostics live downstream: event decoding in `sonos-state`, subscription lifetime in
-`sonos-event-manager`, delivery and polling in `sonos-stream`.
+Deeper diagnostics live downstream: event decoding in `sonos-state`; subscription lifetime,
+delivery and polling in `sonos-events`.
 
 ### 11.2 Metrics
 
@@ -1529,7 +1541,7 @@ No `#[instrument]` spans. Observability is event-based logging on the flows abov
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `test-support` | cargo feature | off | Exposes `from_devices_offline`, `from_devices_offline_with_groups`, `from_devices_offline_with_home_theaters`, `with_speakers`, `with_groups` and `sonos_sdk::sonos_discovery::Device` |
+| `test-support` | cargo feature | off | Exposes `from_devices_offline`, `from_devices_offline_with_groups`, `from_devices_offline_with_home_theaters`, `with_speakers`, `with_groups` and `sonos_sdk::sonos_discovery::Device`, and enables `sonos-state/test-support` (`StateManager::record_test_delivery`) |
 
 There are no runtime configuration options. Discovery timeout (3 s), rediscovery cooldown (30 s),
 cache TTL (24 h) and the watch grace period (50 ms) are all constants.
@@ -1590,7 +1602,7 @@ manifest.
 | No speaker may be added after construction | A speaker that appears later is invisible until a lookup miss triggers rediscovery | Look the speaker up by name — the miss path rediscovers | An explicit refresh method |
 | Rediscovery is rate-limited to once per 30 s per system | A speaker that appears twice within the window stays invisible | Wait out the cooldown | Make the cooldown configurable |
 | `Group::set_volume` takes `u16`, `Speaker::set_volume` takes `u8` | Surprising asymmetry | None needed | It mirrors the UPnP argument types; changing it would hide that |
-| Multi-subnet households are not supported for events | Speakers on a subnet the callback URL cannot reach fall back to polling | Polling still delivers state, less promptly | Per-subscription callback URLs; see [callback-server.md](callback-server.md) §14.1 |
+| Multi-subnet households are not supported for events | Speakers on a subnet the callback URL cannot reach fall back to polling | Polling still delivers state, less promptly | Per-subscription callback URLs; see [sonos-events.md](sonos-events.md) §14.1 |
 | No content browsing | Cannot list or search a music library | Use `sonos-api` directly | ContentDirectory support |
 
 ### 14.2 Technical Debt
@@ -1649,9 +1661,7 @@ manifest.
 - [sonos-state specification](sonos-state.md) — the cache, the change stream, coordinator
   resolution and write ordering
 - [sonos-api specification](sonos-api.md) — UPnP operations and SOAP execution
-- [sonos-event-manager specification](sonos-event-manager.md) — subscription reference counting
-  and the grace period
+- [sonos-events specification](sonos-events.md) — subscription reference counting, the grace
+  period, the callback server and address selection, and the polling fallback
 - [sonos-discovery specification](sonos-discovery.md) — SSDP discovery
-- [callback-server specification](callback-server.md) — inbound NOTIFY handling and callback
-  address selection
 - [docs/STATUS.md](../STATUS.md) — per-service implementation status across the layers

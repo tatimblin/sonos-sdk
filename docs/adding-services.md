@@ -9,11 +9,11 @@ Adding a service requires implementing across these layers:
 | Layer | Crate | Purpose | Key Files |
 |-------|-------|---------|-----------|
 | 1. API | `sonos-api` | UPnP SOAP operations, event parsing, canonical state | `service.rs`, `services/{service}/{operations,events,state}.rs` |
-| 2. Stream | `sonos-stream` | Event streaming/polling | `events/types.rs`, `events/processor.rs`, `polling/strategies.rs` |
+| 2. Stream | `sonos-events` | Event streaming/polling | `events/types.rs`, `events/processor.rs`, `polling/strategies.rs` |
 | 3. State | `sonos-state` | Reactive state store | `property.rs`, `decoder.rs` |
 | 4. SDK | `sonos-sdk` | DOM-like public API | `property/handles.rs`, `speaker.rs`, `group.rs` |
 
-The canonical per-service state type lives in `sonos-api`, not `sonos-stream`. Both the
+The canonical per-service state type lives in `sonos-api`, not `sonos-events`. Both the
 UPnP event path (`{Service}Event::into_state()`) and the polling path (`poll()`) produce
 the same `{Service}State`, which is what keeps the two in parity.
 
@@ -203,7 +203,7 @@ in `sonos-api/src/events/processor.rs`, which dispatches a NOTIFY body by servic
 
 ### 2.2 Add the EventData Variant
 
-Add to `sonos-stream/src/events/types.rs`. The variant is named for the service with **no
+Add to `sonos-events/src/events/types.rs`. The variant is named for the service with **no
 `Event` suffix**, and it wraps the `sonos-api` State type:
 
 ```rust
@@ -215,7 +215,7 @@ pub enum EventData {
 
 ### 2.3 Implement Event Conversion
 
-Add an arm to `convert_api_event_data` in `sonos-stream/src/events/processor.rs`. The
+Add an arm to `convert_api_event_data` in `sonos-events/src/events/processor.rs`. The
 incoming event is type-erased, so the arm downcasts it and calls `into_state()`:
 
 ```rust
@@ -380,7 +380,7 @@ python .claude/skills/add-service/scripts/service_status.py --all
 |---------|-------|
 | Operation fails | API implementation, SOAP payload format |
 | Events not received | EventData variant, processor case |
-| Polling not working | `poll_sonos` arm in `sonos-stream/src/polling/strategies.rs` |
+| Polling not working | `poll_sonos` arm in `sonos-events/src/polling/strategies.rs` |
 | State not updating | PropertyChange variant, decoder |
 | Property None | Decoder not parsing field |
 | fetch() missing | `Fetchable`/`GroupFetchable`/`FetchableWithContext` not implemented |

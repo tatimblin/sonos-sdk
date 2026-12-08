@@ -1,6 +1,6 @@
 //! Event decoder - converts EnrichedEvent to typed property changes
 //!
-//! This module decodes raw events from sonos-stream into typed property
+//! This module decodes raw events from sonos-events into typed property
 //! changes that can be applied to the StateStore.
 
 use serde::Deserialize;

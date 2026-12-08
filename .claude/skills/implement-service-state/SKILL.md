@@ -1,6 +1,6 @@
 ---
 name: implement-service-state
-description: Add reactive state management for a Sonos service in sonos-state. Defines property types, implements decoders, and integrates with the state store. Use after implementing the service in sonos-stream.
+description: Add reactive state management for a Sonos service in sonos-state. Defines property types, implements decoders, and integrates with the state store. Use after implementing the service in sonos-events.
 ---
 
 # Implement Service State Layer
@@ -9,13 +9,13 @@ description: Add reactive state management for a Sonos service in sonos-state. D
 
 This skill adds reactive state management for a UPnP service to the sonos-state crate. It handles:
 1. **Property Types** - Define structs for each property with Property/SonosProperty traits
-2. **Decoders** - Convert sonos-stream events to typed property changes
+2. **Decoders** - Convert events from sonos-events to typed property changes
 3. **State Integration** - Wire properties into the reactive state system
 
 ## Prerequisites
 
 - Service implemented in sonos-api (operations)
-- Service implemented in sonos-stream (event types, polling)
+- Service implemented in sonos-events (event types, polling)
 - Understanding of what properties the service exposes
 
 ## Quick Start

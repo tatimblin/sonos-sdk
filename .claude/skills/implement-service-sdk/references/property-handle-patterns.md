@@ -364,8 +364,7 @@ use sonos_api::services::{
     rendering_control::{self, GetVolumeOperation},
     // Add new service imports here
 };
-use sonos_event_manager::WatchGuard;
-use sonos_state::{property::SonosProperty, SpeakerId, StateManager};
+use sonos_state::{property::SonosProperty, SpeakerId, StateManager, WatchGuard};
 use sonos_state::{
     Bass, CurrentTrack, GroupMembership, Loudness, Mute,
     PlaybackState, Position, Treble, Volume,

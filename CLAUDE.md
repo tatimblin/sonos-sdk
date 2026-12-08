@@ -22,10 +22,8 @@ cargo build
 cargo build -p sonos-sdk
 cargo build -p sonos-api
 cargo build -p sonos-sdk-discovery      # sonos-discovery/
-cargo build -p sonos-sdk-stream         # sonos-stream/
 cargo build -p sonos-sdk-state          # sonos-state/
-cargo build -p sonos-sdk-event-manager  # sonos-event-manager/
-cargo build -p sonos-sdk-callback-server # callback-server/
+cargo build -p sonos-sdk-events         # sonos-events/
 cargo build -p sonos-sdk-soap-client    # soap-client/
 
 # Release build
@@ -122,23 +120,25 @@ cargo check
 - Called by `sonos-sdk`'s `SonosSystem::new()`; `sonos-sdk` re-exports only `Device`, under
   `test-support`
 
-**sonos-stream** - Event streaming and subscriptions
-- Internal event streaming layer with transparent UPnP event/polling switching
-- Proactive firewall detection with automatic polling fallback
-- Complete event enrichment with source attribution
-- Used exclusively by sonos-state, not for direct use
-
-**sonos-event-manager** - Subscription orchestration
-- Reference-counted subscription management bridge between sonos-state and sonos-stream
-- Implements Reference-Counted Observable pattern (similar to RxJS refCount)
-- Automatic subscription creation/cleanup based on consumer count
-- Built on the `sublease` crate: a keyed pool of RAII leases with a 50 ms teardown grace period
-
-**callback-server** - HTTP event reception
-- Generic HTTP server for receiving UPnP NOTIFY event callbacks, built on `axum`
-- Single catch-all route: NOTIFY-only, 64 KiB body cap, independent SID/NT/NTS validation
-- Device-agnostic event routing via `EventRouter`
-- Handles firewall traversal and callback URL management
+**sonos-events** (package `sonos-sdk-events`) - UPnP event subscriptions
+- Used only by sonos-state. Public surface is eight types: `SonosEventManager`,
+  `WatchGuard`, `WatchRegistry`, `EventManagerError`, `EnrichedEvent`, `EventData`,
+  `EventSource`, `RegistrationId`. Everything else is crate-private
+- `SonosEventManager` is a sync facade. `acquire_watch()` returns a `WatchGuard` that holds
+  one lease on the `(ip, service)` subscription; subscriptions are reference counted by the
+  `sublease` crate's keyed pool, with a 50 ms teardown grace period after the last guard drops
+- One background thread runs one current-thread Tokio runtime that owns the event broker,
+  the callback server, the subscriptions and the polling fallback
+- Callback server (`src/callback/`): an `axum` server with a single catch-all route,
+  NOTIFY-only, 64 KiB body cap, independent SID/NT/NTS validation; `EventRouter` hands each
+  NOTIFY to the subscription its SID belongs to
+- Polls a service instead when events do not arrive: a failed SUBSCRIBE, no first NOTIFY
+  after a SUBSCRIBE, a lost subscription, or a device already known to be firewalled
+  (`src/firewall.rs`)
+- NOTIFYs and polls both become `EnrichedEvent`s carrying sonos-api's state type in
+  `EventData` and an `EventSource` saying where they came from. The broker sends them
+  straight to the consumer's `std::sync::mpsc::Sender`; `SonosEventManager::new()` returns
+  the receiver with the manager
 
 **soap-client** - Low-level SOAP transport (smallest crate)
 - Private crate handling HTTP/SOAP transport using ureq (blocking HTTP)
@@ -182,21 +182,20 @@ service-specific and belongs here.
 
 **Resource Efficiency** - All clients share a singleton SOAP client with shared HTTP connection pool, reducing memory usage by ~95% in multi-client scenarios.
 
-**Reference-Counted Observable Pattern** - Used in sonos-event-manager for efficient subscription management:
+**Reference-Counted Observable Pattern** - Used in sonos-events (`SonosEventManager`) for efficient subscription management:
 - First property watcher creates UPnP subscription (ref count 0→1)
 - Multiple watchers share same subscription without duplication
 - Last watcher dropping triggers cleanup after a 50 ms grace period (ref count 1→0)
 
-**Multi-Layer Architecture** - Clear separation of concerns. `soap-client`,
-`sonos-discovery` and `callback-server` are leaves with no workspace dependencies;
-everything else builds on them:
+**Multi-Layer Architecture** - Clear separation of concerns. `soap-client` and
+`sonos-discovery` are leaves with no workspace dependencies; everything else builds on them:
 ```
-End Users → sonos-sdk → sonos-state → sonos-event-manager → sonos-stream → callback-server
-                                                          → sonos-api    → soap-client
-                                                          → sonos-discovery
+End Users → sonos-sdk → sonos-state → sonos-events → sonos-api → soap-client
+                                    → sonos-api
+                                    → sonos-discovery
 ```
 
-**Event Transparency with Fallback** - sonos-stream provides seamless switching:
+**Event Transparency with Fallback** - sonos-events switches between the two sources:
 - Prefers real-time UPnP events when available
 - Proactive firewall detection switches to polling
 - Automatic fallback maintains consistent event stream
@@ -208,8 +207,9 @@ End Users → sonos-sdk → sonos-state → sonos-event-manager → sonos-stream
 1. **Device Discovery**: Use `sonos-discovery::get()` to find devices
 2. **State Management**: Create `StateManager` from `sonos-state` crate
 3. **Property Watching**: Use `register_watch(speaker_id, P::KEY)` to mark a pair as
-   watched, or the event manager's `acquire_watch(...)` to also open the UPnP
-   subscription for as long as the returned guard lives. Then block on `iter()`
+   watched, or call `start_events()` and then `event_manager()`'s `acquire_watch(...)` to
+   also open the UPnP subscription for as long as the returned guard lives. Then block on
+   `iter()`
 4. **Property Access**: Use `get_property<P>(speaker_id)` for non-reactive property access
 5. **Testing**: Use the `property_observer` example to test state management
 
@@ -336,10 +336,13 @@ let subscription = client.subscribe(
 4. Add property type to `sonos-state/src/lib.rs` exports
 5. Test with the `property_observer` example
 
-### Adding Event Types (Internal Crates)
-- **sonos-stream**: Add event parsing and enrichment logic
-- **sonos-event-manager**: Update subscription management if needed
-- **callback-server**: Usually no changes needed (device-agnostic)
+### Adding Event Types (sonos-events)
+- Add an `EventData` variant in `sonos-events/src/events/types.rs`
+- Convert sonos-api's event into it in `convert_api_event_data`
+  (`sonos-events/src/events/processor.rs`)
+- Add a polling arm in `poll_sonos` (`sonos-events/src/polling/strategies.rs`)
+- The callback server, subscriptions and `SonosEventManager` usually need no changes:
+  they work per `(ip, Service)` and do not look at the event body
 
 ## Testing Strategy
 
@@ -351,41 +354,38 @@ let subscription = client.subscribe(
 ## Key Dependencies
 
 ### External Libraries by Purpose
-- **Async Runtime**: `tokio` (`rt`, `sync`, `time`, `macros`; callback-server adds `net`, and `rt-multi-thread`/`io-util` are dev-only) - Used by sonos-stream, sonos-event-manager and callback-server. sonos-state and sonos-sdk are sync
+- **Async Runtime**: `tokio` (`rt`, `sync`, `time`, `macros`; sonos-events adds `net`, and `rt-multi-thread`/`io-util` are dev-only) - Used only by sonos-events, inside its one background thread. sonos-state and sonos-sdk are sync
 - **XML**: `quick-xml` + `serde` - the single XML parser across the workspace. Used for SOAP request/response bodies, UPnP event `LastChange` payloads, DIDL-Lite metadata, SSDP device descriptions and SOAP fault scanning. There is no hand-rolled XML anywhere
 - **HTTP**:
   - `ureq` (blocking) - SOAP transport in soap-client (pinned to 2.x) and device-description fetching in sonos-discovery (3.x)
-  - `axum` - HTTP server framework for callback-server's single NOTIFY route
-  - `reqwest` - **dev-dependency only**, the test client that drives callback-server end to end
+  - `axum` - HTTP server framework for the single NOTIFY route of sonos-events' callback server
+  - `reqwest` - **dev-dependency only**, the test client that drives sonos-events' callback server end to end
 - **URLs**: `url` - parsing SSDP `LOCATION` and topology `location` values in sonos-discovery and sonos-state
 - **Concurrency**: `parking_lot` - non-poisoning locks (Drop safety) in sonos-state
-- **Subscription pooling**: `sublease` - keyed, reference-counted pool with RAII leases and a debounced teardown, used by sonos-event-manager. No dependencies of its own
+- **Subscription pooling**: `sublease` - keyed, reference-counted pool with RAII leases and a debounced teardown, used by sonos-events. No dependencies of its own
 - **Error Handling**: `thiserror` (2.x) - all error types are derived; no hand-written `Display`/`Error` impls remain
 - **Tracing**: `tracing` - Distributed logging and diagnostics
 - **Macros**: `paste` - identifier concatenation in sonos-api's operation macros
 
 ### Crate Dependencies Overview
 ```
-sonos-sdk ──┬── sonos-state ──┬── sonos-api ──── soap-client
-            │                 ├── sonos-stream ──┬── callback-server
-            │                 │                  └── sonos-api
-            │                 ├── sonos-event-manager
+sonos-sdk ──┬── sonos-state ──┬── sonos-events ──┬── sonos-api ── soap-client
+            │                 │                  └── sublease
+            │                 ├── sonos-api
             │                 └── sonos-discovery
             ├── sonos-api
-            ├── sonos-discovery
-            └── sonos-event-manager
+            └── sonos-discovery
 ```
-`soap-client`, `sonos-discovery` and `callback-server` depend on no other workspace
-crate. `callback-server` in particular is device-agnostic: it speaks HTTP NOTIFY and
-knows nothing about SOAP or Sonos.
+`soap-client` and `sonos-discovery` depend on no other workspace crate. `sonos-sdk` has
+no dependency on sonos-events; it reaches `WatchGuard` through sonos-state's re-export.
 
 ## Important Notes
 
-- Mix of async (sonos-stream, sonos-event-manager, callback-server) and blocking
-  (sonos-sdk, sonos-state, sonos-api, soap-client) APIs. The public `sonos-sdk` and
-  `sonos-state` surfaces are sync — no `.await`
+- Every crate's API is blocking. The only async code is inside sonos-events, which runs it
+  on its own background thread behind the sync `SonosEventManager`. The public
+  `sonos-sdk` and `sonos-state` surfaces are sync — no `.await`
 - Device communication happens on port 1400 typically
 - Event subscriptions require firewall configuration for callbacks - automatic fallback to polling provided
 - The project uses standard Rust 2021 edition features
 - **User-Facing APIs**: Only sonos-sdk and sonos-api are intended for direct use
-- **Internal Crates**: sonos-state, sonos-discovery, sonos-stream, sonos-event-manager, callback-server, soap-client are workspace implementation details (published to crates.io as transitive dependencies)
+- **Internal Crates**: sonos-state, sonos-events, sonos-discovery, soap-client are workspace implementation details (published to crates.io as transitive dependencies)

@@ -1,4 +1,4 @@
-//! Error types for the sonos-stream crate
+//! Error types for the event broker and the modules under it
 
 /// Main error type for the EventBroker
 #[derive(Debug, thiserror::Error)]

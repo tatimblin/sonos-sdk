@@ -1,117 +1,134 @@
-# sonos-stream
+# sonos-events
 
 > ⚠️ **INTERNAL CRATE - NOT FOR DIRECT USE**
-> This crate is an **internal implementation detail** of the sonos-sdk workspace. It is published to crates.io as `sonos-sdk-stream` so that [`sonos-sdk`](../sonos-sdk) resolves as a dependency, but it is not intended for direct use and may change at any time without notice.
+> This crate is an **internal implementation detail** of the sonos-sdk workspace. It is published to crates.io as `sonos-sdk-events` so that [`sonos-sdk`](../sonos-sdk) resolves as a dependency, but it is not intended for direct use and may change at any time without notice.
 
 ## Overview
 
-`sonos-stream` provides low-level event streaming and subscription management for Sonos devices with automatic fallback between UPnP events and polling. It is the event pipeline underneath [`sonos-state`](../sonos-state), which in turn backs the public [`sonos-sdk`](../sonos-sdk) API.
+`sonos-events` delivers UPnP events from Sonos speakers, with a polling fallback, behind a
+synchronous, reference-counted API. Its one consumer is [`sonos-state`](../sonos-state),
+which backs the public [`sonos-sdk`](../sonos-sdk) API.
+
+The crate contains:
+
+- `SonosEventManager`, the sync facade: one UPnP subscription per `(ip, service)`, held while
+  any `WatchGuard` is and torn down 50 ms after the last one drops unless re-acquired. The
+  counting, grace period and race handling are the
+  [`sublease`](https://crates.io/crates/sublease) pool's; this crate supplies the transport.
+- The event broker, which registers speaker/service pairs, subscribes, renews, and switches
+  each registration between UPnP events and polling.
+- The HTTP callback server that receives NOTIFY requests and routes each one to its
+  subscription by SID.
+- Firewall detection and the polling scheduler.
 
 ## Architecture Role
 
 ```text
-┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐     ┌─────────────────┐
-│   End Users     │────▶│    sonos-sdk     │────▶│   sonos-state   │────▶│  sonos-stream   │
-│                 │     │  (Public API)    │     │   (Internal)    │     │   (Internal)    │
-└─────────────────┘     └──────────────────┘     └─────────────────┘     └─────────────────┘
-                                                          ▲                       ▲
-                                                          │                       │
-                                                  Property Watchers        Event Streaming
-                                                  State Management         UPnP Subscriptions
+sonos-sdk ──▶ sonos-state ──▶ sonos-events ──▶ sonos-api ──▶ soap-client
+                  ▲                 │
+                  └── EnrichedEvent ┘   (std::sync::mpsc)
 ```
 
-## Responsibilities
+`sonos-sdk` does not depend on this crate. `sonos-state` creates the event manager in
+`StateManager::start_events()` and re-exports `WatchGuard`; `sonos-sdk` calls
+`acquire_watch()` through `StateManager::event_manager()`.
 
-- **Event Processing**: Raw UPnP event handling, parsing, and enrichment
-- **Subscription Lifecycle**: UPnP service subscription management with fallback
-- **Network Resilience**: Firewall detection and polling fallback
-- **Event Delivery**: One async event stream for UPnP and polling events alike
+## Public API
 
-## Key Features
+The crate exports eight types. Everything else is crate-private.
 
-- **🔄 Transparent Event/Polling Switching**: Automatically switches between UPnP events and polling based on network conditions
-- **🔥 Proactive Firewall Detection**: Once a device is known to be firewalled, its later registrations poll from the start
-- **📡 Event Enrichment**: Every event carries its registration, speaker, service, source and observation instant
-- **🛡️ Subscription Upkeep**: Renewal at half the granted timeout, and a fresh SUBSCRIBE when a speaker has forgotten the subscription
-- **🔧 Resource Efficient**: Shared HTTP clients and connection pools
-
-## Internal API Overview
-
-`EventBroker::new` and `register_speaker_service` are async and must run on a Tokio runtime.
-Consumers above this layer (`sonos-event-manager`) own that runtime on a background worker
-thread and expose a sync API upward.
+| Type | Role |
+|------|------|
+| `SonosEventManager` | `new(registry)` returns it with the event receiver; `acquire_watch()` |
+| `WatchGuard` | RAII lease on one `(ip, service)` subscription. Not `Clone` |
+| `WatchRegistry` | Trait `sonos-state` implements to track watched `(speaker_id, property_key)` pairs |
+| `EventManagerError` | `WorkerDisconnected`: the worker thread has stopped |
+| `EnrichedEvent` | One event, from a NOTIFY or a poll |
+| `EventData` | The service's state type from `sonos-api` |
+| `EventSource` | `UPnPNotification { subscription_id }` or `PollingDetection { poll_interval }` |
+| `RegistrationId` | Identifies a speaker/service registration |
 
 ```rust,ignore
-use sonos_stream::{EventBroker, Service};
+use sonos_api::{Service, SpeakerId};
+use sonos_events::SonosEventManager;
 
-let mut broker = EventBroker::new().await?;
-let mut events = broker.event_iterator()?;
+// `registry` implements `WatchRegistry`; sonos-state passes its own.
+let (manager, events) = SonosEventManager::new(registry);
 
-// Registering the same pair again returns the same ID and does nothing else.
-let id = broker
-    .register_speaker_service("192.168.1.100".parse()?, Service::AVTransport)
-    .await?;
+// Subscribe while the guard lives (ref-counted per `(ip, service)`).
+let ip = "192.168.1.100".parse()?;
+let guard =
+    manager.acquire_watch(&SpeakerId::new("RINCON_1"), "volume", ip, Service::RenderingControl)?;
 
-while let Some(enriched_event) = events.next_async().await {
-    process_enriched_event(enriched_event);
+// Block on the event stream.
+for event in events {
+    println!("{:?} from {}", event.service, event.speaker_ip);
 }
 
-broker.unregister_speaker_service(id).await?;
+drop(guard); // UNSUBSCRIBE 50 ms later, unless re-acquired
 ```
 
-`event_iterator()` hands out the one receiver, so a second call fails. Dropping the broker
-stops it: background and polling tasks are aborted, the callback server shuts down, and any
-subscription still held is cancelled with an UNSUBSCRIBE. `next_async()` then returns `None`
-once the queued events are drained.
+`acquire_watch` takes the lease first and then calls `WatchRegistry::register_watch`. A
+teardown calls `unregister_watches_for_service` under the pool's lock, so a registration made
+after the lease can never be wiped by a teardown already in flight. The `WatchRegistry` docs
+list what an implementation may and may not do inside that call.
 
-## Event Types
+## Threads and Runtime
 
-The crate produces `EnrichedEvent` values carrying:
+`SonosEventManager::new(registry)` spawns one background thread running one current-thread Tokio
+runtime. That runtime owns the broker, the callback server, the subscriptions and the polling
+tasks. The manager sends `Subscribe`/`Unsubscribe` commands to it over an unbounded channel,
+and the worker handles them one at a time, in order.
 
-- **Event Data**: a service state snapshot, as one `EventData` variant
-  - `AVTransport(AVTransportState)` - Transport state, track info, position, metadata
-  - `RenderingControl(RenderingControlState)` - Volume, mute, bass, treble, loudness
-  - `ZoneGroupTopology(ZoneGroupTopologyState)` - Group membership and network topology
-  - `GroupRenderingControl(GroupRenderingControlState)` - Group volume and mute
-  - `GroupManagement(GroupManagementState)` - Group coordinator and member state
-- **Event Source**: `EventSource::UPnPNotification { subscription_id }` or `EventSource::PollingDetection { poll_interval }`
-- **Context**: `registration_id`, `speaker_ip`, `service` and `observed_at`: the monotonic
-  instant the values were observed (NOTIFY arrival, or when the poll request went out), which
-  is what consumers order writes by
+The broker's tasks send each event straight to the `std::sync::mpsc::Sender` whose receiver
+`new()` returns; no task forwards events in between, and `send` never blocks. Events do
+not wait on a command: a SUBSCRIBE to an unreachable speaker delays later commands, not events.
+
+Blocking SOAP and GENA calls run on Tokio's blocking pool, so an unreachable speaker does not
+hold the runtime thread. If the runtime or the broker cannot be created, the worker logs and
+exits, and every later `acquire_watch` that needs a subscription returns
+`EventManagerError::WorkerDisconnected`.
+
+The worker keeps running while the manager or any `WatchGuard` is alive. Once all are gone,
+it handles the final teardowns and then drops the broker, which stops its tasks and shuts the
+callback server down. The event receiver ends once the queued events have been delivered.
+
+## Events
+
+Each `EnrichedEvent` carries:
+
+- `event_data`: a service state snapshot, as one `EventData` variant
+  - `AVTransport(AVTransportState)` - transport state, track info, position, metadata
+  - `RenderingControl(RenderingControlState)` - volume, mute, bass, treble, loudness
+  - `ZoneGroupTopology(ZoneGroupTopologyState)` - group membership and network topology
+  - `GroupRenderingControl(GroupRenderingControlState)` - group volume and mute
+  - `GroupManagement(GroupManagementState)` - group coordinator and member state
+- `event_source`: `EventSource::UPnPNotification { subscription_id }` or
+  `EventSource::PollingDetection { poll_interval }`
+- `registration_id`, `speaker_ip`, `service`, and `observed_at`: the monotonic instant the
+  values were observed (NOTIFY arrival, or when the poll request went out), which is what
+  `sonos-state` orders writes by
 
 A poll fills every field it can read and is emitted only when the state differs from the
 previous poll. A NOTIFY fills the fields the speaker sent: all of them in the first one after a
 SUBSCRIBE, the changed ones after that.
 
-## Network Resilience
+## Polling Fallback
 
-The crate handles various network conditions transparently:
+A registration polls instead of waiting for events when:
 
-- **UPnP Events Available**: Real-time event notifications (preferred)
-- **Firewall Blocked**: Detection and immediate polling fallback
-- **No First Event**: polling when a subscription's initial NOTIFY never arrives. Silence after
-  it is an idle speaker, which stays on events
-- **Lost Subscription**: polling when the speaker drops the subscription and resubscribing fails
-- **Subscription Failures**: Robust error handling with polling as safety net
+- **SUBSCRIBE fails**
+- **No first NOTIFY** arrives within 15 s of a SUBSCRIBE. A device's first subscription that
+  times out marks the device firewalled, and its later registrations poll from the start.
+  Silence after the first NOTIFY is an idle speaker, which stays on events
+- **The subscription is lost**: the speaker forgot it and resubscribing failed
 
-## Dependencies
-
-This internal crate depends on:
-
-- [`callback-server`](../callback-server) - HTTP server for UPnP event callbacks and firewall detection
-- [`sonos-api`](../sonos-api) - Service definitions, operations and event parsers
-
-
-## Performance Characteristics
-
-- **Low Latency**: Direct UPnP event processing when available
-- **Predictable polling**: A fixed `base_polling_interval`, with error backoff capped at `max_polling_interval`
-- **Memory Efficient**: Shared HTTP connection pools and event processors
-- **CPU Efficient**: Event-driven architecture with polling only as fallback
+Polling stops when a NOTIFY arrives for the registration. Subscriptions are renewed at half
+their granted timeout, and resubscribed when a speaker has forgotten them.
 
 ## Configuration
 
-None. `EventBroker::new()` always runs on the crate-private `BrokerConfig::default()`:
+None. The broker always runs on the crate-private `BrokerConfig::default()`:
 
 | Setting | Default | Meaning |
 |-------|---------|---------|
@@ -126,40 +143,36 @@ None. `EventBroker::new()` always runs on the crate-private `BrokerConfig::defau
 Tests override the fields directly to get an OS-assigned callback port and polling that never
 fires.
 
-## Integration with sonos-state
+## Callback Server
 
-The `sonos-state` crate consumes this crate through `sonos-event-manager`:
+One `axum` route accepts any path, serves only `NOTIFY`, caps bodies at 64 KiB, and checks the
+`SID`, `NT` and `NTS` headers independently. It binds the first free port in
+`callback_port_range` on `0.0.0.0`. The callback URL every SUBSCRIBE sends uses one local
+address, chosen before any speaker is known: RFC 1918 private first, CGNAT (where VPN tunnels
+such as Tailscale live) last. The broker warns once per speaker that is on no subnet the host
+has an address on.
 
-1. **Event Processing**: the event manager owns an `EventBroker` on a background worker thread
-2. **Event Conversion**: `sonos-state`'s decoder converts `EnrichedEvent` → `PropertyChange`
-3. **State Updates**: changes are applied to the store and watchers are notified
-4. **Subscription Management**: subscriptions are created on demand, as properties are watched
+## Source Layout
 
-## Error Handling
+| Path | Contents |
+|------|----------|
+| `src/manager.rs` | `SonosEventManager`, `WatchGuard`, `WatchRegistry`, the `sublease` transport |
+| `src/worker.rs` | The background thread and its command loop |
+| `src/broker.rs` | `EventBroker`: registration, subscription upkeep, polling switches |
+| `src/callback/` | Callback server (`server.rs`) and SID router (`router.rs`) |
+| `src/events/` | `EnrichedEvent`, `EventData`, `EventSource`, and NOTIFY processing |
+| `src/subscription/` | Subscription lifecycle and the first-event detector |
+| `src/polling/` | Polling scheduler and per-service `poll_sonos` (one `match` over `Service`) |
+| `src/firewall.rs` | Per-device firewall detection |
+| `src/registry.rs` | Speaker/service registrations |
 
-`BrokerError` is the one error the API returns. It wraps a `RegistryError` (unknown
-registration, or the registration cap is full) or a `PollingError` (a registration whose
-SUBSCRIBE failed could not fall back to polling either), or reports that the callback server
-could not start or that the event iterator was already taken. A failed SUBSCRIBE on its own is
-not an error: the registration polls instead.
+There are no examples in this crate. The integrated behaviour is demonstrated from the public
+API:
 
-## Thread Safety
-
-- `EventBroker` is `Send + Sync`; its methods take `&self` apart from `event_iterator`
-- It must be created inside a Tokio runtime, which its background tasks then run on
-- Blocking SOAP and GENA calls run on Tokio's blocking pool, so an unreachable speaker does
-  not hold the runtime thread. The exception is a subscription still held when the broker is
-  dropped: its UNSUBSCRIBE is sent from `Drop`, on the runtime thread. Unregister first to
-  avoid that
-
-## Development Notes
-
-**For sonos-sdk workspace maintainers**:
-
-- Event enrichment happens in `events/processor.rs`
-- Subscription lifecycle in `subscription/manager.rs`
-- Per-service polling in `polling/strategies.rs` (one `match` over `Service`)
-- Firewall detection integration in `broker.rs`
+```bash
+cargo run -p sonos-sdk --example property_observer
+cargo run -p sonos-sdk --example watch_grace_period_demo
+```
 
 ## License
 
@@ -169,6 +182,5 @@ Licensed under either of [Apache License, Version 2.0](../LICENSE-APACHE) or
 ## See Also
 
 - [`sonos-sdk`](../sonos-sdk) - the public API
-- [`sonos-state`](../sonos-state) - reactive state management
-- [`callback-server`](../callback-server) - UPnP event callback infrastructure
-- [`sonos-api`](../sonos-api) - Core Sonos UPnP API definitions
+- [`sonos-state`](../sonos-state) - reactive state management, this crate's consumer
+- [`sonos-api`](../sonos-api) - UPnP operations, subscriptions and event parsing

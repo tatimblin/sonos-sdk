@@ -2,7 +2,7 @@
 //!
 //! Parsing is delegated to sonos-api's event processor. This module adds the
 //! registration context, reports delivery to the event detector and the firewall
-//! coordinator, and forwards the result to the broker's event channel.
+//! coordinator, and sends the result to the consumer's event channel.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -169,7 +169,7 @@ impl EventProcessor {
         trace!(
             speaker_ip = %enriched_event.speaker_ip,
             service = ?enriched_event.service,
-            "routing event to event iterator channel"
+            "sending event to the consumer"
         );
         self.event_sender
             .send(enriched_event)
@@ -177,7 +177,7 @@ impl EventProcessor {
     }
 }
 
-/// Convert from sonos-api event data to sonos-stream's EventData.
+/// Convert from sonos-api event data to this crate's EventData.
 ///
 /// Each match arm downcasts the type-erased event and calls `into_state()`
 /// to produce the canonical State type used by EventData.

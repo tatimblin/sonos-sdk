@@ -1,7 +1,7 @@
 //! AVTransport service event types and parsing
 //!
 //! Provides direct serde-based XML parsing with no business logic,
-//! replicating exactly what Sonos produces for sonos-stream consumption.
+//! replicating exactly what Sonos produces for sonos-events consumption.
 
 use serde::{Deserialize, Serialize};
 

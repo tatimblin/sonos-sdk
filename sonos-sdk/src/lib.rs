@@ -67,9 +67,11 @@
 //! ```text
 //! sonos-sdk (Sync-First DOM-like API)
 //!     ↓
-//! sonos-state (State Management) ←→ sonos-event-manager (Event Subscriptions)
-//!     ↓                                    ↓
-//! sonos-api (UPnP Operations)         sonos-stream (Event Processing)
+//! sonos-state (State Management)
+//!     ↓                    ↓
+//! sonos-api           sonos-events (Subscriptions, Callback Server, Polling)
+//! (UPnP Operations)        ↓
+//!                     sonos-api
 //! ```
 
 // This workspace contains no `unsafe` code. Asserted here so a future

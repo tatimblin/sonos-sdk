@@ -1,8 +1,8 @@
 //! Event processing and streaming
 //!
-//! This module handles event processing, enrichment, and provides the iterator interface
-//! for consuming events. It supports both UPnP events and synthetic polling events,
-//! providing transparent switching between event sources.
+//! This module defines the event types and turns UPnP NOTIFY payloads into
+//! [`EnrichedEvent`](types::EnrichedEvent)s. Polling produces the same types, so the
+//! consumer sees one stream whatever the source.
 
 pub(crate) mod processor;
 pub(crate) mod types;

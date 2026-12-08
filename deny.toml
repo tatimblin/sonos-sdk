@@ -57,7 +57,7 @@ in the same round as the xmltree -> quick-xml migration (0.41 removes
 `BytesText::unescape` and reworks `Reader` borrowing; verified by attempting the
 bump). Mitigation: the only attacker-influenced XML enters through the UPnP
 callback endpoint, which is capped at 64 KiB by `DefaultBodyLimit`
-(MAX_NOTIFY_BODY_BYTES in callback-server/src/server.rs), bounding the blowup.
+(MAX_NOTIFY_BODY_BYTES in sonos-events/src/callback/server.rs), bounding the blowup.
 Track the 0.41 upgrade as its own change.""" },
 
     { id = "RUSTSEC-2026-0195", reason = """

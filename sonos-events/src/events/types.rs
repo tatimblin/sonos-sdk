@@ -1,22 +1,20 @@
-//! Event types for the sonos-stream crate
+//! Event types delivered to the consumer
 //!
-//! This module defines the event envelope types (EnrichedEvent, EventSource, EventData)
-//! and re-exports canonical state types from sonos-api. The actual per-service state
-//! structs live in sonos-api; sonos-stream wraps them in EventData for transport.
+//! This module defines the event envelope types (EnrichedEvent, EventSource, EventData).
+//! The per-service state structs live in sonos-api; this crate wraps them in EventData
+//! for transport.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use crate::registry::RegistrationId;
 
-// Re-export sonos-api state types for convenience
+// The sonos-api state types EventData wraps
 pub(crate) use sonos_api::services::av_transport::state::AVTransportState;
 pub(crate) use sonos_api::services::group_management::state::GroupManagementState;
 pub(crate) use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
 pub(crate) use sonos_api::services::rendering_control::state::RenderingControlState;
 pub(crate) use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
-
-// Re-export topology sub-types used by consumers (e.g. sonos-state decoder tests)
 
 /// An enriched event that includes context and source information
 #[derive(Debug, Clone)]

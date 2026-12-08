@@ -83,8 +83,9 @@ For more detail, turn on tracing:
 // Add tracing-subscriber to your dependencies
 tracing_subscriber::fmt::init();
 
-// Run with RUST_LOG=sonos_stream=debug
-// Look for polling-mode messages naming the reason, e.g. "firewall blocked"
+// Run with RUST_LOG=sonos_events=debug
+// Look for "UPnP events unavailable; polling instead", whose `reason` field is
+// FirewallBlocked, NoFirstEvent or SubscriptionLost
 ```
 
 ## Performance comparison

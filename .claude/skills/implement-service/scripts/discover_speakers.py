@@ -30,7 +30,7 @@ def discover_speakers(timeout: int = 5) -> list[dict]:
     project_root = get_project_root()
 
     result = subprocess.run(
-        ["cargo", "run", "-p", "sonos-discovery", "--example", "discover_json", "--", str(timeout)],
+        ["cargo", "run", "-p", "sonos-sdk-discovery", "--example", "discover_json", "--", str(timeout)],
         cwd=project_root,
         capture_output=True,
         text=True

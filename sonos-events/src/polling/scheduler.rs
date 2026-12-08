@@ -222,7 +222,7 @@ impl PollingTask {
                     );
 
                     if event_sender.send(enriched_event).is_err() {
-                        // The receiver is gone: the broker is shutting down.
+                        // The receiver is gone: the consumer dropped it.
                         debug!(
                             speaker_ip = %pair.speaker_ip,
                             service = ?pair.service,

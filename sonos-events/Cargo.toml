@@ -30,8 +30,8 @@ tracing = { workspace = true }
 [dev-dependencies]
 # Test-only HTTP client for driving the callback server end to end.
 reqwest = { workspace = true }
-# Raw-socket tests and the `#[tokio::main]` doc examples.
-tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
+# Raw-socket tests.
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

@@ -22,14 +22,14 @@
 //! use sonos_events::SonosEventManager;
 //! use sonos_api::{Service, SpeakerId};
 //!
-//! let manager = SonosEventManager::new();
+//! // `registry` implements `WatchRegistry`; sonos-state passes its own.
+//! let (manager, events) = SonosEventManager::new(registry);
 //!
 //! // Subscribe while the guard lives (ref-counted per `(ip, service)`).
 //! let ip = "192.168.1.100".parse()?;
 //! let guard = manager.acquire_watch(&SpeakerId::new("RINCON_1"), "volume", ip, Service::RenderingControl)?;
 //!
-//! // Take the event stream (once) and block on it.
-//! let events = manager.take_events().expect("first call");
+//! // Block on the event stream.
 //! for event in events {
 //!     println!("Event from {:?}: {:?}", event.speaker_ip, event.service);
 //! }

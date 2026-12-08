@@ -35,9 +35,9 @@ FILES = {
         "service_enum": WORKSPACE_ROOT / "sonos-api" / "src" / "service.rs",
     },
     "stream": {
-        "types": WORKSPACE_ROOT / "sonos-stream" / "src" / "events" / "types.rs",
-        "processor": WORKSPACE_ROOT / "sonos-stream" / "src" / "events" / "processor.rs",
-        "strategies": WORKSPACE_ROOT / "sonos-stream" / "src" / "polling" / "strategies.rs",
+        "types": WORKSPACE_ROOT / "sonos-events" / "src" / "events" / "types.rs",
+        "processor": WORKSPACE_ROOT / "sonos-events" / "src" / "events" / "processor.rs",
+        "strategies": WORKSPACE_ROOT / "sonos-events" / "src" / "polling" / "strategies.rs",
     },
     "state": {
         "property": WORKSPACE_ROOT / "sonos-state" / "src" / "property.rs",
@@ -113,7 +113,7 @@ def check_stream_layer(service_name: str) -> dict:
         "poller": False,
     }
 
-    # The canonical per-service State type lives in sonos-api, not sonos-stream.
+    # The canonical per-service State type lives in sonos-api, not sonos-events.
     # `EventData` variants reference it; both UPnP events and polling produce it.
     state_file = (
         WORKSPACE_ROOT / "sonos-api" / "src" / "services"
@@ -240,7 +240,7 @@ def print_status(service_name: str):
         print("  Operations: (none found)")
 
     # Layer 2: Stream
-    print("\n[Layer 2] sonos-stream")
+    print("\n[Layer 2] sonos-events")
     print("-" * 40)
     stream = check_stream_layer(service_name)
     print(f"  State type:        {'✓' if stream['state_type'] else '✗'}")

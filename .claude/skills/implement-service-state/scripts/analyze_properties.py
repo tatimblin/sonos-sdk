@@ -19,7 +19,7 @@ WORKSPACE_ROOT = SCRIPT_DIR.parents[3]  # Up from .claude/skills/implement-servi
 
 PROPERTY_FILE = WORKSPACE_ROOT / "sonos-state" / "src" / "property.rs"
 DECODER_FILE = WORKSPACE_ROOT / "sonos-state" / "src" / "decoder.rs"
-STREAM_TYPES_FILE = WORKSPACE_ROOT / "sonos-stream" / "src" / "events" / "types.rs"
+STREAM_TYPES_FILE = WORKSPACE_ROOT / "sonos-events" / "src" / "events" / "types.rs"
 
 
 def parse_property_structs(content: str) -> dict:
@@ -91,7 +91,7 @@ def parse_decode_event_arms(content: str) -> dict:
 
 
 def parse_stream_event_data(content: str) -> list:
-    """Parse EventData variants from sonos-stream types.rs"""
+    """Parse EventData variants from sonos-events types.rs"""
     variants = []
 
     enum_match = re.search(r'pub enum EventData\s*\{([^}]+)\}', content, re.DOTALL)

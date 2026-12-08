@@ -27,7 +27,7 @@ WORKSPACE_ROOT = SCRIPT_DIR.parents[3]
 
 DECODER_FILE = WORKSPACE_ROOT / "sonos-state" / "src" / "decoder.rs"
 # The canonical `{Service}State` types live in sonos-api, one directory per
-# service. sonos-stream only wraps them in `EventData`.
+# service. sonos-events only wraps them in `EventData`.
 API_SERVICES_DIR = WORKSPACE_ROOT / "sonos-api" / "src" / "services"
 
 

@@ -207,7 +207,7 @@ def main():
 
     # 2. Unit tests
     if not args.skip_tests:
-        for crate in ["sonos-api", "sonos-stream", "sonos-state", "sonos-sdk"]:
+        for crate in ["sonos-api", "sonos-sdk-events", "sonos-sdk-state", "sonos-sdk"]:
             results[f"test_{crate}"] = test_cargo_tests(crate)
     else:
         print("\n[Skipped] Unit tests")

@@ -5,7 +5,7 @@ description: How the SDK layers work together to control Sonos devices.
 
 ## Overview
 
-The Sonos SDK is built as a layered Rust workspace of eight crates. Each layer has a single responsibility, and you only interact with the top layer (`sonos-sdk`).
+The Sonos SDK is built as a layered Rust workspace of six crates. Each layer has a single responsibility, and you only interact with the top layer (`sonos-sdk`).
 
 ```
 ┌────────────────────────────────────────────────────┐
@@ -16,11 +16,10 @@ The Sonos SDK is built as a layered Rust workspace of eight crates. Each layer h
 │ (SSDP multicast)        │ (UPnP operations)        │
 ├─────────────────────────┴──────────────────────────┤
 │ sonos-sdk-state          (property store)          │
-│ sonos-sdk-event-manager  (subscriptions)           │
-│ sonos-sdk-stream         (event/poll switch)       │
 ├─────────────────────────┬──────────────────────────┤
-│ sonos-sdk-callback-     │ sonos-sdk-soap-client    │
-│ server (HTTP listener)  │ (SOAP transport)         │
+│ sonos-sdk-events        │ sonos-sdk-soap-client    │
+│ (subscriptions, HTTP    │ (SOAP transport)         │
+│ listener, poll switch)  │                          │
 └─────────────────────────┴──────────────────────────┘
              │
              ▼
@@ -114,9 +113,7 @@ Events carry the new value as a typed `PropertyChange` rather than a signal to g
 | `sonos-sdk-discovery` | SSDP network scanning | Via SonosSystem |
 | `sonos-api` | UPnP operation types and execution | Via property handles |
 | `sonos-sdk-state` | Property store, watch bookkeeping, change events | Via .watch() |
-| `sonos-sdk-event-manager` | Ref-counted subscription lifecycle | Internal |
-| `sonos-sdk-stream` | Event/polling transport switching | Internal |
-| `sonos-sdk-callback-server` | HTTP server for UPnP callbacks | Internal |
+| `sonos-sdk-events` | Ref-counted UPnP subscriptions, HTTP server for callbacks, event/polling switching | Internal |
 | `sonos-sdk-soap-client` | SOAP envelope building and HTTP | Internal |
 
 ## Further reading

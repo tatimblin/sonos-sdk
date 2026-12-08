@@ -7,7 +7,7 @@ Two files share the work of turning a raw UPnP event into an `EventData`:
 | File | Responsibility |
 |------|----------------|
 | `sonos-api/src/services/{service}/events.rs` | Parse the UPnP XML into `{Service}Event`, then map it to `{Service}State` in `into_state()` |
-| `sonos-stream/src/events/processor.rs` | Downcast the type-erased event and call `into_state()` |
+| `sonos-events/src/events/processor.rs` | Downcast the type-erased event and call `into_state()` |
 
 All field-level mapping lives in `into_state()`, in sonos-api. The processor arm does no
 field mapping at all — that is what lets the polling path, which never sees an event, reach
@@ -15,7 +15,7 @@ the identical `{Service}State` through `state::poll()`.
 
 ## The convert_api_event_data() Method
 
-This method is the integration point in sonos-stream:
+This method is the integration point in sonos-events:
 
 ```rust
 fn convert_api_event_data(

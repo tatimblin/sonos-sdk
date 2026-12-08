@@ -49,8 +49,8 @@ These services are known from Sonos device descriptions but have no implementati
 | Column | Layer | Crate | What It Means |
 |---|---|---|---|
 | API | Layer 1 | `sonos-api` | `Service` enum variant, operations module, event parsing |
-| Stream Events | Layer 2 | `sonos-stream` | `EventData` variant, event processor case |
-| Stream Polling | Layer 2 | `sonos-stream` | Arm in `poll_sonos` (fallback when firewall blocks UPnP events) |
+| Stream Events | Layer 2 | `sonos-events` | `EventData` variant, event processor case |
+| Stream Polling | Layer 2 | `sonos-events` | Arm in `poll_sonos` (fallback when firewall blocks UPnP events) |
 | State Decoder | Layer 3 | `sonos-state` | Property structs, decoder functions, `PropertyChange` variants |
 | SDK Handles | Layer 4 | `sonos-sdk` | Property handles on `Speaker`/`Group` structs |
 | SDK Fetch | Layer 4 | `sonos-sdk` | `Fetchable`/`GroupFetchable` trait impl for on-demand reads |
@@ -108,7 +108,7 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 ### Tier 5: Quality and Testing
 
 - [ ] Add integration tests for polling fallback paths (start/stop lifecycle now has
-      offline unit coverage; see `specs/sonos-stream.md` 3.2)
+      offline unit coverage; see the polling section of `specs/sonos-events.md`)
 - [x] Replace the hand-rolled XML and HTTP helpers with public crates: deleted
       `strip_namespaces`, `extract_xml_value` and `extract_xml_element`; `quick-xml` is now
       the only XML parser, `url::Url` parses every URL, `axum` replaces `warp`, and all error

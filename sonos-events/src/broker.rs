@@ -1,8 +1,8 @@
 //! Main EventBroker implementation
 //!
-//! This is the central component that integrates all other components and provides
-//! the primary user interface for the sonos-stream crate. It coordinates subscription
-//! management, event processing, polling, and firewall detection.
+//! The broker runs on the worker thread's runtime and integrates the other components:
+//! it coordinates subscription management, event processing, polling, and firewall
+//! detection. The worker drives it; `SonosEventManager` is the crate's public face.
 
 use std::net::IpAddr;
 use std::sync::Arc;

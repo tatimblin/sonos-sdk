@@ -77,9 +77,8 @@ type Interface = (Ipv4Addr, Ipv4Addr);
 ///
 /// This mirrors `usable_interfaces()` / `is_usable_ipv4()` in
 /// `sonos-discovery/src/ssdp.rs`. The ~15 lines are duplicated deliberately:
-/// `callback-server` sits *below* `sonos-discovery` in the dependency graph, so
-/// importing the helper from there would invert the layering for the sake of a
-/// filter predicate.
+/// `sonos-events` does not depend on `sonos-discovery` (only `sonos-state`
+/// depends on both), and adding that edge for a filter predicate is not worth it.
 fn usable_interfaces() -> Vec<Interface> {
     let addrs = match if_addrs::get_if_addrs() {
         Ok(addrs) => addrs,
@@ -317,7 +316,7 @@ impl CallbackServer {
     /// Selects the interface whose subnet actually contains `speaker_ip`, using
     /// that interface's real netmask. Exposed so callers can tell whether
     /// [`Self::base_url`] is genuinely reachable from a given speaker; see the
-    /// single-`base_url` limitation in `docs/specs/callback-server.md` §14.1.
+    /// single-`base_url` limitation in `docs/specs/sonos-events.md`.
     pub(crate) fn local_ip_for_speaker(speaker_ip: Ipv4Addr) -> Option<Ipv4Addr> {
         select_interface(&usable_interfaces(), speaker_ip)
     }
@@ -513,7 +512,7 @@ where
 ///
 /// A missing or unparseable `Content-Length` yields 411 rather than being treated
 /// as zero: a chunked body declares no size at all, and real Sonos devices always
-/// send the header (see `docs/specs/callback-server.md` §14.1).
+/// send the header (see `docs/specs/sonos-events.md`).
 fn declared_content_length(headers: &HeaderMap) -> Result<u64, NotifyRejection> {
     let length = headers
         .get(header::CONTENT_LENGTH)

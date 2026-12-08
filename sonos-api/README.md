@@ -241,13 +241,13 @@ This crate sits in the middle of the Sonos SDK workspace:
 
 - **soap-client**: Handles the actual SOAP communication and networking
 - **sonos-discovery**: Discovers devices on the network
-- **sonos-stream**: Manages event subscriptions and real-time updates
+- **sonos-events** (internal): Manages event subscriptions, the callback server and the polling fallback, using this crate's `subscribe()` and event parsing
 
 The typical flow is:
 1. Use `sonos-discovery` to find devices
 2. Use `sonos-api` to construct requests and parse responses
 3. `soap-client` sends the requests over the network
-4. Use `sonos-stream` for real-time event handling
+4. For real-time updates, use `sonos-sdk`'s `watch()`, which runs on `sonos-events`
 
 ## Design Principles
 

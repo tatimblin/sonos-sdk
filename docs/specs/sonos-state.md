@@ -64,8 +64,8 @@ authoritative for "what changed", the store for "what is true now".
 - **Device control.** No SOAP writes originate here. `sonos-sdk` performs the write, then
   calls `set_property()` so the cache reflects it immediately instead of waiting for an event.
 - **Subscription lifecycle.** Ref counting, grace periods, renewal, and polling fallback all
-  live in `sonos-event-manager` and `sonos-stream`. This crate only says *which* service it
-  needs and holds the `WatchGuard` indirectly through the SDK handle.
+  live in `sonos-events`. This crate only says *which* service it needs, starts the event
+  manager (`start_events`), and holds the `WatchGuard` indirectly through the SDK handle.
 - **Discovery.** `sonos-discovery::Device` values arrive via `add_devices()`.
 - **Persistence.** State is in-memory only, for the life of the `StateManager`.
 - **Per-property async streams.** There is no `watch_property()` returning a future or a
@@ -102,7 +102,7 @@ authoritative for "what changed", the store for "what is true now".
        register_watch / get_property / set_property / iter
                                            v
 +----------------------------------------------------------------------------+
-|                      StateManager  (src/state.rs:622)                       |
+|                      StateManager  (src/state.rs:634)                       |
 |                                                                            |
 |  store:         Arc<parking_lot::RwLock<StateStore>>                        |
 |  watched:       Arc<RwLock<WatchCounts>>   (refcounted, see 4.2)           |
@@ -128,7 +128,7 @@ authoritative for "what changed", the store for "what is true now".
      apply() + emit  |                                     |
 +--------------------+-------------------------------------+------------------+
 |            event worker thread  (src/event_worker.rs:32, std::thread)        |
-|  run_event_loop (:70): for event in SonosEventManager::take_events() <-block  |
+|  run_event_loop (:82): for event in the receiver from SonosEventManager::new() <-block  |
 |    each event body wrapped in catch_unwind (:92) -> a panic skips one event  |
 |    ZoneGroupTopology -> decode_topology_event -> apply_topology_changes      |
 |    otherwise         -> ip_to_speaker -> coordinator gate -> decode_event    |
@@ -137,7 +137,7 @@ authoritative for "what changed", the store for "what is true now".
                      ^
                      |  EnrichedEvent
 +----------------------------------------------------------------------------+
-|      sonos-event-manager (subscriptions)  ->  sonos-stream (events/polling)  |
+|   sonos-events: subscriptions, callback server, polling fallback (1 thread)  |
 +----------------------------------------------------------------------------+
 ```
 
@@ -181,7 +181,7 @@ src/
 
 ### 2.3 Key Types
 
-#### `StateManager` (`src/state.rs:622`)
+#### `StateManager` (`src/state.rs:634`)
 
 ```rust
 pub struct StateManager {
@@ -189,7 +189,7 @@ pub struct StateManager {
     watched: Arc<RwLock<WatchCounts>>,                            // refcounted, 4.2
     ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
     event_manager: OnceLock<Arc<SonosEventManager>>,
-    fanout: Arc<EventFanout>,                                     // src/state.rs:649
+    fanout: Arc<EventFanout>,                                     // src/state.rs:661
     _worker: Mutex<Option<JoinHandle<()>>>,                       // std::sync::Mutex
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
     position_refresh: Arc<OnceLock<PositionRefreshFn>>,
@@ -203,10 +203,14 @@ subscriber fan-out.
 
 **Why `OnceLock` for `event_manager` and `event_init`**: live events are opt-in and expensive
 (subscriptions, a callback HTTP server, a thread). A fetch-only application should pay none of
-that. `event_init` (`src/state.rs:54`) is a closure installed by the SDK that builds the event
-manager on demand; `PropertyHandle::watch()` calls it on the first watch
-(`sonos-sdk/src/property/handles.rs:366`). `set_event_manager()` (`src/state.rs:1221`) then
-wires the registry and spawns the worker. Both are set-once, so repeated watches are no-ops.
+that. `event_init` (`src/state.rs:54`) is a closure installed by the SDK;
+`PropertyHandle::watch()` calls it on the first watch (`sonos-sdk/src/property/handles.rs:472`),
+and it calls `start_events()` (`src/state.rs:1240`). `start_events` creates the
+`SonosEventManager` itself, inside `OnceLock::get_or_init`, so the manager is built at most once
+however many first `watch()` calls race; only the call that created it then installs
+`StateWatchRegistry`, takes the event receiver and spawns the worker. Later calls are no-ops. No
+caller-side lock is needed, and because this `StateManager` built the manager, its receiver is
+always still there to take.
 
 **Why `fanout` is an `Arc<EventFanout>` and not a channel pair**: the event worker thread
 holds its own `Arc` to the fan-out, the store and the watched set, so it can publish without a
@@ -214,7 +218,8 @@ reference to `StateManager`. Every `iter()` registers a **new subscriber with it
 (4.1b), so concurrent iterators each receive every event rather than competing over one
 receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManager>`.
 
-**Why `polled`**: sonos-stream falls back to polling a subscription whose NOTIFYs stop, and
+**Why `polled`**: `sonos-events` falls back to polling a subscription whose NOTIFYs cannot
+arrive (no first NOTIFY, a lost subscription, a firewalled device, or a failed SUBSCRIBE), and
 returns to events when one arrives, without telling anyone. The event worker records each
 event's `EventSource` against its `(ip, service)` — inserted for `PollingDetection`, removed for
 `UPnPNotification` — before any filtering, since a polled update nobody watches is still
@@ -224,31 +229,31 @@ SDK's `WatchHandle::mode()` is its consumer.
 
 **Invariants**:
 - Every speaker in `store.speakers` has a matching `ip_to_speaker` entry, maintained on
-  `add_devices()` (`src/state.rs:764`), `update_speaker_ip()` (`:851`), and topology IP updates
-- `_worker` holds at most one thread; the thread exits when the event manager's iterator ends
-- The worker thread holds the event iterator, never the `SonosEventManager`. The `OnceLock` in
+  `add_devices()` (`src/state.rs:799`), `update_speaker_ip()` (`:861`), and topology IP updates
+- `_worker` holds at most one thread; the thread exits when the event manager's receiver ends
+- The worker thread holds the event receiver, never the `SonosEventManager`. The `OnceLock` in
   `StateManager` is the manager's only lasting owner, so dropping the `StateManager` drops the
   manager. Its final unsubscribes are queued, the event channel closes, and this thread exits
 
-#### `StateWatchRegistry` (`src/state.rs:691`)
+#### `StateWatchRegistry` (`src/state.rs:709`)
 
 ```rust
 struct StateWatchRegistry {
     watched: Arc<RwLock<WatchCounts>>,
     ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
+    polled: Arc<RwLock<PolledSubscriptions>>,
 }
 ```
 
-**Purpose**: implements `sonos_event_manager::WatchRegistry`
-(`sonos-event-manager/src/manager.rs:56`) so the event manager can add and remove watches
-without depending on `sonos-state`.
+**Purpose**: implements `sonos_events::WatchRegistry` (`sonos-events/src/manager.rs`) so the
+event manager can add and remove watches without depending on `sonos-state`.
 
-**Why it is not `StateManager` itself**: the registry is handed to `sonos-event-manager`, which
+**Why it is not `StateManager` itself**: the registry is handed to `sonos-events`, which
 must not depend on `sonos-state`. Keeping it a separate struct holding only the `Arc`-shared
 fields it needs keeps that dependency edge one-way and keeps the store, the worker handle and
 the fan-out out of reach of the event manager. `key_to_service` exists so
-`unregister_watches_for_service` (`src/state.rs:703`) can reverse a `Service` back into the
+`unregister_watches_for_service` (`src/state.rs:722`) can reverse a `Service` back into the
 property keys that belong to it when a subscription is finally torn down.
 
 #### `StateStore` (`src/state.rs:350`)
@@ -393,10 +398,10 @@ URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, trac
 ### 3.1 Primary Flow: an event becomes a notification
 
 ```
-SonosEventManager::take_events()  sonos-event-manager/src/manager.rs
+SonosEventManager::new() (receiver) sonos-events/src/manager.rs
         |  EnrichedEvent (blocking)
         v
-run_event_loop                     src/event_worker.rs:70
+run_event_loop                     src/event_worker.rs:82
         |  catch_unwind per event -> panic logs at error! and skips one event
         v
 handle_event                       src/event_worker.rs:118
@@ -429,8 +434,9 @@ handle_event                       src/event_worker.rs:118
 
 **Step-by-step**:
 
-1. **Blocking drain** (`src/event_worker.rs:70`): a plain `std::thread` iterates
-   the receiver from `SonosEventManager::take_events()`. No tokio runtime is created or required by this crate.
+1. **Blocking drain** (`src/event_worker.rs:82`): a plain `std::thread` iterates
+   the receiver `SonosEventManager::new()` returns. No tokio runtime is created or required by this crate;
+   the one that produces the events lives on `sonos-events`' worker thread.
 2. **Panic containment** (`src/event_worker.rs:92`): the body for each event runs inside
    `std::panic::catch_unwind`. See 4.6 for why this exists and why it is sound.
 3. **Identity resolution** (`src/event_worker.rs:161`): the event's `speaker_ip` is mapped
@@ -503,11 +509,11 @@ are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it 
 ### 3.3 Secondary Flow: watch registration
 
 `watch()` on an SDK handle (`sonos-sdk/src/property/handles.rs`) triggers lazy
-`event_init`, calls `resolve_subscription_target()` (`src/state.rs:1186`) to route
+`event_init`, calls `resolve_subscription_target()` (`src/state.rs:1204`) to route
 `PerCoordinator` subscriptions to the coordinator's `(SpeakerId, IpAddr)`, then acquires a
-`WatchGuard` from the event manager (`acquire_watch`,
-`sonos-event-manager/src/manager.rs:470`). The guard's `register_watch` flows back through
-`StateWatchRegistry` (`src/state.rs:698`).
+`WatchGuard` from the event manager (`SonosEventManager::acquire_watch`,
+`sonos-events/src/manager.rs`). The guard's `register_watch` flows back through
+`StateWatchRegistry` (`src/state.rs:716`).
 
 The returned `WatchHandle` holds the guard and *reads through* `get_property()` on each access
 rather than capturing a value — see [sonos-sdk.md](sonos-sdk.md) §4.3. Reads therefore go through
@@ -658,7 +664,7 @@ Four properties make this safe:
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| Hand-rolled sync fan-out | `tokio::sync::broadcast` | This crate is sync-first and assumes no runtime. `blocking_recv()` **panics** ("Cannot block the current thread from within a runtime") when the caller's thread is already inside a runtime — the same runtime-within-runtime failure tracked against `sonos-stream` in `docs/STATUS.md` — and `broadcast::Receiver` has no `recv_timeout`, which `ChangeIterator` needs. Its fixed ring also drops events for slow consumers |
+| Hand-rolled sync fan-out | `tokio::sync::broadcast` | This crate is sync-first and assumes no runtime. `blocking_recv()` **panics** ("Cannot block the current thread from within a runtime") when the caller's thread is already inside a runtime — the runtime-within-runtime failure tracked in `docs/STATUS.md` — and `broadcast::Receiver` has no `recv_timeout`, which `ChangeIterator` needs. Its fixed ring also drops events for slow consumers |
 | Broadcast to all | Enforce a single consumer (`Result`/panic/compile-time move) | Cheaper and honest, but it forecloses the multi-consumer case instead of serving it. Two event loops is a reasonable thing for a dashboard to want |
 | Unbounded per-subscriber queues | Bounded queues with a drop policy | Dropping events silently would recreate the very bug being fixed. Bounded-with-detection is possible later without changing the API shape, since nothing is dropped today |
 | No replay for late subscribers | Buffer recent events for replay | The store already answers "what is the current state"; an event stream answers "what changed since I started listening". A replay buffer would need a retention policy and would blur the two |
@@ -711,7 +717,7 @@ For a **UPnP NOTIFY**:
    counted as part of the observation.
 3. The worker stamps from it rather than from `Instant::now()`.
 
-For a **poll**, the polling loop in `sonos-stream/src/polling/scheduler.rs` captures the instant
+For a **poll**, the polling loop in `sonos-events/src/polling/scheduler.rs` captures the instant
 immediately before the poll and threads it into `EnrichedEvent::observed_at`. A poll response
 describes the device as of the request, exactly like `fetch()`, so the SOAP round trip and the
 change comparison fall *after* the observation. The capture
@@ -792,7 +798,7 @@ events on different schedules, and no single integer models both:
   need counting, so that *n* watchers survive *n-1* drops.
 - `subscription` covers every `WatchGuard`, and is only ever cleared in *bulk*.
   `WatchGuard::drop` does not touch this map at all; it decrements
-  `sonos-event-manager`'s per-`(ip, service)` ref count, and
+  `sonos-events`' per-`(ip, service)` ref count, and
   `unregister_watches_for_service()` fires later, once *that* count has reached zero — at which
   point every contributing guard is provably gone. A counter incremented per guard but cleared
   only in bulk would either leak (decrement-by-one leaves a residue, and a watch nobody holds
@@ -908,17 +914,19 @@ cheap while `watch()` stays a single call for the user.
 #### How
 
 `StateManager::new()` leaves `event_manager` as an unset `OnceLock`. The SDK installs an
-`EventInitFn` (`:54`, `set_event_init` at `:1277`); the first `watch()` calls it, which calls
-`set_event_manager()` (`:1221`) — wiring `StateWatchRegistry`, re-registering known devices,
-and spawning the worker with the receiver from `take_events()`. `OnceLock` makes every
-subsequent watch a no-op. An event manager has one event receiver, so if one is handed to a
-second `StateManager` that one logs a warning and spawns no worker.
+`EventInitFn` (`:54`, `set_event_init` at `:1302`); the first `watch()` calls it, which calls
+`start_events()` (`:1240`). That creates the `SonosEventManager` inside
+`OnceLock::get_or_init`, so it is built at most once however many first watches race. The
+`StateWatchRegistry` is passed to `SonosEventManager::new`, so it is in place before
+`event_manager()` returns anything and no watch can skip `register_watch`. The call that created
+the manager spawns the worker with the receiver `new()` returned. Every later call is a no-op.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | `OnceLock` + injected closure | Build the event manager in `new()` | Fetch-only users pay nothing; avoids a circular crate dependency on SDK error types |
+| `start_events()` builds the manager inside `get_or_init` | Caller builds it and hands it in (`set_event_manager`) | A caller-built manager needed a lock in the SDK to stop racing first watches from each building a runtime and binding a socket, and a manager could be handed to a second `StateManager` whose events were already taken |
 | `Box<dyn Error + Send + Sync>` in `EventInitFn` | Concrete SDK error type | `sonos-state` cannot depend on `sonos-sdk` |
 
 ### 4.5 Feature: blocking iteration variants
@@ -1059,7 +1067,7 @@ carry a wildcard arm, so adding a property is not a breaking change.
 - **live**: `event_manager` set, worker thread draining, watched properties emitting
 
 The transition to `live` is one-way for a given `StateManager` — `OnceLock` never unsets. What
-does return is subscription state, managed by `sonos-event-manager` after its grace period.
+does return is subscription state, managed by `sonos-events` after its grace period.
 
 ### 5.3 Serialization
 
@@ -1145,9 +1153,8 @@ also returns `None`: this value is a cache key for `ip_to_speaker`, not somethin
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `sonos-api` | `Service`, `ServiceScope`, `SpeakerId`, `GroupId` | Canonical service definitions; `ServiceScope` (`sonos-api/src/service.rs:38`) drives coordinator resolution |
-| `sonos-stream` | `EnrichedEvent`, `EventData`, per-service state structs | Already normalizes UPnP events and polling into one shape |
-| `sonos-event-manager` | `SonosEventManager`, `WatchRegistry` | Owns subscription ref counting and grace periods |
+| `sonos-api` | `Service`, `ServiceScope`, `SpeakerId`, `GroupId`, the per-service state structs inside `EventData` | Canonical service definitions; `ServiceScope` (`sonos-api/src/service.rs:38`) drives coordinator resolution. State types are imported from `sonos_api` directly, not through `sonos-events` |
+| `sonos-events` (pkg `sonos-sdk-events`) | `SonosEventManager`, `WatchRegistry`, `WatchGuard` (re-exported), `EnrichedEvent`, `EventData`, `EventSource`, `RegistrationId` | Owns subscriptions, their ref counting and grace period, the callback server and the polling fallback, and normalizes NOTIFYs and polls into one event shape |
 | `sonos-discovery` | `Device` | Input type for `add_devices()` |
 | `parking_lot` | `RwLock` | Non-poisoning: a panicking consumer must not poison shared state |
 | `serde` | Derives on property types | Lets consumers persist values |
@@ -1169,8 +1176,8 @@ layer of the SDK.
 
 ### 6.3 External Systems
 
-No direct network I/O. All device communication is mediated by `sonos-stream` (events,
-polling) and `sonos-api` (SOAP), both reaching speakers over HTTP on port 1400. Discovery's
+No direct network I/O. All device communication is mediated by `sonos-events` (subscriptions,
+NOTIFYs, polling) and `sonos-api` (SOAP), both reaching speakers over HTTP on port 1400. Discovery's
 SSDP multicast on `239.255.255.250:1900` is likewise out of this crate's scope.
 
 ---
@@ -1188,7 +1195,7 @@ pub enum StateError {
 
 One variant, derived with `thiserror`: the only error this crate produces is a `Device` whose IP
 does not parse, in `add_devices()`. Every other operation is infallible: `StateManager::new()`
-returns `Self` and `set_event_manager()` returns `()`. Variants that nothing constructed were
+returns `Self` and `start_events()` returns `()`. Variants that nothing constructed were
 removed rather than kept for a future that had not arrived. It is **not**
 `#[non_exhaustive]`, so adding a variant is a breaking change for a downstream exhaustive
 `match`. `Result<T>` (`src/error.rs:4`) is the crate-wide alias.
@@ -1321,7 +1328,7 @@ fallback).
 | `SpeakerInfo` | Local factory functions | `create_test_speaker_info()` in the relevant test module |
 | `ChangeEvent` delivery | Real `EventFanout` + `ChangeIterator` | Assert on `try_recv()` and on `event.change` |
 | `EnrichedEvent` | Direct struct construction | `src/decoder.rs` tests |
-| `SonosEventManager` | Not mocked | Worker helpers are tested directly instead of through `take_events()` |
+| `SonosEventManager` | Not mocked | Worker helpers are tested directly instead of through the manager's receiver |
 
 ---
 
@@ -1354,14 +1361,14 @@ fallback).
 
 | Resource | Acquisition | Release | Pooling |
 |----------|-------------|---------|---------|
-| Worker thread | First `set_event_manager()` | When the event-manager receiver closes | One per `StateManager`; clones get `_worker: None` |
+| Worker thread | First `start_events()` | When the event manager's receiver ends | One per `StateManager` |
 | `PropertyBag` entry | First `set` for that speaker | With the speaker | One per `(entity, property type)` |
 | `watched` hold | `register_watch` (counted) / `WatchGuard` acquisition (flag) | `unregister_watch` releases one count; `unregister_watches_for_service` clears the flag after the grace period. Entry removed at zero holds | Shared across `StateManager` clones |
-| UPnP subscription | Delegated | Delegated | `sonos-event-manager` |
+| UPnP subscription | Delegated | Delegated | `sonos-events` |
 
 `StateManager` has no `Drop` impl. Shutdown is by closure: dropping the last clone drops the
 `EventFanout` and every subscriber's `Sender`, so live `ChangeIterator`s see `recv()` return
-`None`, and the worker thread ends when the event-manager iterator terminates.
+`None`, and the worker thread ends when the event manager's receiver ends.
 
 ---
 
@@ -1421,9 +1428,13 @@ No explicit `#[instrument]` spans; observability is event-based logging on the f
 
 ### 12.1 Configuration Options
 
-None. `StateManager::new()` takes no options. The event manager is wired in after construction
-by `set_event_manager()`, normally through the SDK's `EventInitFn` on the first `watch()`, and
-subscription teardown timing lives in `sonos-event-manager`'s `GRACE_PERIOD`.
+None at runtime. `StateManager::new()` takes no options. The event manager is created after
+construction by `start_events()`, normally through the SDK's `EventInitFn` on the first
+`watch()`, and subscription teardown timing lives in `sonos-events`' `GRACE_PERIOD`.
+
+| Cargo feature | Default | Effect |
+|---------------|---------|--------|
+| `test-support` | off | Adds `StateManager::record_test_delivery(ip, service, polled)`, which records a polled or NOTIFY update for `(ip, service)` through the same `record_delivery` the event worker uses, without applying values. Offline tests use it to drive `is_polling` (and so the SDK's `WatchHandle::mode()`), since no speaker can make the stream fall back to polling. `sonos-sdk`'s `test-support` enables it |
 
 ### 12.2 Environment Variables
 
@@ -1473,7 +1484,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| Watch holds are split across two crates: `WatchHolds.subscription` is a flag here because the real per-guard count lives in `sonos-event-manager`'s `sublease` pool, keyed `(ip, service)` rather than `(speaker, key)` | `src/state.rs` (`WatchHolds`), `sonos-event-manager/src/manager.rs` | Low | Have `WatchGuard::drop` release its own `(speaker, key)` hold directly, so one counter covers both kinds and the flag can go |
+| Watch holds are split across two crates: `WatchHolds.subscription` is a flag here because the real per-guard count lives in `sonos-events`' `sublease` pool, keyed `(ip, service)` rather than `(speaker, key)` | `src/state.rs` (`WatchHolds`), `sonos-events/src/manager.rs` | Low | Have `WatchGuard::drop` release its own `(speaker, key)` hold directly, so one counter covers both kinds and the flag can go |
 | Write lock retaken per change inside one event | `src/event_worker.rs:460` | Low | Batch under one lock if profiling shows it matters |
 | Panic containment is a net, not a fix | `src/event_worker.rs:92` | Low | Any `error!` from it marks a real bug to be fixed at its source |
 
@@ -1487,7 +1498,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 |-------------|----------|-----------|--------------|
 | Bounded per-subscriber queues | P1 | Bound memory when a consumer stalls | Choose a *detectable* drop policy |
 | Coalesce notifications per property | P2 | A burst on one property need only wake the consumer once | Timer or dedup on the watched key |
-| Decoders for new services | P2 | Follows API/stream layers per `docs/STATUS.md` | `sonos-api`, `sonos-stream` |
+| Decoders for new services | P2 | Follows API/stream layers per `docs/STATUS.md` | `sonos-api`, `sonos-events` |
 
 ### 15.2 Open Questions
 
@@ -1518,7 +1529,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | ChangeSource | Provenance of a value: `Event` (device NOTIFY), `LocalAction` (post-action write), `Fetch` (SOAP read) |
 | Coordinator | The speaker owning playback state for its group |
 | Satellite | A speaker marked `Invisible="1"` in topology (surround, sub) |
-| Event worker | The `std::thread` draining `SonosEventManager::take_events()` |
+| Event worker | The `std::thread` draining the receiver from `SonosEventManager::new()` |
 | Partial topology event | A `ZoneGroupTopology` NOTIFY that carries no `ZoneGroupState`, so it decodes to zero groups and is ignored rather than applied (3.2) |
 
 ### B. References
@@ -1526,5 +1537,5 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 - [UPnP Device Architecture 1.0](http://upnp.org/specs/arch/UPnP-arch-DeviceArchitecture-v1.0.pdf)
 - [Sonos Control API Documentation](https://developer.sonos.com/reference/control-api/)
 - [docs/STATUS.md](../STATUS.md) — service completion matrix
-- [docs/specs/sonos-event-manager.md](sonos-event-manager.md) — subscription lifecycle
-- [docs/specs/sonos-stream.md](sonos-stream.md) — event delivery and polling fallback
+- [docs/specs/sonos-events.md](sonos-events.md) — subscription lifecycle, event delivery and
+  polling fallback

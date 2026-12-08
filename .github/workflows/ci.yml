@@ -168,14 +168,15 @@ jobs:
   # ---------------------------------------------------------------------------
   # Feature-combination check.
   #
-  # The workspace declares exactly one feature, `sonos-sdk/test-support`, and it
-  # is not default-on. So what this job actually guards is the *dependency*
+  # The workspace declares two features, `sonos-sdk/test-support` and the
+  # `sonos-state/test-support` it enables, and neither is default-on. So what
+  # this job actually guards is the *dependency*
   # default-feature assumption: nothing in the workspace may rely on a default
   # feature of a dependency without naming it.
   #
   # It previously carried a third step re-checking `-p sonos-sdk-stream
-  # --all-targets` with defaults on, because sonos-stream's `firewall-detection`
-  # feature gated five examples via `required-features` and step 2 would
+  # --all-targets` with defaults on, because the old sonos-stream crate's
+  # `firewall-detection` feature gated five examples via `required-features` and step 2 would
   # therefore skip them. That feature gated no library code (zero
   # `#[cfg(feature = ...)]` anywhere) and has been removed, so the examples are
   # now unconditional and step 2 already compiles them.

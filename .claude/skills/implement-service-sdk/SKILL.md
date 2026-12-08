@@ -15,7 +15,7 @@ This skill exposes service properties through the DOM-like sonos-sdk API. It han
 ## Prerequisites
 
 - Service implemented in sonos-api (operations)
-- Service implemented in sonos-stream (event types)
+- Service implemented in sonos-events (event types)
 - Service implemented in sonos-state (properties)
 - Understanding of which properties can be fetched (have dedicated API operations)
 

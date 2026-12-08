@@ -10,22 +10,12 @@ changelog_update = false
 git_release_enable = false
 
 [[package]]
-name = "sonos-sdk-callback-server"
-changelog_update = false
-git_release_enable = false
-
-[[package]]
 name = "sonos-sdk-discovery"
 changelog_update = false
 git_release_enable = false
 
 [[package]]
-name = "sonos-sdk-stream"
-changelog_update = false
-git_release_enable = false
-
-[[package]]
-name = "sonos-sdk-event-manager"
+name = "sonos-sdk-events"
 changelog_update = false
 git_release_enable = false
 
@@ -48,8 +38,6 @@ changelog_include = [
   "sonos-api",
   "sonos-sdk-state",
   "sonos-sdk-discovery",
-  "sonos-sdk-stream",
-  "sonos-sdk-event-manager",
-  "sonos-sdk-callback-server",
+  "sonos-sdk-events",
   "sonos-sdk-soap-client",
 ]

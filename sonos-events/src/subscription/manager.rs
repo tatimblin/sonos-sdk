@@ -21,7 +21,7 @@ use crate::subscription::event_detector::EventDetector;
 /// `SonosClient` speaks blocking `ureq`. Called inline from an `async fn`, one request to
 /// an unreachable speaker holds the calling thread for the SOAP client's full connect or
 /// read timeout. The event worker runs a single-threaded runtime that also serves the
-/// NOTIFY callback server and forwards events, so an inline call froze event delivery for
+/// NOTIFY callback server and runs polling, so an inline call froze event delivery for
 /// every speaker, not just the unreachable one. The polling strategies already run their
 /// SOAP calls this way.
 async fn run_blocking<T, F>(call: F) -> Result<T, String>

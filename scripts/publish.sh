@@ -17,14 +17,12 @@ set -euo pipefail
 LEAF_CRATES=(
   sonos-sdk-soap-client
   sonos-sdk-discovery
-  sonos-sdk-callback-server
 )
 
 # Non-leaf crates depend on other workspace crates.
 NON_LEAF_CRATES=(
   sonos-api
-  sonos-sdk-stream
-  sonos-sdk-event-manager
+  sonos-sdk-events
   sonos-sdk-state
   sonos-sdk
 )

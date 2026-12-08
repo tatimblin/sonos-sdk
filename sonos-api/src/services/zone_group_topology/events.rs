@@ -1,7 +1,7 @@
 //! ZoneGroupTopology service event types and parsing
 //!
 //! Provides direct serde-based XML parsing with no business logic,
-//! replicating exactly what Sonos produces for sonos-stream consumption.
+//! replicating exactly what Sonos produces for sonos-events consumption.
 
 use serde::{Deserialize, Serialize};
 
@@ -140,7 +140,7 @@ struct Satellite {
     invisible: Option<String>,
 }
 
-/// Information about a single zone group (public interface for sonos-stream)
+/// Information about a single zone group (public interface for sonos-events)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ZoneGroupInfo {
     pub coordinator: String,
@@ -148,7 +148,7 @@ pub struct ZoneGroupInfo {
     pub members: Vec<ZoneGroupMemberInfo>,
 }
 
-/// Information about a speaker in a zone group (public interface for sonos-stream)
+/// Information about a speaker in a zone group (public interface for sonos-events)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ZoneGroupMemberInfo {
     pub uuid: String,

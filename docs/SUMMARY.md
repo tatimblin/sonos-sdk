@@ -22,16 +22,14 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
 |-------|---------|---------------|
 | **sonos-sdk** | DOM-like API for Sonos device control (recommended entry point) | [View Spec](specs/sonos-sdk.md) |
 | **sonos-api** | Type-safe API layer for UPnP operations | [View Spec](specs/sonos-api.md) |
-| **sonos-discovery** | Network device discovery using SSDP | [View Spec](specs/sonos-discovery.md) |
 
 ### Internal Crates
 
 | Crate | Purpose | Specification |
 |-------|---------|---------------|
 | **sonos-state** | Reactive state management layer | [View Spec](specs/sonos-state.md) |
-| **sonos-stream** | Low-level event streaming with transparent fallback | [View Spec](specs/sonos-stream.md) |
-| **sonos-event-manager** | Reference-counted subscription management | [View Spec](specs/sonos-event-manager.md) |
-| **callback-server** | Generic HTTP server for UPnP event callbacks | [View Spec](specs/callback-server.md) |
+| **sonos-discovery** | Network device discovery using SSDP | [View Spec](specs/sonos-discovery.md) |
+| **sonos-events** | UPnP event subscriptions: callback server, polling fallback, reference-counted `SonosEventManager` | [View Spec](specs/sonos-events.md) |
 | **soap-client** | Low-level SOAP transport layer | [View Spec](specs/soap-client.md) |
 
 ---
@@ -72,38 +70,22 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
                                │         Internal APIs   │
                                │                         ▼
                                │       ┌─────────────────────────────────┐
-                               │       │    sonos-event-manager          │
-                               │       │    (Reference Counting)         │
+                               │       │         sonos-events            │
+                               │       │  (sync facade; one background   │
+                               │       │   thread, one Tokio runtime)    │
                                │       │                                 │
-                               │       │  • Subscription lifecycle       │
-                               │       │  • Ref count management         │
-                               │       │  • Teardown grace (sublease)    │
-                               │       └────────────┬────────────────────┘
-                               │                    │
-                               │                    ▼
-                               │       ┌─────────────────────────────────┐
-                               │       │      sonos-stream               │
-                               │       │      (Event Streaming)          │
-                               │       │                                 │
-                               │       │  • UPnP/Polling switching       │
-                               │       │  • Firewall detection           │
-                               │       │  • Event enrichment             │
-                               │       └──────┬──────────────────┬───────┘
-                               │              │                  │
-                               │              ▼                  │
-                               │  ┌────────────────────────┐     │
-                               │  │    callback-server     │     │
-                               │  │    (HTTP Server)       │     │
-                               │  │                        │     │
-                               │  │ • NOTIFY handling      │     │
-                               │  │ • Event routing        │     │
-                               │  │                        │     │
-                               │  │ (no workspace deps —   │     │
-                               │  │  device-agnostic, does │     │
-                               │  │  not speak SOAP)       │     │
-                               │  └────────────────────────┘     │
-                               │                                 │
-                               └─────────────┬───────────────────┘
+                               │       │  • SonosEventManager: ref-      │
+                               │       │    counted subscriptions,       │
+                               │       │    50 ms grace (sublease)       │
+                               │       │  • EventBroker: subscriptions,  │
+                               │       │    UPnP/polling switching,      │
+                               │       │    firewall detection           │
+                               │       │  • Callback server: NOTIFY      │
+                               │       │    handling, routing by SID     │
+                               │       └────────────────┬────────────────┘
+                               │                        │
+                               │                        │
+                               └─────────────┬──────────┘
                                              ▼
                             ┌─────────────────────────────┐
                             │       soap-client           │
@@ -124,10 +106,10 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
                             └─────────────────────────────┘
 ```
 
-Three crates are leaves with no workspace dependencies at all: `soap-client`,
-`sonos-discovery` and `callback-server`. `callback-server` in particular is entirely
-device-agnostic — it receives HTTP NOTIFY requests and routes them by subscription ID, and
-knows nothing about SOAP or Sonos. Outbound SOAP always travels `sonos-api → soap-client`.
+Two crates are leaves with no workspace dependencies at all: `soap-client` and
+`sonos-discovery`. Outbound SOAP, including SUBSCRIBE and polling requests from
+sonos-events, always travels `sonos-api → soap-client`. `sonos-sdk` does not depend on
+sonos-events; it calls the event manager through `StateManager::event_manager()`.
 
 ### Data Flow
 
@@ -208,30 +190,26 @@ speaker.volume.watch()
 VolumeHandle
     │
     ▼
-sonos-state (StateManager)
-    │ Registers the watched (speaker_id, "volume") pair,
-    │ checks if a RenderingControl subscription exists
+sonos-state (StateManager::start_events, first watch only)
+    │ Creates the SonosEventManager once
     ▼
-sonos-event-manager
-    │ Reference count: 0→1, creates subscription
+sonos-events (SonosEventManager::acquire_watch)
+    │ Lease on (ip, RenderingControl): ref count 0→1 queues a Subscribe
+    │ command; then registers the (speaker_id, "volume") pair in
+    │ sonos-state's WatchRegistry
     ▼
-sonos-stream (EventBroker)
-    │ Registers speaker/service pair
+sonos-events worker thread (EventBroker)
+    │ Registers the speaker/service pair
     ▼
-callback-server                           sonos-api
-    │ Binds callback URL                      │ Subscribe request
-    ▼                                         ▼
-soap-client ─────────────────────────────► Sonos Device
-                                               │ NOTIFY events
-                                               ▼
-callback-server ◄──────────────────────────────┘
-    │ Route to subscription handler
+sonos-api → soap-client ─── SUBSCRIBE with the callback URL ──► Sonos Device
+                                                                    │ NOTIFY
+                                                                    ▼
+sonos-events callback server ◄──────────────────────────────────────┘
+    │ EventRouter routes by SID
     ▼
-sonos-stream
-    │ Enrich event with metadata
-    ▼
-sonos-event-manager
-    │ Distribute to consumers
+sonos-events EventProcessor
+    │ Parse with sonos-api, wrap in EnrichedEvent,
+    │ send to the std::sync::mpsc channel new() returned
     ▼
 sonos-state (Decoders)
     │ Parse to PropertyChange values
@@ -249,7 +227,7 @@ system.iter() yields ChangeEvent; WatchHandle::value() re-reads the store
 
 #### 5. Firewall Fallback Flow
 ```
-sonos-stream gets no first NOTIFY within 15 s of a SUBSCRIBE
+sonos-events gets no first NOTIFY within 15 s of a SUBSCRIBE
 (an idle speaker that sent one is never polled)
     │
     ▼
@@ -266,8 +244,8 @@ sonos-api (GetVolume, GetTransportInfo, etc.)
 soap-client → Sonos Device
     │ Response data
     ▼
-sonos-stream
-    │ Convert to EnrichedEvent (source: Polling)
+sonos-events
+    │ Convert to EnrichedEvent (EventSource::PollingDetection)
     ▼
 Same downstream flow as UPnP events
 ```
@@ -290,7 +268,7 @@ println!("{:?} via {:?}", volume.value(), volume.mode());
 ```
 
 The whole public surface is sync. There is no `.await` anywhere in `sonos-sdk` or
-`sonos-state`; the Tokio runtime lives behind `sonos-stream` and `sonos-event-manager`.
+`sonos-state`; the Tokio runtime lives on sonos-events' background thread.
 
 #### 2. Singleton Pattern (soap-client)
 All SOAP clients share a single `LazyLock<SoapClient>` instance with pooled HTTP connections, reducing memory usage by ~95% in multi-client scenarios.
@@ -328,29 +306,32 @@ impl, and a snake_case builder function (`PlayOperation` → `play_operation`) r
 parsed DOM: it owns transport and SOAP-fault detection, while response *shape* is
 service-specific and belongs in `sonos-api`.
 
-#### 4. Reference-Counted Observable (sonos-event-manager)
+#### 4. Reference-Counted Observable (sonos-events)
 Similar to RxJS `refCount()`, subscriptions are automatically managed based on consumer count:
 
 ```
 T1: First watcher    → ref count 0→1 → Creates UPnP subscription
 T2: Second watcher   → ref count 1→2 → Reuses existing subscription
 T3: First dropped    → ref count 2→1 → Subscription remains
-T4: Second dropped   → ref count 1→0 → Unsubscribes from device
+T4: Second dropped   → ref count 1→0 → Unsubscribes after a 50 ms grace period
 ```
 
-#### 5. Transparent Fallback (sonos-stream)
+#### 5. Transparent Fallback (sonos-events)
 Events are delivered consistently regardless of source:
 
 ```rust
 pub enum EventSource {
-    UPnP,      // Real-time callbacks
-    Polling,   // Fallback when firewall blocks
+    UPnPNotification { subscription_id: String },
+    PollingDetection { poll_interval: Duration },
 }
 
 pub struct EnrichedEvent {
-    pub source: EventSource,
-    pub data: EventData,
-    // Same interface regardless of source
+    pub registration_id: RegistrationId,
+    pub speaker_ip: IpAddr,
+    pub service: Service,
+    pub event_source: EventSource,
+    pub observed_at: Instant,
+    pub event_data: EventData, // sonos-api's state type, whatever the source
 }
 ```
 
@@ -398,13 +379,11 @@ where the complexity lives, not as a precise figure — regenerate with
 
 | Crate | Package name | src LOC | Classification | Primary Responsibility |
 |-------|--------------|---------|----------------|------------------------|
-| sonos-sdk | `sonos-sdk` | ~5,400 | **Public** | DOM-like API (main entry point) |
-| sonos-api | `sonos-api` | ~9,500 | Public | Type-safe UPnP operations |
+| sonos-sdk | `sonos-sdk` | ~6,600 | **Public** | DOM-like API (main entry point) |
+| sonos-api | `sonos-api` | ~8,400 | Public | Type-safe UPnP operations |
 | sonos-discovery | `sonos-sdk-discovery` | ~1,200 | Internal | SSDP device discovery |
-| sonos-stream | `sonos-sdk-stream` | ~6,500 | Internal | Event streaming with fallback |
-| sonos-state | `sonos-sdk-state` | ~7,500 | Internal | Reactive state management |
-| callback-server | `sonos-sdk-callback-server` | ~2,100 | Internal | HTTP event server (axum) |
-| sonos-event-manager | `sonos-sdk-event-manager` | ~1,000 | Internal | Subscription reference counting on a `sublease` pool |
+| sonos-state | `sonos-sdk-state` | ~8,600 | Internal | Reactive state management |
+| sonos-events | `sonos-sdk-events` | ~8,400 | Internal | Subscriptions on a `sublease` pool, callback server (axum), polling fallback |
 | soap-client | `sonos-sdk-soap-client` | ~1,000 | Internal | SOAP transport (singleton) |
 
 ---
