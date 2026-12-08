@@ -15,8 +15,7 @@ use sonos_stream::{BrokerConfig, EventBroker, EventIterator};
 use tokio::sync::mpsc as tokio_mpsc;
 
 /// Commands sent from the sync SonosEventManager to the background worker
-#[derive(Debug)]
-pub enum Command {
+pub(crate) enum Command {
     /// Subscribe to a service on a device
     Subscribe { ip: IpAddr, service: Service },
     /// Unsubscribe from a service on a device
@@ -29,8 +28,7 @@ pub enum Command {
 /// - The EventBroker (async)
 /// - Subscription management
 /// - Event forwarding to sync channels
-pub fn spawn_event_worker(
-    config: BrokerConfig,
+pub(crate) fn spawn_event_worker(
     command_rx: tokio_mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<EnrichedEvent>,
 ) -> JoinHandle<()> {
@@ -48,19 +46,18 @@ pub fn spawn_event_worker(
         };
 
         rt.block_on(async {
-            run_event_loop(config, command_rx, event_tx).await;
+            run_event_loop(command_rx, event_tx).await;
         });
     })
 }
 
 /// Main event loop running inside the tokio runtime
 async fn run_event_loop(
-    config: BrokerConfig,
     mut command_rx: tokio_mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<EnrichedEvent>,
 ) {
     // Create EventBroker (async)
-    let mut broker = match EventBroker::new(config).await {
+    let mut broker = match EventBroker::new(BrokerConfig::default()).await {
         Ok(b) => b,
         Err(e) => {
             tracing::error!(error = %e, "failed to create event broker; no events will be delivered");
@@ -167,18 +164,4 @@ async fn forward_events(mut events: EventIterator, event_tx: mpsc::Sender<Enrich
         }
     }
     tracing::debug!("event stream ended, stopping event forwarding");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_command_debug() {
-        let cmd = Command::Subscribe {
-            ip: "192.168.1.100".parse().unwrap(),
-            service: Service::RenderingControl,
-        };
-        assert!(format!("{cmd:?}").contains("Subscribe"));
-    }
 }

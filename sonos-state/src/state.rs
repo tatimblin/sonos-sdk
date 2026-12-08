@@ -1188,10 +1188,17 @@ impl StateManager {
         }));
 
         // Spawn event worker thread
-        // Pass the iterator, not `em`: the thread must not keep the manager
+        // Pass the receiver, not `em`: the thread must not keep the manager
         // alive, or dropping this StateManager would never tear it down.
+        let Some(events) = em.take_events() else {
+            tracing::warn!(
+                "event manager's events were already taken by another StateManager; \
+                 no events will reach this one"
+            );
+            return;
+        };
         let worker = spawn_state_event_worker(
-            em.iter(),
+            events,
             Arc::clone(&self.store),
             Arc::clone(&self.watched),
             Arc::clone(&self.fanout),
@@ -2539,7 +2546,7 @@ mod tests {
     #[test]
     fn test_dropping_state_manager_drops_event_manager() {
         let manager = StateManager::new();
-        let em = Arc::new(SonosEventManager::new().expect("event manager starts"));
+        let em = Arc::new(SonosEventManager::new());
         let weak = Arc::downgrade(&em);
 
         manager.set_event_manager(em);

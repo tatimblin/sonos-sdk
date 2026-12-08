@@ -4,12 +4,11 @@
 //! SonosEventManager and applies them to the StateStore.
 
 use std::net::IpAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use parking_lot::RwLock;
 
-use sonos_event_manager::EventManagerIterator;
 use sonos_stream::events::{EnrichedEvent, EventData};
 
 use sonos_api::ServiceScope;
@@ -26,18 +25,18 @@ use crate::state::{
 /// Spawns the state event worker thread
 ///
 /// This worker:
-/// - Consumes events from SonosEventManager's iterator
+/// - Consumes events from SonosEventManager's event stream
 /// - Decodes them into typed property changes
 /// - Applies changes to the StateStore
 /// - Emits ChangeEvents for watched properties
 /// - Asks for a fresh `Position` when a watched one has jumped (see
 ///   [`position_refresh_target`])
 ///
-/// It takes the event iterator, not the `SonosEventManager`: holding the
+/// It takes the event receiver, not the `SonosEventManager`: holding the
 /// manager here would keep it alive for as long as this thread runs, while this
 /// thread runs until the manager is gone, so neither would ever be dropped.
 pub(crate) fn spawn_state_event_worker(
-    events: EventManagerIterator,
+    events: mpsc::Receiver<EnrichedEvent>,
     store: Arc<RwLock<StateStore>>,
     watched: Arc<RwLock<WatchCounts>>,
     fanout: Arc<EventFanout>,
@@ -49,7 +48,7 @@ pub(crate) fn spawn_state_event_worker(
 
         // Consume events from event manager (blocking)
         run_event_loop(
-            events,
+            events.into_iter(),
             &store,
             &watched,
             &fanout,

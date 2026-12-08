@@ -30,7 +30,7 @@ The SDK needs UPnP event subscriptions managed across many speakers and services
 
 - **Event filtering or state storage**: `sonos-state`'s job.
 - **Direct user API**: internal crate; users go through `sonos-sdk`.
-- **Per-consumer event streams**: one multiplexed iterator; fan-out is `sonos-state`'s.
+- **Per-consumer event streams**: one multiplexed receiver with one consumer; fan-out is `sonos-state`'s.
 
 ### 1.4 Success Criteria
 
@@ -48,7 +48,7 @@ The SDK needs UPnP event subscriptions managed across many speakers and services
 
 ```
  sonos-state / sonos-sdk
-        │ acquire_watch() -> WatchGuard          iter()
+        │ acquire_watch() -> WatchGuard   take_events()
         ▼                                          ▲
  ┌──────────────────────── SonosEventManager ──────┼───────────┐
  │  sublease::Pool<SonosTransport>                 │           │
@@ -70,10 +70,9 @@ the worker runtime: teardown timing must not depend on broker health.
 
 ```
 src/
-├── lib.rs       # Re-exports, prelude
+├── lib.rs       # Re-exports (modules are private)
 ├── manager.rs   # SonosEventManager, WatchGuard, WatchRegistry, SonosTransport
-├── worker.rs    # Background worker thread + Command enum
-├── iter.rs      # Blocking event iterator
+├── worker.rs    # Background worker thread + Command enum (crate-private)
 └── error.rs     # EventManagerError
 ```
 
@@ -84,10 +83,13 @@ src/
 Holds the `sublease::Pool`, the late-bound `WatchRegistry` slot and the event receiver. It
 holds no command sender: the pool's transport owns the only one. Public API:
 
-- `new()` / `with_config(BrokerConfig)`
+- `new() -> Self` — infallible; spawns the worker, which uses `BrokerConfig::default()`. If the
+  worker cannot build its runtime or broker it logs and exits, and every later
+  `acquire_watch` that needs a subscribe returns `WorkerDisconnected`
 - `set_watch_registry(Arc<dyn WatchRegistry>)` — first call wins
-- `acquire_watch(&self, &SpeakerId, key, IpAddr, Service) -> Result<WatchGuard>`
-- `iter() -> EventManagerIterator`
+- `acquire_watch(&self, &SpeakerId, key, IpAddr, Service) -> Result<WatchGuard, EventManagerError>`
+- `take_events() -> Option<mpsc::Receiver<EnrichedEvent>>` — the first call takes the receiver,
+  later calls get `None`
 
 #### `SonosTransport` (private)
 
@@ -131,8 +133,8 @@ pub struct WatchGuard { _lease: Lease<SonosTransport> }
 One hold on one `(ip, service)` subscription. Dropping it drops its `sublease::Lease`; the
 last drop arms a 50 ms teardown that a re-acquire cancels. The lease keeps the pool's state,
 and so the transport's command sender, alive: the worker runs for as long as any guard does,
-even after the manager is dropped. Events keep reaching any `EventManagerIterator` already
-handed out, since each iterator shares the receiver. `Debug` shows the lease's key.
+even after the manager is dropped. Events keep reaching the receiver `take_events()` handed
+out. `Debug` shows the lease's key.
 `Send`, not `Clone`.
 
 #### `EventManagerError`
@@ -198,9 +200,8 @@ contained.
 
 ### 4.2 Multiplexed event stream
 
-`iter()` hands out an `EventManagerIterator` over a shared `std::sync::mpsc::Receiver`.
-Clones share the receiver, so concurrent consumers compete for events. Per-subscriber fan-out
-is `sonos-state`'s job — see [sonos-state.md](sonos-state.md) §4.1b.
+`take_events()` hands the `std::sync::mpsc::Receiver` to its one consumer, `sonos-state`'s
+event worker; later calls get `None`. Per-subscriber fan-out is `sonos-state`'s job — see [sonos-state.md](sonos-state.md) §4.1b.
 
 ---
 
@@ -211,7 +212,7 @@ is `sonos-state`'s job — see [sonos-state.md](sonos-state.md) §4.1b.
 | Upstream | `sonos-stream` | `EventBroker`, `BrokerConfig`, `EnrichedEvent` |
 | Upstream | `sonos-api` | `Service`, `SpeakerId` |
 | Upstream | `sublease` 0.2 | `Pool`, `Lease`, `Transport`, `TeardownError`; `ManualTimer` in tests |
-| Downstream | `sonos-state` | Implements `WatchRegistry`; consumes `iter()` |
+| Downstream | `sonos-state` | Implements `WatchRegistry`; consumes `take_events()` |
 | Downstream | `sonos-sdk` | `acquire_watch` from property handles' `watch()` |
 
 ---
@@ -233,7 +234,8 @@ adds:
 | `test_drop_tears_down_keys_in_grace` | Drop enqueues `Unsubscribe` for keys in grace before the channel closes |
 | `test_registry_panic_costs_one_teardown` | A panicking registry costs one teardown, later ones still run |
 | `test_acquire_with_worker_gone_registers_nothing` | Failed acquire rolls back |
-| `test_with_config_smoke` | The real constructor, worker and default timer |
+| `test_new_smoke` | The real constructor, worker and default timer (watch on loopback, so no LAN traffic; binds a callback port from the default 3400–3500 range) |
+| `test_take_events_once` | The event receiver has one taker |
 
 ---
 

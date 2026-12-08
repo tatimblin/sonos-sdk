@@ -26,14 +26,15 @@
 //! use sonos_api::{Service, SpeakerId};
 //!
 //! // Create the event manager (sync - no .await!)
-//! let manager = SonosEventManager::new()?;
+//! let manager = SonosEventManager::new();
 //!
 //! // Subscribe while the guard lives (sync, ref-counted)
 //! let ip = "192.168.1.100".parse()?;
 //! let guard = manager.acquire_watch(&SpeakerId::new("RINCON_1"), "volume", ip, Service::RenderingControl)?;
 //!
-//! // Iterate over events (blocking)
-//! for event in manager.iter() {
+//! // Take the event stream (once) and block on it
+//! let events = manager.take_events().expect("first call");
+//! for event in events {
 //!     println!("Event from {:?}: {:?}", event.speaker_ip, event.service);
 //! }
 //!
@@ -61,31 +62,9 @@
 // (a TUI draws on them).
 #![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
-pub mod error;
-pub mod iter;
-pub mod manager;
-pub mod worker;
+mod error;
+mod manager;
+mod worker;
 
-// Re-export main types for convenience
-pub use error::{EventManagerError, Result};
-pub use iter::EventManagerIterator;
+pub use error::EventManagerError;
 pub use manager::{SonosEventManager, WatchGuard, WatchRegistry};
-
-// Re-export commonly used types from dependencies
-pub use sonos_api::Service;
-pub use sonos_stream::events::EnrichedEvent;
-pub use sonos_stream::BrokerConfig;
-
-/// Prelude module for convenient imports
-///
-/// Use this to import the most commonly used types and traits:
-///
-/// ```rust
-/// use sonos_event_manager::prelude::*;
-/// ```
-pub mod prelude {
-    pub use crate::{
-        BrokerConfig, EnrichedEvent, EventManagerError, EventManagerIterator, Result, Service,
-        SonosEventManager,
-    };
-}

@@ -9,4 +9,4 @@ pub enum EventManagerError {
 }
 
 /// Result type for Event Manager operations
-pub type Result<T> = std::result::Result<T, EventManagerError>;
+pub(crate) type Result<T> = std::result::Result<T, EventManagerError>;
