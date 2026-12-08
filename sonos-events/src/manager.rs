@@ -520,7 +520,7 @@ mod tests {
     fn test_new_smoke() {
         let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
         let registry = Arc::new(OrderingRegistry::default());
-        let (manager, _events) = SonosEventManager::new(registry.clone());
+        let (manager, events) = SonosEventManager::new(registry.clone());
 
         let guard = manager
             .acquire_watch(
@@ -536,6 +536,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(registry.events(), ["register", "unregister"]);
+
+        // Hold the port lock until the worker has exited: the registry sees the
+        // unregister on the pool's timer, before the worker has necessarily sent
+        // its SUBSCRIBE, which would otherwise reach the next test's fake speaker.
+        // The receiver disconnects once the worker has drained its commands and
+        // dropped its broker.
+        drop(manager);
+        let deadline = std::time::Instant::now() + PATIENCE;
+        loop {
+            match events.recv_timeout(Duration::from_millis(50)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the worker did not exit"
+                ),
+            }
+        }
     }
 
     /// A NOTIFY reaches the event receiver through the real worker: the speaker sends
