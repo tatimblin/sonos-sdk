@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use sonos_api::operation::{ComposableOperation, UPnPOperation};
 use sonos_api::{Service, ServiceScope, SonosClient};
-use sonos_events::WatchGuard;
+use sonos_state::WatchGuard;
 use sonos_state::{
     property::{Property, SonosProperty},
     ChangeSource, SpeakerId, StateManager, WriteStamp,

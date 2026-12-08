@@ -1196,16 +1196,23 @@ impl StateManager {
         self.event_manager.get()
     }
 
-    /// Wire an event manager into this StateManager after construction.
+    /// Start UPnP events for this StateManager: create its event manager (a
+    /// worker thread with its own runtime and callback server) and the thread
+    /// that applies events to the store.
     ///
-    /// Spawns the event worker thread.
-    /// Can only be called once — subsequent calls are no-ops.
-    pub fn set_event_manager(&self, em: Arc<SonosEventManager>) {
+    /// Only the first call does anything; later calls are no-ops.
+    pub fn start_events(&self) {
+        let mut created = None;
+        self.event_manager.get_or_init(|| {
+            let em = Arc::new(SonosEventManager::new());
+            created = Some(Arc::clone(&em));
+            em
+        });
+        let Some(em) = created else {
+            tracing::debug!("events already started, ignoring");
+            return;
+        };
         tracing::debug!("wiring event manager into StateManager");
-        if self.event_manager.set(Arc::clone(&em)).is_err() {
-            tracing::debug!("event manager already set, ignoring");
-            return; // Already set — no-op
-        }
 
         // Wire this StateManager as the WatchRegistry
         em.set_watch_registry(Arc::new(StateWatchRegistry {
@@ -1218,13 +1225,9 @@ impl StateManager {
         // Spawn event worker thread
         // Pass the receiver, not `em`: the thread must not keep the manager
         // alive, or dropping this StateManager would never tear it down.
-        let Some(events) = em.take_events() else {
-            tracing::warn!(
-                "event manager's events were already taken by another StateManager; \
-                 no events will reach this one"
-            );
-            return;
-        };
+        let events = em
+            .take_events()
+            .expect("a newly created event manager still has its events");
         let worker = spawn_state_event_worker(
             events,
             Arc::clone(&self.store),
@@ -2602,10 +2605,8 @@ mod tests {
     #[test]
     fn test_dropping_state_manager_drops_event_manager() {
         let manager = StateManager::new();
-        let em = Arc::new(SonosEventManager::new());
-        let weak = Arc::downgrade(&em);
-
-        manager.set_event_manager(em);
+        manager.start_events();
+        let weak = Arc::downgrade(manager.event_manager().expect("events started"));
         assert!(weak.upgrade().is_some());
 
         drop(manager);

@@ -60,7 +60,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()
                 .add_directive("sonos_events=info".parse().unwrap())
-                .add_directive("sonos_events=info".parse().unwrap())
                 .add_directive("sonos_state=info".parse().unwrap()),
         )
         .init();

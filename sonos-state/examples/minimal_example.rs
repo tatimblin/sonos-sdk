@@ -6,24 +6,22 @@
 //! 3. Getting property values
 //! 4. Watching for changes via blocking iteration
 //!
-//! This drives `StateManager` and `SonosEventManager` by hand, which is what
+//! This drives `StateManager` and its event manager by hand, which is what
 //! `sonos-sdk` does internally. Applications should use the SDK's
 //! `Speaker`/`Group` handles instead.
 
-use sonos_events::SonosEventManager;
 use sonos_state::property::SonosProperty;
 use sonos_state::{
     GroupId, GroupInfo, GroupVolume, Property, PropertyChange, SpeakerId, StateManager, Topology,
     Volume,
 };
-use std::sync::Arc;
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("1. Initializing StateManager with event manager...");
-    let event_manager = Arc::new(SonosEventManager::new());
     let manager = StateManager::new();
-    manager.set_event_manager(Arc::clone(&event_manager));
+    manager.start_events();
+    let event_manager = manager.event_manager().expect("events started");
     println!("  StateManager initialized");
 
     println!("2. Discovering devices...");

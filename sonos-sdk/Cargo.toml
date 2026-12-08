@@ -14,7 +14,6 @@ readme = "README.md"
 sonos-state = { package = "sonos-sdk-state", path = "../sonos-state", version = "0.12.1" }
 sonos-api = { path = "../sonos-api", version = "0.12.1" }
 sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.12.1" }
-sonos-events = { package = "sonos-sdk-events", path = "../sonos-events", version = "0.12.1" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }

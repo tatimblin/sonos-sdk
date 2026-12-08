@@ -1043,7 +1043,6 @@ dependencies = [
  "serde_json",
  "sonos-api",
  "sonos-sdk-discovery",
- "sonos-sdk-events",
  "sonos-sdk-state",
  "thiserror",
  "tracing",

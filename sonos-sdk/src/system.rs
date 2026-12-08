@@ -4,12 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use sonos_api::SonosClient;
 use sonos_discovery::{self, Device};
-use sonos_events::SonosEventManager;
 
 #[cfg(feature = "test-support")]
 use sonos_state::GroupInfo;
@@ -377,46 +376,24 @@ impl SonosSystem {
 
         // 2. Build init closure and store on StateManager (single source of truth)
         let init_fn: EventInitFn = {
-            // Serializes concurrent first-`watch()` calls so at most one
-            // SonosEventManager is ever constructed. `set_event_manager` is
-            // itself idempotent, but without this lock a race would still bind
-            // two callback sockets and spawn two runtimes before one lost.
-            // Not an `AtomicBool`: the guard must stay held across the whole
-            // construct-and-publish critical section below, which is exactly
-            // what an atomic flag cannot express.
-            #[allow(
-                clippy::mutex_atomic,
-                reason = "guard is held across the critical section, not just read"
-            )]
-            let init_lock: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
+            // `start_events` creates the event manager at most once, however many
+            // first `watch()` calls race, so this closure needs no lock of its own.
             let weak_sm = Arc::downgrade(&state_manager);
             Arc::new(
                 move || -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    let mut initialized = init_lock.lock().map_err(|_| SdkError::LockPoisoned)?;
-                    if *initialized {
-                        tracing::trace!("event manager already initialized");
-                        return Ok(());
-                    }
                     // A failed upgrade means the SonosSystem is being torn down
                     // while a watch() is in flight. There is nothing left to
-                    // wire an event manager into, so decline quietly rather than
-                    // building a runtime and a socket for a dead system.
+                    // start events for, so decline quietly rather than building
+                    // a runtime and a socket for a dead system.
                     let Some(sm) = weak_sm.upgrade() else {
                         tracing::debug!(
                             "event manager init skipped: the SonosSystem has been dropped"
                         );
                         return Ok(());
                     };
-                    tracing::debug!("initializing the event manager (first watch() call)");
-                    let em = Arc::new(SonosEventManager::new());
-                    tracing::debug!("event manager created, wiring into the state manager");
-                    // The StateManager owns the only lasting reference, in its
-                    // own OnceLock. SonosSystem deliberately keeps none: a
-                    // second copy of this handle bought nothing and previously
-                    // pretended to be the thing keeping it alive.
-                    sm.set_event_manager(em);
-                    *initialized = true;
-                    tracing::info!("event manager started");
+                    // The StateManager owns the event manager; SonosSystem keeps
+                    // no handle to it.
+                    sm.start_events();
                     Ok(())
                 },
             )
