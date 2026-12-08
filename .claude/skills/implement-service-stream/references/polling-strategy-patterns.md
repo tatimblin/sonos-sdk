@@ -2,16 +2,21 @@
 
 ## Overview
 
-Polling is the fallback when a service's UPnP events do not arrive: the SUBSCRIBE failed, the
-device is firewalled, no first event arrived after the SUBSCRIBE, or the subscription was lost and
-could not be renewed. Each service needs one arm in
+Polling is the fallback when a service's UPnP events do not arrive: the SUBSCRIBE failed (it is
+retried meanwhile), no first NOTIFY arrived within 15 s of the SUBSCRIBE, or the device already
+missed one and the worker marked it silent. The registration's state machine
+(`sonos-events/src/registration/machine.rs`) decides when; its task does the polling. Each service needs one arm in
 the `match` in `poll_sonos()` in `sonos-events/src/polling/strategies.rs`.
 
 ## How a Poll Works
 
 ```rust
-async fn poll_sonos(client: &SonosClient, pair: &SpeakerServicePair) -> PollingResult<EventData> {
-    let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match pair.service {
+async fn poll_sonos(
+    client: &SonosClient,
+    ip: IpAddr,
+    service: Service,
+) -> PollingResult<EventData> {
+    let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match service {
         Service::AVTransport => {
             |client, ip| av_transport::state::poll(client, ip).map(EventData::AVTransport)
         }
@@ -19,7 +24,7 @@ async fn poll_sonos(client: &SonosClient, pair: &SpeakerServicePair) -> PollingR
     };
 
     let client = client.clone();
-    let ip = pair.speaker_ip.to_string();
+    let ip = ip.to_string();
     tokio::task::spawn_blocking(move || poll(&client, &ip))
         .await
         .map_err(|e| PollingError::TaskFailed(format!("polling task panicked: {e}")))?
@@ -31,8 +36,8 @@ async fn poll_sonos(client: &SonosClient, pair: &SpeakerServicePair) -> PollingR
   service's sonos-api `state::poll()` and wraps the result in the service's `EventData` variant.
 - **Blocking I/O** stays off the runtime: `poll()` uses blocking `ureq`, so `poll_sonos` runs it
   on `spawn_blocking`.
-- **Change detection** is the scheduler's job. It compares each poll's `EventData` with the
-  previous one using `PartialEq` and emits an event only when they differ, so the State type
+- **Change detection** is the registration task's job (`sonos-events/src/registration/task.rs`).
+  It compares each poll's `EventData` with the previous one using `PartialEq` and emits an event only when they differ, so the State type
   must derive `PartialEq` (sonos-api's State types all do).
 
 ## Adding a Service
@@ -89,9 +94,10 @@ The arm calls a real speaker, so test it with the script:
 python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_ip> NewService
 ```
 
-The scheduler's own behaviour (change detection, observation stamping, shutdown) is tested in
-`sonos-events/src/polling/scheduler.rs` with the test-only `DeviceStatePoller::Fake`, which
-answers each poll from a closure with no network I/O.
+Polling behaviour (when it starts and stops, change detection, observation stamping, backoff)
+is tested in `sonos-events/src/registration/machine.rs` and `sonos-events/src/registration/task.rs`,
+the latter with the test-only `DeviceStatePoller::Fake`, which answers each poll from a closure
+with no network I/O.
 
 ## Checklist
 

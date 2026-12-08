@@ -342,8 +342,8 @@ pub enum WatchMode {
 `StateManager::is_polling(ip, service)` about the subscription the handle holds — the
 coordinator's for a `PerCoordinator` property. `sonos-events` switches a subscription to
 polling when its NOTIFYs cannot arrive (no first NOTIFY within 15 s of the SUBSCRIBE, a
-subscription lost and not renewed, a device already known to be firewalled, or a failed
-SUBSCRIBE) and back when one arrives, and tells nobody; but every `EnrichedEvent` carries its `EventSource`, and the state worker
+failed SUBSCRIBE, which is retried meanwhile, or a device that already missed a first NOTIFY)
+and back when one arrives on its live subscription, and tells nobody; but every `EnrichedEvent` carries its `EventSource`, and the state worker
 records the source of each subscription's latest update ([sonos-state.md](sonos-state.md)).
 So the handle reports `Polling` from the first polled update and `Events` again from the next
 NOTIFY. A handle that resolved to `Polling` (the event worker is gone) or `CacheOnly` holds no

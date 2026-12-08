@@ -77,9 +77,9 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
                                │       │  • SonosEventManager: ref-      │
                                │       │    counted subscriptions,       │
                                │       │    50 ms grace (sublease)       │
-                               │       │  • EventBroker: subscriptions,  │
-                               │       │    UPnP/polling switching,      │
-                               │       │    firewall detection           │
+                               │       │  • One task per (ip, service):  │
+                               │       │    a state machine for its      │
+                               │       │    subscription and polling     │
                                │       │  • Callback server: NOTIFY      │
                                │       │    handling, routing by SID     │
                                │       └────────────────┬────────────────┘
@@ -198,16 +198,17 @@ sonos-events (SonosEventManager::acquire_watch)
     │ command; then registers the (speaker_id, "volume") pair in
     │ sonos-state's WatchRegistry
     ▼
-sonos-events worker thread (EventBroker)
-    │ Registers the speaker/service pair
+sonos-events worker thread
+    │ Spawns a registration task for (ip, RenderingControl)
     ▼
-sonos-api → soap-client ─── SUBSCRIBE with the callback URL ──► Sonos Device
+registration task: sonos-api → soap-client (on the blocking pool)
+    │ ─── SUBSCRIBE with the callback URL ──────────────────────► Sonos Device
                                                                     │ NOTIFY
                                                                     ▼
 sonos-events callback server ◄──────────────────────────────────────┘
-    │ EventRouter routes by SID
+    │ EventRouter → worker, which routes by SID to the task
     ▼
-sonos-events EventProcessor
+sonos-events registration task
     │ Parse with sonos-api, wrap in EnrichedEvent,
     │ send to the std::sync::mpsc channel new() returned
     ▼
@@ -225,17 +226,18 @@ EventFanout
 system.iter() yields ChangeEvent; WatchHandle::value() re-reads the store
 ```
 
-#### 5. Firewall Fallback Flow
+#### 5. Polling Fallback Flow
 ```
-sonos-events gets no first NOTIFY within 15 s of a SUBSCRIBE
-(an idle speaker that sent one is never polled)
+A registration gets no first NOTIFY within 15 s of a SUBSCRIBE, or its
+SUBSCRIBE fails (an idle speaker that sent a first NOTIFY is never polled)
     │
     ▼
-EventDetector requests polling for that subscription;
-FirewallDetectionCoordinator marks the device blocked for later ones
+Its state machine turns polling on (every 5 s, backing off to 30 s on
+errors). A failed SUBSCRIBE is retried with backoff meanwhile; a missed
+first NOTIFY marks the device silent, so its next registration polls at once
     │
     ▼
-EventBroker switches to polling mode until a NOTIFY arrives
+Polling stops when a NOTIFY arrives on the live subscription
     │
     ▼
 sonos-api (GetVolume, GetTransportInfo, etc.)

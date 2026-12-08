@@ -87,10 +87,12 @@ Subscriptions are reference counted in `sonos-events` (`SonosEventManager`):
 - Last holder dropping schedules the teardown (ref count 1→0)
 
 The delay is not a thread per drop. The event manager is built on
-[`sublease`](https://crates.io/crates/sublease): one pool keyed `(ip, service)` whose single
-timer thread services a deadline-ordered map, so a release is a hash-map update. That thread
-is not the Tokio worker runtime, so teardown timing never depends on a SUBSCRIBE to an
-unreachable speaker.
+[`sublease`](https://crates.io/crates/sublease): one pool keyed `(ip, service)` with a
+deadline-ordered map, so a release is a hash-map update. The pool's timer is a
+`ManualTimer` driven by the `sonos-events` worker thread, which sleeps until the next
+deadline and runs the due teardowns itself; there is no timer thread. The worker never waits
+on the network (every SUBSCRIBE and poll runs from its own registration task on Tokio's
+blocking pool), so teardown timing never depends on a SUBSCRIBE to an unreachable speaker.
 
 Cancellation and expiry race by design, and exactly one wins: both happen under the pool's
 one mutex, and cancelling removes the very deadline row that expiring pops.
@@ -104,7 +106,7 @@ StateManager              watched-key set, property store
     ↓
 SonosEventManager         reference counting on a sublease pool
     ↓
-EventBroker               UPnP events / polling fallback (sonos-events)
+Registration tasks        UPnP events / polling fallback, one per (ip, service)
     ↓
 UPnP SOAP operations
 ```

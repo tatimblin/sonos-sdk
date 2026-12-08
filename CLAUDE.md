@@ -39,6 +39,7 @@ cargo test --workspace --features sonos-sdk/test-support --locked
 # feature can only be named when sonos-sdk is in the selection)
 cargo test -p sonos-api
 cargo test -p sonos-sdk-discovery
+cargo test -p sonos-sdk-events
 cargo test -p sonos-sdk-soap-client
 cargo test -p sonos-sdk --features test-support
 
@@ -127,18 +128,27 @@ cargo check
 - `SonosEventManager` is a sync facade. `acquire_watch()` returns a `WatchGuard` that holds
   one lease on the `(ip, service)` subscription; subscriptions are reference counted by the
   `sublease` crate's keyed pool, with a 50 ms teardown grace period after the last guard drops
-- One background thread runs one current-thread Tokio runtime that owns the event broker,
-  the callback server, the subscriptions and the polling fallback
+- One background thread (`sonos-events`, `src/worker.rs`) runs one current-thread Tokio
+  runtime. It owns the callback server and one task per `(ip, service)` registration, and
+  drives the `sublease` pool's grace-period teardowns from its own loop. It never awaits
+  network I/O: every SUBSCRIBE, RENEW, UNSUBSCRIBE and poll runs on Tokio's blocking pool
+- Each registration is a pure state machine (`src/registration/machine.rs`,
+  `Machine::handle(Input, now) -> Vec<Action>`) run by its own task
+  (`src/registration/task.rs`). It renews at half the grant, retries a failed SUBSCRIBE
+  or RENEW with backoff (2 s doubling to 150 s), and resubscribes at once when a RENEW
+  is answered 412 or the subscription expired. Until it is closed it is always
+  subscribing, subscribed or polling
 - Callback server (`src/callback/`): an `axum` server with a single catch-all route,
   NOTIFY-only, 64 KiB body cap, independent SID/NT/NTS validation; `EventRouter` hands each
-  NOTIFY to the subscription its SID belongs to
-- Polls a service instead when events do not arrive: a failed SUBSCRIBE, no first NOTIFY
-  after a SUBSCRIBE, a lost subscription, or a device already known to be firewalled
-  (`src/firewall.rs`)
+  NOTIFY to the worker, which routes it by SID to the registration's task
+- Polls a service (every 5 s, errors back off to 30 s, never gives up) while events do
+  not arrive: a failed SUBSCRIBE (retried until it succeeds), no first NOTIFY within 15 s
+  of a SUBSCRIBE, or a device the worker already marked silent. A NOTIFY on the live SID
+  stops polling; a speaker that has sent its first NOTIFY never polls for being idle
 - NOTIFYs and polls both become `EnrichedEvent`s carrying sonos-api's state type in
-  `EventData` and an `EventSource` saying where they came from. The broker sends them
-  straight to the consumer's `std::sync::mpsc::Sender`; `SonosEventManager::new()` returns
-  the receiver with the manager
+  `EventData` and an `EventSource` saying where they came from. Each registration task
+  sends them straight to the consumer's `std::sync::mpsc::Sender`;
+  `SonosEventManager::new()` returns the receiver with the manager
 
 **soap-client** - Low-level SOAP transport (smallest crate)
 - Private crate handling HTTP/SOAP transport using ureq (blocking HTTP)
@@ -197,8 +207,9 @@ End Users → sonos-sdk → sonos-state → sonos-events → sonos-api → soap-
 
 **Event Transparency with Fallback** - sonos-events switches between the two sources:
 - Prefers real-time UPnP events when available
-- Proactive firewall detection switches to polling
-- Automatic fallback maintains consistent event stream
+- Polls a registration whose SUBSCRIBE failed or whose first NOTIFY did not arrive within
+  15 s; the worker remembers such a device, so its next registration polls at once
+- One event stream whatever the source; `EventSource` says which
 
 ## Typical Development Workflow
 
@@ -362,7 +373,7 @@ let subscription = client.subscribe(
   - `reqwest` - **dev-dependency only**, the test client that drives sonos-events' callback server end to end
 - **URLs**: `url` - parsing SSDP `LOCATION` and topology `location` values in sonos-discovery and sonos-state
 - **Concurrency**: `parking_lot` - non-poisoning locks (Drop safety) in sonos-state
-- **Subscription pooling**: `sublease` - keyed, reference-counted pool with RAII leases and a debounced teardown, used by sonos-events. No dependencies of its own
+- **Subscription pooling**: `sublease` (0.2.1) - keyed, reference-counted pool with RAII leases and a debounced teardown, used by sonos-events. Its `ManualTimer` is driven by the event worker's loop, so there is no timer thread. No dependencies of its own
 - **Error Handling**: `thiserror` (2.x) - all error types are derived; no hand-written `Display`/`Error` impls remain
 - **Tracing**: `tracing` - Distributed logging and diagnostics
 - **Macros**: `paste` - identifier concatenation in sonos-api's operation macros
