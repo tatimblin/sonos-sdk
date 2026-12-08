@@ -28,7 +28,7 @@ pub(crate) struct EventProcessor {
     subscription_manager: Arc<SubscriptionManager>,
 
     /// Sender for enriched events
-    event_sender: mpsc::UnboundedSender<EnrichedEvent>,
+    event_sender: crate::EventSender,
 
     /// Firewall detection coordinator for event arrival notifications
     firewall_coordinator: Arc<FirewallDetectionCoordinator>,
@@ -46,7 +46,7 @@ impl EventProcessor {
     /// Create a new event processor
     pub(crate) fn new(
         subscription_manager: Arc<SubscriptionManager>,
-        event_sender: mpsc::UnboundedSender<EnrichedEvent>,
+        event_sender: crate::EventSender,
         firewall_coordinator: Arc<FirewallDetectionCoordinator>,
         event_detector: Arc<EventDetector>,
     ) -> Self {
@@ -240,9 +240,9 @@ mod tests {
         EventProcessor,
         Arc<EventDetector>,
         mpsc::UnboundedReceiver<PollingRequest>,
-        mpsc::UnboundedReceiver<EnrichedEvent>,
+        std::sync::mpsc::Receiver<EnrichedEvent>,
     ) {
-        let (event_sender, event_receiver) = mpsc::unbounded_channel();
+        let (event_sender, event_receiver) = std::sync::mpsc::channel();
         let subscription_manager =
             Arc::new(SubscriptionManager::new("http://callback.url".to_string()));
         let mut detector = EventDetector::new(Duration::from_secs(30));
@@ -283,7 +283,7 @@ mod tests {
     /// a registration that is polling.
     #[tokio::test]
     async fn test_processor_records_event_with_detector() {
-        let (processor, detector, mut requests, mut events) = test_processor();
+        let (processor, detector, mut requests, events) = test_processor();
 
         let registration_id = RegistrationId::new(1);
         let pair = SpeakerServicePair::new(
@@ -332,7 +332,7 @@ mod tests {
     /// downstream in `sonos-state`.
     #[tokio::test]
     async fn test_enriched_event_carries_arrival_instant_not_processing_instant() {
-        let (processor, detector, _requests, mut events) = test_processor();
+        let (processor, detector, _requests, events) = test_processor();
 
         let registration_id = RegistrationId::new(1);
         // RFC 5737 TEST-NET-1.

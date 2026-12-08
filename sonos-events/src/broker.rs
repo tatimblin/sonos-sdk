@@ -16,7 +16,7 @@ use sonos_api::Service;
 
 use crate::config::BrokerConfig;
 use crate::error::{BrokerError, BrokerResult};
-use crate::events::{iterator::EventIterator, processor::EventProcessor, types::EnrichedEvent};
+use crate::events::processor::EventProcessor;
 use crate::polling::scheduler::PollingScheduler;
 use crate::registry::{RegistrationId, SpeakerServicePair, SpeakerServiceRegistry};
 use crate::subscription::{
@@ -50,7 +50,7 @@ fn renewal_check_wait(next_due: Option<Duration>, ceiling: Duration) -> Duration
 /// and the callback server shuts down. Every subscription still held is dropped as the
 /// runtime reaps those tasks, and `sonos_api::ManagedSubscription`'s `Drop` sends its
 /// UNSUBSCRIBE, blocking the runtime thread for that request. Unregister first to
-/// UNSUBSCRIBE off the runtime thread. The [`EventIterator`] ends once the events
+/// UNSUBSCRIBE off the runtime thread. The event receiver ends once the events
 /// already queued have been delivered.
 pub(crate) struct EventBroker {
     /// Speaker/service registration registry
@@ -73,9 +73,6 @@ pub(crate) struct EventBroker {
 
     /// Polling scheduler
     polling_scheduler: Arc<PollingScheduler>,
-
-    /// Event receiver for the iterator (taken when creating iterator)
-    event_receiver: Option<mpsc::UnboundedReceiver<EnrichedEvent>>,
 
     /// Background task handles, aborted on drop
     background_tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -150,17 +147,18 @@ impl EventBroker {
     /// Start a broker: bind the callback server and start the background tasks.
     ///
     /// Must be called within a Tokio runtime, which the broker's tasks then run on.
-    pub(crate) async fn new() -> BrokerResult<Self> {
-        Self::with_config(BrokerConfig::default()).await
+    /// Every event goes to `event_sender`.
+    pub(crate) async fn new(event_sender: crate::EventSender) -> BrokerResult<Self> {
+        Self::with_config(BrokerConfig::default(), event_sender).await
     }
 
     /// Start a broker with non-default tunables. Production always uses the defaults;
     /// tests pick a free callback port and polling intervals that never fire.
-    async fn with_config(config: BrokerConfig) -> BrokerResult<Self> {
+    async fn with_config(
+        config: BrokerConfig,
+        event_sender: crate::EventSender,
+    ) -> BrokerResult<Self> {
         debug!(config = ?config, "initializing event broker");
-
-        // Main event channel
-        let (event_sender, event_receiver) = mpsc::unbounded_channel();
 
         let registry = Arc::new(SpeakerServiceRegistry::new(config.max_registrations));
 
@@ -238,7 +236,6 @@ impl EventBroker {
             firewall_coordinator,
             event_detector,
             polling_scheduler,
-            event_receiver: Some(event_receiver),
             background_tasks,
         })
     }
@@ -708,16 +705,6 @@ impl EventBroker {
 
         Ok(registry.unregister(registration_id).await?)
     }
-
-    /// Get an event iterator for consuming events
-    /// This consumes the broker's event receiver, so it can only be called once
-    pub(crate) fn event_iterator(&mut self) -> BrokerResult<EventIterator> {
-        let receiver = self
-            .event_receiver
-            .take()
-            .ok_or(BrokerError::EventIteratorTaken)?;
-        Ok(EventIterator::new(receiver))
-    }
 }
 
 #[cfg(test)]
@@ -725,6 +712,7 @@ mod tests {
     use super::*;
     use crate::firewall::FirewallStatus;
     use crate::subscription::event_detector::PollingReason;
+    use crate::EnrichedEvent;
 
     /// The port `broker`'s callback server listens on, read back from its URL.
     fn callback_port(broker: &EventBroker) -> u16 {
@@ -772,7 +760,7 @@ mod tests {
     /// covered.
     #[tokio::test]
     async fn test_unregister_releases_router_sid() {
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = std::sync::mpsc::channel();
         let scheduler = PollingScheduler::new(
             event_tx,
             Duration::from_secs(5),
@@ -841,7 +829,7 @@ mod tests {
     /// reaching the scheduler. It would poll until process exit.
     #[tokio::test]
     async fn test_stale_start_does_not_spawn_polling_task() {
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = std::sync::mpsc::channel();
         let scheduler = PollingScheduler::new(
             event_tx,
             Duration::from_secs(5),
@@ -934,7 +922,7 @@ mod tests {
         let (req_tx, mut req_rx) = mpsc::unbounded_channel();
         detector.set_polling_request_sender(req_tx);
 
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = std::sync::mpsc::channel();
         let scheduler = PollingScheduler::new(
             event_tx,
             Duration::from_secs(60),
@@ -970,7 +958,7 @@ mod tests {
     /// fallback. Failure is induced with the concurrency cap — no network needed.
     #[tokio::test]
     async fn test_failed_start_clears_polling_marker() {
-        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = std::sync::mpsc::channel();
         // Concurrency cap of 0: `start_polling` checks `tasks.len() >= cap` before
         // spawning, so every request fails and no polling task is ever created. That
         // exercises the failure branch with no network and no waiting.
@@ -1046,22 +1034,30 @@ mod tests {
     }
 
     /// A broker whose callback port is OS-assigned and whose polling intervals are long
-    /// enough that no fallback task actually polls during a test.
-    async fn test_broker() -> EventBroker {
+    /// enough that no fallback task actually polls during a test, with the receiver for
+    /// its events. Keep the receiver: once it drops, polling tasks stop.
+    async fn test_broker() -> (EventBroker, std::sync::mpsc::Receiver<EnrichedEvent>) {
         test_broker_with_first_event_timeout(BrokerConfig::default().first_event_timeout).await
     }
 
     /// [`test_broker`], with a given wait for a subscription's first NOTIFY.
-    async fn test_broker_with_first_event_timeout(first_event_timeout: Duration) -> EventBroker {
-        EventBroker::with_config(BrokerConfig {
-            callback_port_range: free_port_range(),
-            base_polling_interval: Duration::from_secs(300),
-            max_polling_interval: Duration::from_secs(600),
-            first_event_timeout,
-            ..BrokerConfig::default()
-        })
+    async fn test_broker_with_first_event_timeout(
+        first_event_timeout: Duration,
+    ) -> (EventBroker, std::sync::mpsc::Receiver<EnrichedEvent>) {
+        let (event_sender, events) = std::sync::mpsc::channel();
+        let broker = EventBroker::with_config(
+            BrokerConfig {
+                callback_port_range: free_port_range(),
+                base_polling_interval: Duration::from_secs(300),
+                max_polling_interval: Duration::from_secs(600),
+                first_event_timeout,
+                ..BrokerConfig::default()
+            },
+            event_sender,
+        )
         .await
-        .expect("broker should start on an OS-assigned callback port")
+        .expect("broker should start on an OS-assigned callback port");
+        (broker, events)
     }
 
     /// The fallback rule end to end, through a real broker and its monitor: a
@@ -1083,7 +1079,8 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let broker = test_broker_with_first_event_timeout(Duration::from_millis(300)).await;
+        let (broker, _events) =
+            test_broker_with_first_event_timeout(Duration::from_millis(300)).await;
         let speaker_ip: IpAddr = "127.0.0.1".parse().unwrap();
 
         let idle = broker
@@ -1142,7 +1139,7 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let broker = test_broker().await;
+        let (broker, _events) = test_broker().await;
         let speaker_ip: IpAddr = "127.0.0.1".parse().unwrap();
 
         let first = broker
@@ -1197,8 +1194,7 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let mut broker = test_broker().await;
-        let mut events = broker.event_iterator().expect("first call");
+        let (broker, events) = test_broker().await;
         broker
             .register_speaker_service("127.0.0.1".parse().unwrap(), Service::AVTransport)
             .await
@@ -1208,7 +1204,7 @@ mod tests {
 
         // Every sender lives in an aborted task, so the stream ends.
         tokio::time::timeout(Duration::from_secs(2), async {
-            while events.next_async().await.is_some() {}
+            while crate::next_event(&events).await.is_some() {}
         })
         .await
         .expect("the event stream must end once the broker is dropped");
@@ -1318,7 +1314,7 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no stalling speaker can be bound");
             return;
         };
-        let broker = test_broker().await;
+        let (broker, _events) = test_broker().await;
         let callback_port = callback_port(&broker);
         let started = std::time::Instant::now();
 
@@ -1388,7 +1384,7 @@ mod tests {
             return;
         };
         // Default renewal_threshold, so the loop's ceiling is 150 s.
-        let broker = test_broker().await;
+        let (broker, _events) = test_broker().await;
         // Let the loop run its first check and go to sleep before subscribing.
         tokio::time::sleep(Duration::from_millis(100)).await;
 

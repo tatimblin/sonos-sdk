@@ -9,7 +9,6 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use crate::broker::EventBroker;
-use crate::events::iterator::EventIterator;
 use crate::{EnrichedEvent, RegistrationId};
 use sonos_api::Service;
 use tokio::sync::mpsc as tokio_mpsc;
@@ -24,10 +23,9 @@ pub(crate) enum Command {
 
 /// Spawns the background event worker thread
 ///
-/// The worker owns its own tokio runtime and manages:
-/// - The EventBroker (async)
-/// - Subscription management
-/// - Event forwarding to sync channels
+/// The worker owns its own tokio runtime, which runs the EventBroker: the callback
+/// server, subscriptions and polling. The broker sends every event straight to
+/// `event_tx`.
 pub(crate) fn spawn_event_worker(
     command_rx: tokio_mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<EnrichedEvent>,
@@ -52,12 +50,16 @@ pub(crate) fn spawn_event_worker(
 }
 
 /// Main event loop running inside the tokio runtime
+///
+/// Commands are handled one at a time in arrival order, which keeps Subscribe and
+/// Unsubscribe for the same pair ordered. Handling one awaits network I/O (a SUBSCRIBE
+/// to an unreachable speaker takes the SOAP client's full timeout), but events do not
+/// wait for it: the broker's own tasks send them to `event_tx` meanwhile.
 async fn run_event_loop(
     mut command_rx: tokio_mpsc::UnboundedReceiver<Command>,
     event_tx: mpsc::Sender<EnrichedEvent>,
 ) {
-    // Create EventBroker (async)
-    let mut broker = match EventBroker::new().await {
+    let broker = match EventBroker::new(event_tx).await {
         Ok(b) => b,
         Err(e) => {
             tracing::error!(error = %e, "failed to create event broker; no events will be delivered");
@@ -65,103 +67,57 @@ async fn run_event_loop(
         }
     };
 
-    // Get event iterator
-    let events = match broker.event_iterator() {
-        Ok(iter) => iter,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to get event iterator; no events will be delivered");
-            return;
-        }
-    };
-
     // Track registration IDs for each (ip, service) pair
     let mut registration_ids: HashMap<(IpAddr, Service), RegistrationId> = HashMap::new();
 
-    // Events are forwarded on their own task. Handling a command awaits network I/O
-    // (a SUBSCRIBE to an unreachable speaker takes the SOAP client's full timeout), and
-    // when forwarding shared this loop no event reached the sync side until that
-    // command finished. Commands stay on this loop, handled one at a time in arrival
-    // order, which keeps Subscribe and Unsubscribe for the same pair ordered.
-    let mut forwarder = tokio::spawn(forward_events(events, event_tx));
-    let mut forwarding_done = false;
-
     tracing::info!("event worker started");
 
-    loop {
-        tokio::select! {
-            biased;
-
-            cmd = command_rx.recv() => {
-                match cmd {
-                    Some(Command::Subscribe { ip, service }) => {
-                        tracing::debug!(%ip, ?service, "worker subscribing");
-                        match broker.register_speaker_service(ip, service).await {
-                            Ok(registration_id) => {
-                                registration_ids.insert((ip, service), registration_id);
-                                tracing::debug!(
-                                    %ip,
-                                    ?service,
-                                    %registration_id,
-                                    "registered speaker service"
-                                );
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    %ip,
-                                    ?service,
-                                    error = %e,
-                                    "failed to register speaker service; no events or polling for it"
-                                );
-                            }
-                        }
+    // Ends once every sender is gone and every buffered command has been handled,
+    // including the pool's final teardowns, which arrive as the manager drops.
+    while let Some(cmd) = command_rx.recv().await {
+        match cmd {
+            Command::Subscribe { ip, service } => {
+                tracing::debug!(%ip, ?service, "worker subscribing");
+                match broker.register_speaker_service(ip, service).await {
+                    Ok(registration_id) => {
+                        registration_ids.insert((ip, service), registration_id);
+                        tracing::debug!(
+                            %ip,
+                            ?service,
+                            %registration_id,
+                            "registered speaker service"
+                        );
                     }
-                    Some(Command::Unsubscribe { ip, service }) => {
-                        tracing::debug!(%ip, ?service, "worker unsubscribing");
-                        if let Some(reg_id) = registration_ids.remove(&(ip, service)) {
-                            if let Err(e) = broker.unregister_speaker_service(reg_id).await {
-                                tracing::debug!(
-                                    %ip,
-                                    ?service,
-                                    error = %e,
-                                    "failed to unregister speaker service"
-                                );
-                            }
-                        } else {
-                            // Expected when the matching Subscribe failed to register.
-                            tracing::debug!(
-                                %ip,
-                                ?service,
-                                "no registration to unsubscribe"
-                            );
-                        }
-                    }
-                    // Every sender is gone and every buffered command has been
-                    // handled, including the pool's final teardowns.
-                    None => {
-                        tracing::debug!("command channel closed, shutting down worker");
-                        break;
+                    Err(e) => {
+                        tracing::warn!(
+                            %ip,
+                            ?service,
+                            error = %e,
+                            "failed to register speaker service; no events or polling for it"
+                        );
                     }
                 }
             }
-
-            // The forwarder finishes when the event receiver is dropped or the
-            // event stream ends. Keep handling commands anyway: the last ones
-            // are the pool's teardowns, which arrive as the manager drops.
-            _ = &mut forwarder, if !forwarding_done => forwarding_done = true,
+            Command::Unsubscribe { ip, service } => {
+                tracing::debug!(%ip, ?service, "worker unsubscribing");
+                if let Some(reg_id) = registration_ids.remove(&(ip, service)) {
+                    if let Err(e) = broker.unregister_speaker_service(reg_id).await {
+                        tracing::debug!(
+                            %ip,
+                            ?service,
+                            error = %e,
+                            "failed to unregister speaker service"
+                        );
+                    }
+                } else {
+                    // Expected when the matching Subscribe failed to register.
+                    tracing::debug!(%ip, ?service, "no registration to unsubscribe");
+                }
+            }
         }
     }
 
-    forwarder.abort();
+    tracing::debug!("command channel closed, shutting down worker");
+    drop(broker);
     tracing::info!("event worker shut down");
-}
-
-/// Forward broker events to the sync channel until either side goes away.
-async fn forward_events(mut events: EventIterator, event_tx: mpsc::Sender<EnrichedEvent>) {
-    while let Some(event) = events.next_async().await {
-        if event_tx.send(event).is_err() {
-            tracing::debug!("event receiver dropped, stopping event forwarding");
-            return;
-        }
-    }
-    tracing::debug!("event stream ended, stopping event forwarding");
 }

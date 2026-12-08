@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Notify, RwLock};
+use tokio::sync::{Notify, RwLock};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, trace, warn};
 
@@ -116,7 +116,7 @@ impl PollingTask {
         interval: Duration,
         max_interval: Duration,
         device_poller: Arc<DeviceStatePoller>,
-        event_sender: mpsc::UnboundedSender<EnrichedEvent>,
+        event_sender: crate::EventSender,
     ) -> Self {
         let shutdown_signal = Arc::new(ShutdownSignal::new());
 
@@ -144,7 +144,7 @@ impl PollingTask {
         interval: Duration,
         max_interval: Duration,
         device_poller: Arc<DeviceStatePoller>,
-        event_sender: mpsc::UnboundedSender<EnrichedEvent>,
+        event_sender: crate::EventSender,
         shutdown_signal: Arc<ShutdownSignal>,
     ) {
         debug!(
@@ -284,7 +284,7 @@ pub(crate) struct PollingScheduler {
     device_poller: Arc<DeviceStatePoller>,
 
     /// Event sender for emitting synthetic events
-    event_sender: mpsc::UnboundedSender<EnrichedEvent>,
+    event_sender: crate::EventSender,
 
     /// Base polling interval
     base_interval: Duration,
@@ -301,7 +301,7 @@ impl PollingScheduler {
     ///
     /// Every task polls at `base_interval`; `max_interval` caps the error backoff.
     pub(crate) fn new(
-        event_sender: mpsc::UnboundedSender<EnrichedEvent>,
+        event_sender: crate::EventSender,
         base_interval: Duration,
         max_interval: Duration,
         max_concurrent_tasks: usize,
@@ -469,11 +469,11 @@ mod tests {
         round_trip: Duration,
     ) -> (
         PollingTask,
-        mpsc::UnboundedReceiver<EnrichedEvent>,
+        std::sync::mpsc::Receiver<EnrichedEvent>,
         Arc<Mutex<Vec<PollTiming>>>,
     ) {
         let (poller, timings) = fake_poller(round_trip);
-        let (event_sender, event_receiver) = mpsc::unbounded_channel();
+        let (event_sender, event_receiver) = std::sync::mpsc::channel();
 
         let task = PollingTask::start(
             RegistrationId::new(1),
@@ -490,7 +490,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_polling_task_lifecycle() {
-        let (event_sender, _event_receiver) = mpsc::unbounded_channel();
+        let (event_sender, _event_receiver) = std::sync::mpsc::channel();
         let scheduler = PollingScheduler::new(
             event_sender,
             Duration::from_millis(100), // Fast polling for testing
@@ -529,7 +529,7 @@ mod tests {
     /// stalls without reaching any real device.
     #[tokio::test]
     async fn test_stop_polling_does_not_hold_lock_across_shutdown() {
-        let (event_sender, _event_receiver) = mpsc::unbounded_channel();
+        let (event_sender, _event_receiver) = std::sync::mpsc::channel();
         let scheduler = Arc::new(PollingScheduler::new(
             event_sender,
             // Enter the first poll almost immediately, so a slow shutdown is in flight
@@ -606,7 +606,7 @@ mod tests {
     /// reaches a poll and contacts nothing.
     #[tokio::test]
     async fn test_shutdown_interrupts_pending_sleep() {
-        let (event_sender, _event_receiver) = mpsc::unbounded_channel();
+        let (event_sender, _event_receiver) = std::sync::mpsc::channel();
         let scheduler = PollingScheduler::new(
             event_sender,
             // Far longer than the assertion timeout below, so passing requires the
@@ -687,10 +687,10 @@ mod tests {
     async fn test_polling_event_observed_before_its_request() {
         // A round trip far wider than scheduling jitter, so "before request" and "after
         // response" cannot be confused for each other.
-        let (task, mut events, timings) =
+        let (task, events, timings) =
             start_faked_task(Duration::from_millis(10), Duration::from_millis(400));
 
-        let event = events.recv().await.expect("polling event");
+        let event = crate::next_event(&events).await.expect("polling event");
         task.shutdown().await.unwrap();
 
         let timing = timings.lock().unwrap()[0];
@@ -713,10 +713,10 @@ mod tests {
     /// stamp's provenance; this one checks the ordering decision that stamp drives.
     #[tokio::test]
     async fn test_polling_event_does_not_supersede_a_fresher_observation() {
-        let (task, mut events, timings) =
+        let (task, events, timings) =
             start_faked_task(Duration::from_millis(10), Duration::from_millis(400));
 
-        let event = events.recv().await.expect("polling event");
+        let event = crate::next_event(&events).await.expect("polling event");
         task.shutdown().await.unwrap();
 
         // Stands in for a NOTIFY arrival or local write observed mid-round-trip.
@@ -737,16 +737,20 @@ mod tests {
     /// observes the device later than that, so it must supersede it.
     #[tokio::test]
     async fn test_newer_polling_event_still_supersedes() {
-        let (task, mut events, _timings) =
+        let (task, events, _timings) =
             start_faked_task(Duration::from_millis(10), Duration::from_millis(100));
 
-        let first = events.recv().await.expect("first polling event");
+        let first = crate::next_event(&events)
+            .await
+            .expect("first polling event");
 
         // Observed between the two polls: after the first event, before the second poll's
         // request goes out.
         let competing_observation = Instant::now();
 
-        let second = events.recv().await.expect("second polling event");
+        let second = crate::next_event(&events)
+            .await
+            .expect("second polling event");
         task.shutdown().await.unwrap();
 
         assert!(
@@ -765,15 +769,16 @@ mod tests {
     /// runtime.
     #[tokio::test]
     async fn test_dropped_task_stops_polling() {
-        let (task, mut events, _timings) =
-            start_faked_task(Duration::from_millis(10), Duration::ZERO);
-        events.recv().await.expect("the task is polling");
+        let (task, events, _timings) = start_faked_task(Duration::from_millis(10), Duration::ZERO);
+        crate::next_event(&events)
+            .await
+            .expect("the task is polling");
 
         drop(task);
 
         // Every poll reports a change, so only a stopped loop lets the stream end.
         tokio::time::timeout(Duration::from_secs(1), async {
-            while events.recv().await.is_some() {}
+            while crate::next_event(&events).await.is_some() {}
         })
         .await
         .expect("the polling loop outlived its task");
@@ -789,10 +794,10 @@ mod tests {
     #[tokio::test]
     async fn test_interval_stays_fixed_across_changes() {
         let interval = Duration::from_millis(50);
-        let (task, mut events, _timings) = start_faked_task(interval, Duration::ZERO);
+        let (task, events, _timings) = start_faked_task(interval, Duration::ZERO);
 
         for n in 0..5 {
-            let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            let event = tokio::time::timeout(Duration::from_secs(1), crate::next_event(&events))
                 .await
                 .unwrap_or_else(|_| panic!("poll {n} did not arrive at the configured interval"))
                 .expect("polling event");
@@ -855,7 +860,7 @@ mod tests {
                 }
             })
         }));
-        let (event_sender, mut events) = mpsc::unbounded_channel();
+        let (event_sender, events) = std::sync::mpsc::channel();
         let task = PollingTask::start(
             RegistrationId::new(1),
             SpeakerServicePair::new("203.0.113.71".parse().unwrap(), Service::GroupManagement),
@@ -865,7 +870,7 @@ mod tests {
             event_sender,
         );
 
-        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        let event = tokio::time::timeout(Duration::from_secs(5), crate::next_event(&events))
             .await
             .expect("the task gave up instead of retrying until the speaker answered")
             .expect("polling event");

@@ -63,6 +63,29 @@ pub use manager::{SonosEventManager, WatchGuard, WatchRegistry};
 pub use manager_error::EventManagerError;
 pub use registry::RegistrationId;
 
+/// Where every event goes, UPnP and polling alike: straight to the consumer's
+/// receiver, with no task in between. `send` never blocks, so the runtime's tasks can
+/// call it.
+pub(crate) type EventSender = std::sync::mpsc::Sender<EnrichedEvent>;
+
+/// The next event on `rx`, awaited without blocking the runtime the producers run on;
+/// `None` once every sender is gone.
+#[cfg(test)]
+pub(crate) async fn next_event(
+    rx: &std::sync::mpsc::Receiver<EnrichedEvent>,
+) -> Option<EnrichedEvent> {
+    use std::sync::mpsc::TryRecvError;
+    loop {
+        match rx.try_recv() {
+            Ok(event) => return Some(event),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    }
+}
+
 /// Held by every test that binds a fake speaker on `127.0.0.1:1400`. The SOAP client
 /// always targets port 1400, so those tests cannot pick their own port, and run in
 /// parallel all but one would find it taken and skip.

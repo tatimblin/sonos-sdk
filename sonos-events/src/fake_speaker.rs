@@ -26,6 +26,8 @@ pub(crate) enum RenewReply {
 /// arrived.
 pub(crate) struct FakeSpeaker {
     log: Arc<Mutex<Vec<(Instant, String)>>>,
+    /// The `CALLBACK` URL of the latest SUBSCRIBE that carried one.
+    callback: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -36,12 +38,14 @@ impl FakeSpeaker {
     pub(crate) fn bind(sids: &[&str], first_grant: u32, renew: RenewReply) -> Option<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:1400").ok()?;
         let log = Arc::new(Mutex::new(Vec::new()));
+        let callback = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let mut sids: VecDeque<String> = sids.iter().map(|s| s.to_string()).collect();
         let mut granted = first_grant;
 
         let thread = std::thread::spawn({
             let log = Arc::clone(&log);
+            let callback = Arc::clone(&callback);
             let stop = Arc::clone(&stop);
             move || {
                 for stream in listener.incoming() {
@@ -63,6 +67,10 @@ impl FakeSpeaker {
                         } else if let Some((name, value)) = trimmed.split_once(':') {
                             if name.eq_ignore_ascii_case("SID") {
                                 sid = Some(value.trim().to_string());
+                            } else if name.eq_ignore_ascii_case("CALLBACK") {
+                                let url =
+                                    value.trim().trim_start_matches('<').trim_end_matches('>');
+                                *callback.lock().unwrap() = Some(url.to_string());
                             }
                         }
                         line.clear();
@@ -111,6 +119,7 @@ impl FakeSpeaker {
 
         Some(Self {
             log,
+            callback,
             stop,
             thread: Some(thread),
         })
@@ -119,6 +128,12 @@ impl FakeSpeaker {
     /// Every request so far, in arrival order.
     pub(crate) fn requests(&self) -> Vec<String> {
         self.timed_requests().into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The `CALLBACK` URL of the latest SUBSCRIBE that carried one: where the
+    /// subscriber wants its NOTIFYs.
+    pub(crate) fn callback_url(&self) -> Option<String> {
+        self.callback.lock().unwrap().clone()
     }
 
     /// Every request so far, with the time it arrived.

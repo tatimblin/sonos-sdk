@@ -565,6 +565,94 @@ mod tests {
         assert_eq!(registry.events(), ["register", "unregister"]);
     }
 
+    /// A NOTIFY reaches `take_events()` through the real worker: the speaker sends
+    /// it to the callback URL the worker subscribed with, and it comes out of the
+    /// receiver as a UPnP event.
+    #[test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    fn test_notify_reaches_take_events() {
+        use crate::fake_speaker::{FakeSpeaker, RenewReply};
+        use std::io::{Read, Write};
+
+        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let Some(speaker) = FakeSpeaker::bind(&["uuid:rc"], 1800, RenewReply::Grant(1800)) else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
+        let manager = SonosEventManager::new();
+        manager.set_watch_registry(Arc::new(OrderingRegistry::default()));
+        let events = manager.take_events().expect("first call");
+        let guard = manager
+            .acquire_watch(
+                &SpeakerId::new("RINCON_123"),
+                "volume",
+                IpAddr::from([127, 0, 0, 1]),
+                Service::RenderingControl,
+            )
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + PATIENCE;
+        let callback = loop {
+            if let Some(url) = speaker.callback_url() {
+                break url;
+            }
+            assert!(std::time::Instant::now() < deadline, "no SUBSCRIBE arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // `http://<ip>:<port>`, with or without a path.
+        let (host, path) = callback
+            .trim_start_matches("http://")
+            .split_once('/')
+            .unwrap_or((callback.trim_start_matches("http://"), ""));
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/RCS/"&gt;&lt;InstanceID val="0"&gt;&lt;Volume channel="Master" val="25"/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;</LastChange></e:property></e:propertyset>"#;
+        let mut stream = std::net::TcpStream::connect(host).expect("callback server");
+        write!(
+            stream,
+            "NOTIFY /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: text/xml\r\n\
+             NT: upnp:event\r\nNTS: upnp:propchange\r\nSID: uuid:rc\r\nSEQ: 0\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+
+        let event = events
+            .recv_timeout(PATIENCE)
+            .expect("the NOTIFY must come out of take_events()");
+        assert_eq!(event.service, Service::RenderingControl);
+        assert!(
+            matches!(
+                event.event_source,
+                crate::EventSource::UPnPNotification { .. }
+            ),
+            "{:?}",
+            event.event_source
+        );
+
+        // Unsubscribe while the speaker and the port lock are still held, so the
+        // UNSUBSCRIBE cannot reach the next test's speaker.
+        drop(guard);
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !speaker
+            .requests()
+            .iter()
+            .any(|r| r == "UNSUBSCRIBE uuid:rc")
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            speaker
+                .requests()
+                .iter()
+                .any(|r| r == "UNSUBSCRIBE uuid:rc"),
+            "{:?}",
+            speaker.requests()
+        );
+    }
+
     /// The event stream has one consumer.
     #[test]
     fn test_take_events_once() {

@@ -4,6 +4,5 @@
 //! for consuming events. It supports both UPnP events and synthetic polling events,
 //! providing transparent switching between event sources.
 
-pub(crate) mod iterator;
 pub(crate) mod processor;
 pub(crate) mod types;

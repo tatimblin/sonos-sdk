@@ -11,9 +11,6 @@ pub(crate) enum BrokerError {
 
     #[error("Callback server error: {0}")]
     CallbackServer(String),
-
-    #[error("Event iterator already created")]
-    EventIteratorTaken,
 }
 
 /// Errors related to speaker/service registry operations
