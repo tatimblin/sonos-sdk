@@ -66,9 +66,10 @@ sudo ufw allow 3400:3500/tcp
 
 ## Diagnosing issues
 
-`WatchHandle::mode()` reports which transport is actually behind a given watch —
-`Events` for real-time UPnP, `Polling` when the subscription failed, `CacheOnly`
-when no event manager is configured. `has_realtime_events()` is the same answer
+`WatchHandle::mode()` reports which transport is behind a given watch right now —
+`Events` for real-time UPnP, `Polling` once the SDK has fallen back to polling
+(from the first polled update, and back to `Events` when events resume),
+`CacheOnly` when no event manager is configured. `has_realtime_events()` is the same answer
 narrowed to a bool:
 
 ```rust

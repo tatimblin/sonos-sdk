@@ -92,7 +92,9 @@ for _event in sonos.iter() {
 `sonos.iter()` only emits events for properties that are already being watched,
 so acquire every handle you care about before entering the loop.
 
-`WatchHandle` is a live view, not a snapshot: `value()` reads the current value on every call, so one handle held across a whole loop reports every change. It returns `Option<P>` by value — `None` if nothing has been observed yet. `has_value()` is the same live read as a bool, and `mode()` reports what is behind this watch: `WatchMode::Events` for real-time UPnP events, `WatchMode::Polling` when the subscription failed and polling is standing in, `WatchMode::CacheOnly` when no event manager is configured and only `fetch()` will move the value.
+`WatchHandle` is a live view, not a snapshot: `value()` reads the current value on every call, so one handle held across a whole loop reports every change. It returns `Option<P>` by value — `None` if nothing has been observed yet. `has_value()` is the same live read as a bool, and `mode()` reports what is behind this watch right now: `WatchMode::Events` for real-time UPnP events, `WatchMode::Polling` while the SDK has fallen back to polling the speaker (it switches back to `Events` when events resume), `WatchMode::CacheOnly` when no event manager is configured and only `fetch()` will move the value.
+
+`watch()` does not wait for a value. It returns immediately, and `value()` (like `get()`) is `None` until the speaker's first update arrives, typically around 100 ms later. Use `watch_or_fetch()` below when you need a value straight away.
 
 Hold the handle for as long as you want updates. The subscription starts on the first `watch()` and is torn down 50ms after the last handle drops, so a handle that genuinely must be dropped and reacquired does not churn the subscription.
 

@@ -76,12 +76,13 @@ grace period:
 pub struct WatchHandle<P> {
     /// Reads the property from the store on demand.
     read: Box<dyn Fn() -> Option<P> + Send + Sync>,
-    mode: WatchMode,
+    /// Reports the delivery mode on demand (live, like `read`).
+    mode: Box<dyn Fn() -> WatchMode + Send + Sync>,
     _cleanup: WatchCleanup,
 }
 
 impl<P> WatchHandle<P> {
-    /// Returns the watch mode (Events, Polling, or CacheOnly)
+    /// Returns the current watch mode (Events, Polling, or CacheOnly)
     pub fn mode(&self) -> WatchMode;
 
     /// Reads the current value from the store. Live: re-reads on every call.
@@ -106,7 +107,7 @@ enum WatchCleanup {
 pub enum WatchMode {
     /// UPnP event subscription is active - real-time updates
     Events,
-    /// UPnP subscription failed, polling fallback active
+    /// Polling fallback active (switches back to Events when events resume)
     Polling,
     /// No event manager - cache-only mode
     CacheOnly,

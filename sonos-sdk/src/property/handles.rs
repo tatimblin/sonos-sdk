@@ -3,7 +3,8 @@
 //! Provides a consistent pattern for accessing any property on a speaker:
 //! - `get()` - Get cached value (instant, no network)
 //! - `fetch()` - Fetch fresh value from device (blocking API call)
-//! - `watch()` - Returns a `WatchHandle` that keeps the subscription alive
+//! - `watch()` - Returns a `WatchHandle` that keeps the subscription alive; it
+//!   holds no value until the first update lands (`watch_or_fetch()` seeds one)
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use sonos_api::operation::{ComposableOperation, UPnPOperation};
-use sonos_api::{ServiceScope, SonosClient};
+use sonos_api::{Service, ServiceScope, SonosClient};
 use sonos_event_manager::WatchGuard;
 use sonos_state::{
     property::{Property, SonosProperty},
@@ -66,10 +67,12 @@ fn first_subscribe_failure() -> bool {
 // Watch status types
 // ============================================================================
 
-/// How property updates will be delivered after calling `watch()`
+/// How a watched property's updates are being delivered
 ///
-/// This enum indicates the mechanism that will be used to receive property
-/// updates. The SDK automatically selects the best available method.
+/// Reported by [`WatchHandle::mode`], which reads it live: a handle that starts
+/// as [`WatchMode::Events`] reports [`WatchMode::Polling`] while the SDK has
+/// fallen back to polling the speaker, and `Events` again once UPnP events
+/// resume. The SDK selects and switches the mechanism automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WatchMode {
     /// UPnP event subscription is active - real-time updates will be received
@@ -78,11 +81,16 @@ pub enum WatchMode {
     /// properties change on the device.
     Events,
 
-    /// UPnP subscription failed, updates may come via polling fallback
+    /// Updates are arriving by polling the speaker, not by UPnP events
     ///
-    /// The event manager was configured but subscription failed (possibly due
-    /// to firewall). The SDK's polling fallback may still provide updates,
-    /// but they won't be real-time.
+    /// The SDK falls back to polling when a subscription cannot be made or its
+    /// events stop arriving (a firewall blocking the callback port, typically):
+    /// after about 30 s without an event, or sooner when the firewall check
+    /// fails. A handle reports this from the first polled update on. Updates
+    /// still come, but only as often as the poll interval (5 s, backing off).
+    ///
+    /// A handle also starts in this mode, and stays in it, when the event
+    /// worker has stopped and the subscription could not even be requested.
     Polling,
 
     /// No event manager configured - cache-only mode
@@ -152,14 +160,21 @@ pub struct WatchHandle<P> {
     /// itself keeps `WatchHandle` unaware of which one it came from, so the two
     /// construction sites cannot drift into two different notions of "current".
     read: Box<dyn Fn() -> Option<P> + Send + Sync>,
-    mode: WatchMode,
+    /// Reports the delivery mode on demand — see [`mode_reader`].
+    mode: Box<dyn Fn() -> WatchMode + Send + Sync>,
     _cleanup: WatchCleanup,
 }
 
 impl<P> WatchHandle<P> {
-    /// Returns the watch mode (Events, Polling, or CacheOnly).
+    /// Returns how updates are being delivered right now (Events, Polling, or
+    /// CacheOnly).
+    ///
+    /// A live read, like [`Self::value`]: an `Events` handle reports `Polling`
+    /// once the SDK's fallback has delivered an update by polling, and
+    /// `Events` again after the next UPnP event. `Polling` and `CacheOnly`
+    /// handles that started that way never change.
     pub fn mode(&self) -> WatchMode {
-        self.mode
+        (self.mode)()
     }
 
     /// Returns the property's current value, read live from the state store.
@@ -183,9 +198,10 @@ impl<P> WatchHandle<P> {
         self.value().is_some()
     }
 
-    /// Returns true if real-time UPnP events are active.
+    /// Returns true if real-time UPnP events are active — `mode()` is
+    /// [`WatchMode::Events`].
     pub fn has_realtime_events(&self) -> bool {
-        self.mode == WatchMode::Events
+        self.mode() == WatchMode::Events
     }
 }
 
@@ -193,8 +209,38 @@ impl<P: fmt::Debug> fmt::Debug for WatchHandle<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WatchHandle")
             .field("value", &self.value())
-            .field("mode", &self.mode)
+            .field("mode", &self.mode())
             .finish()
+    }
+}
+
+/// Builds a handle's `mode` reader from the mode its `watch()` resolved to.
+///
+/// Only an `Events` handle can change: the stream falls back to polling a
+/// subscription whose events stop, and goes back when they resume, without
+/// telling the SDK. The state layer records which one delivered each
+/// subscription's latest update, so the reader asks it about the `(ip,
+/// service)` subscription this handle holds — the coordinator's, for a
+/// `PerCoordinator` property. `Polling` and `CacheOnly` hold no subscription,
+/// so they are fixed.
+fn mode_reader(
+    resolved: WatchMode,
+    state_manager: &Arc<StateManager>,
+    ip: IpAddr,
+    service: Service,
+) -> Box<dyn Fn() -> WatchMode + Send + Sync> {
+    match resolved {
+        WatchMode::Events => {
+            let state_manager = Arc::clone(state_manager);
+            Box::new(move || {
+                if state_manager.is_polling(ip, service) {
+                    WatchMode::Polling
+                } else {
+                    WatchMode::Events
+                }
+            })
+        }
+        fixed => Box::new(move || fixed),
     }
 }
 
@@ -393,6 +439,20 @@ impl<P: SonosProperty> PropertyHandle<P> {
     /// store on every call, so one handle held across a whole render loop reports
     /// every change. Re-watching per frame is not needed to refresh the value.
     ///
+    /// # No value yet when this returns
+    ///
+    /// `watch()` does no network I/O: it hands the subscription request to the
+    /// background event worker and returns. Unless something already put a value
+    /// in the store, [`WatchHandle::value`] and [`Self::get`] return `None` until
+    /// the speaker's first update lands — the initial NOTIFY a new subscription
+    /// receives, typically ~100 ms later on a LAN, or the first poll under the
+    /// polling fallback. Use [`Self::watch_or_fetch`] (for `Fetchable`
+    /// properties) when you need a value as soon as the call returns; it adds one
+    /// blocking SOAP round trip when the store is empty.
+    ///
+    /// The first `watch()` in a system also starts the event infrastructure
+    /// (a worker thread and the callback listener) — still no speaker I/O.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
@@ -543,7 +603,7 @@ impl<P: SonosProperty> PropertyHandle<P> {
         let context = Arc::clone(&self.context);
         Ok(WatchHandle {
             read: Box::new(move || context.state_manager.get_property::<P>(&context.speaker_id)),
-            mode,
+            mode: mode_reader(mode, &self.context.state_manager, sub_ip, P::SERVICE),
             _cleanup: cleanup,
         })
     }
@@ -590,7 +650,11 @@ impl<P: Fetchable> PropertyHandle<P> {
     /// performs a one-time fetch to seed the value.
     ///
     /// Use this instead of `watch()` when you need a value on the first frame
-    /// without waiting for a UPnP event to arrive.
+    /// without waiting for a UPnP event to arrive. When the store is empty it
+    /// blocks for one SOAP round trip (up to the SOAP timeout against an
+    /// unreachable speaker, in which case the handle is still returned and
+    /// simply has no value yet). The fetch is stamped at request time, so an
+    /// event that lands while it is in flight is never overwritten by it.
     pub fn watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError> {
         let wh = self.watch()?;
         if !wh.has_value() {
@@ -1312,6 +1376,10 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
     ///
     /// Returns a [`WatchHandle`] scoped to the group coordinator.
     /// Hold the handle to keep the subscription alive.
+    ///
+    /// Like [`PropertyHandle::watch`], this does no network I/O and does not
+    /// wait for a value: the handle reads `None` until the first update lands.
+    /// Use [`Self::watch_or_fetch`] to seed it.
     pub fn watch(&self) -> Result<WatchHandle<P>, SdkError> {
         // Trigger lazy event manager init if needed
         if self.context.state_manager.event_manager().is_none() {
@@ -1393,7 +1461,12 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     .state_manager
                     .get_group_property::<P>(&context.group_id)
             }),
-            mode,
+            mode: mode_reader(
+                mode,
+                &self.context.state_manager,
+                self.context.coordinator_ip,
+                P::SERVICE,
+            ),
             _cleanup: cleanup,
         })
     }

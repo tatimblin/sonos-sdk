@@ -62,6 +62,10 @@ pub type EventInitFn = Arc<
 /// event worker thread and from `watch()`.
 pub type PositionRefreshFn = Arc<dyn Fn(&SpeakerId) + Send + Sync>;
 
+/// The `(ip, service)` subscriptions whose most recent update came from the
+/// polling fallback rather than a UPnP NOTIFY. See [`StateManager::is_polling`].
+pub(crate) type PolledSubscriptions = HashSet<(IpAddr, Service)>;
+
 // ============================================================================
 // Write provenance - ChangeSource / WriteStamp / WriteOutcome
 // ============================================================================
@@ -666,6 +670,10 @@ pub struct StateManager {
     /// Position refresh hook (set-once), shared with the event worker.
     position_refresh: Arc<OnceLock<PositionRefreshFn>>,
 
+    /// Subscriptions currently delivered by polling. Written by the event worker
+    /// from each event's source, cleared by `StateWatchRegistry` on teardown.
+    polled: Arc<RwLock<PolledSubscriptions>>,
+
     /// Lazy event manager initialization closure (set-once).
     /// Called by watch() to trigger event manager creation on first use.
     event_init: OnceLock<EventInitFn>,
@@ -688,7 +696,7 @@ pub struct StateManager {
 /// the final teardown, from whichever thread drops the last `WatchGuard` or
 /// the manager itself.
 /// Both methods must therefore stay short and lock-local — `watched`,
-/// `ip_to_speaker` and `key_to_service` only — with no I/O, no waiting on
+/// `ip_to_speaker`, `key_to_service` and `polled` only — with no I/O, no waiting on
 /// another thread, and no call back into `SonosEventManager`, which would
 /// deadlock on that same lock. A panic here is caught and logged; nothing can
 /// be done about a hang.
@@ -702,6 +710,7 @@ struct StateWatchRegistry {
     watched: Arc<RwLock<WatchCounts>>,
     ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
+    polled: Arc<RwLock<PolledSubscriptions>>,
 }
 
 impl WatchRegistry for StateWatchRegistry {
@@ -711,6 +720,11 @@ impl WatchRegistry for StateWatchRegistry {
     }
 
     fn unregister_watches_for_service(&self, ip: IpAddr, service: Service) {
+        // The subscription is gone, so whatever delivered its last update no
+        // longer describes it. A later subscription to the same pair starts
+        // out as events until its own updates say otherwise.
+        self.polled.write().remove(&(ip, service));
+
         // 1. Resolve IP → SpeakerId. Bound to a local first so the read guard
         //    is released before this function takes any other lock.
         let resolved = self.ip_to_speaker.read().get(&ip).cloned();
@@ -767,6 +781,7 @@ impl StateManager {
             _worker: Mutex::new(None),
             key_to_service: Arc::new(RwLock::new(HashMap::new())),
             position_refresh: Arc::new(OnceLock::new()),
+            polled: Arc::new(RwLock::new(PolledSubscriptions::new())),
             event_init: OnceLock::new(),
         };
         tracing::debug!("StateManager created");
@@ -1058,6 +1073,18 @@ impl StateManager {
         release_direct_watch(&self.watched, speaker_id, property_key);
     }
 
+    /// Whether the `(ip, service)` subscription is currently being delivered by
+    /// the polling fallback rather than UPnP events.
+    ///
+    /// Read from the source of the most recent update for that pair: `true`
+    /// once a polled update has arrived, `false` again as soon as a NOTIFY
+    /// does (the stream stops polling when events resume). It is `false` before
+    /// any update has arrived and after the subscription is torn down, so a
+    /// fallback becomes visible with its first polled update, not before.
+    pub fn is_polling(&self, ip: IpAddr, service: Service) -> bool {
+        self.polled.read().contains(&(ip, service))
+    }
+
     /// Check if a property is being watched
     pub fn is_watched(&self, speaker_id: &SpeakerId, property_key: &'static str) -> bool {
         is_pair_watched(&self.watched.read(), speaker_id, property_key)
@@ -1185,6 +1212,7 @@ impl StateManager {
             watched: Arc::clone(&self.watched),
             ip_to_speaker: Arc::clone(&self.ip_to_speaker),
             key_to_service: Arc::clone(&self.key_to_service),
+            polled: Arc::clone(&self.polled),
         }));
 
         // Spawn event worker thread
@@ -1204,6 +1232,7 @@ impl StateManager {
             Arc::clone(&self.fanout),
             Arc::clone(&self.ip_to_speaker),
             Arc::clone(&self.position_refresh),
+            Arc::clone(&self.polled),
         );
         info!("state event worker started (lazy init)");
 
@@ -1804,6 +1833,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker: Arc::clone(&ip_to_speaker),
             key_to_service: Arc::clone(&key_to_service),
+            polled: Default::default(),
         };
 
         // Register watches on two services
@@ -1835,6 +1865,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker,
             key_to_service: Arc::clone(&key_to_service),
+            polled: Default::default(),
         };
 
         // Register a watch (simulating direct add to shared set)
@@ -1869,6 +1900,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker,
             key_to_service: Arc::clone(&key_to_service),
+            polled: Default::default(),
         };
 
         // Both speakers watch volume
@@ -1941,6 +1973,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker,
             key_to_service,
+            polled: Default::default(),
         };
 
         // A guard-based watch and a direct watch on the same property...
@@ -1961,6 +1994,29 @@ mod tests {
             is_pair_watched(&w, &speaker_id, "mute"),
             "the direct hold on mute must survive the subscription teardown"
         );
+    }
+
+    /// A torn-down subscription forgets that it was polling, so the next
+    /// subscription to the same pair does not report a fallback it never had.
+    #[test]
+    fn test_service_unregister_clears_polling_for_that_subscription_only() {
+        let ip: IpAddr = "192.168.1.100".parse().unwrap();
+        let polled = Arc::new(RwLock::new(PolledSubscriptions::from([
+            (ip, Service::RenderingControl),
+            (ip, Service::AVTransport),
+        ])));
+        let registry = StateWatchRegistry {
+            watched: Default::default(),
+            ip_to_speaker: Default::default(),
+            key_to_service: Default::default(),
+            polled: Arc::clone(&polled),
+        };
+
+        registry.unregister_watches_for_service(ip, Service::RenderingControl);
+
+        let polled = polled.read();
+        assert!(!polled.contains(&(ip, Service::RenderingControl)));
+        assert!(polled.contains(&(ip, Service::AVTransport)));
     }
 
     // ========================================================================
