@@ -6,12 +6,17 @@
 //! facade. One background thread runs one Tokio runtime, which owns:
 //!
 //! - the HTTP callback server that receives NOTIFY requests;
-//! - the subscriptions, renewed at half their granted timeout and resubscribed when a
-//!   speaker has forgotten them;
-//! - the polling fallback, used wherever events do not arrive: a failed SUBSCRIBE, no
-//!   first NOTIFY after a SUBSCRIBE, a subscription lost and not renewed, or a device
-//!   already known to be firewalled. An idle speaker that has sent its first NOTIFY stays
-//!   on events however long it is quiet.
+//! - one task per `(ip, service)` registration, running a state machine that owns its
+//!   subscription (renewed at half its granted timeout, resubscribed when the speaker
+//!   has forgotten it, retried with backoff when a SUBSCRIBE fails) and its polling
+//!   fallback, used wherever events do not arrive: no subscription, no first NOTIFY
+//!   after a SUBSCRIBE, or a device already known to drop callbacks. An idle speaker
+//!   that has sent its first NOTIFY stays on events however long it is quiet;
+//! - the reference counts' grace-period teardowns, driven from the same loop, so there
+//!   is no timer thread.
+//!
+//! Network calls run on Tokio's blocking pool and never on the worker's loop, so one
+//! slow speaker holds up nothing else.
 //!
 //! A NOTIFY and a poll both produce sonos-api's state type for the service, delivered as
 //! one stream of [`EnrichedEvent`]s whose [`EventSource`] says which it was.
@@ -45,24 +50,19 @@
 // (a TUI draws on them).
 #![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
-mod broker;
 mod callback;
-mod config;
 mod error;
 mod events;
-mod firewall;
 mod manager;
 mod manager_error;
 mod polling;
 mod registration;
-mod registry;
-mod subscription;
 mod worker;
 
 pub use events::types::{EnrichedEvent, EventData, EventSource};
 pub use manager::{SonosEventManager, WatchGuard, WatchRegistry};
 pub use manager_error::EventManagerError;
-pub use registry::RegistrationId;
+pub use registration::RegistrationId;
 
 /// Where every event goes, UPnP and polling alike: straight to the consumer's
 /// receiver, with no task in between. `send` never blocks, so the runtime's tasks can

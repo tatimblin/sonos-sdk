@@ -15,7 +15,7 @@ name = "sonos_events"
 sonos-api = { path = "../sonos-api", version = "0.13.0" }
 
 # Reference-counted subscriptions with a grace period.
-sublease = "0.2"
+sublease = "0.2.1"
 
 tokio = { workspace = true, features = ["net"] }
 # `tokio` + `http1` is all one NOTIFY route over plain HTTP/1.1 needs. The defaults

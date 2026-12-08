@@ -2,7 +2,8 @@
 //!
 //! Provides a fully synchronous API for managing Sonos event subscriptions.
 //! All async operations are hidden in a background worker thread; the
-//! reference counting and the grace period are [`sublease`]'s.
+//! reference counting and the grace period are [`sublease`]'s, with its timer
+//! driven by that worker rather than a thread of its own.
 
 use std::net::IpAddr;
 use std::sync::{mpsc, Arc};
@@ -16,7 +17,7 @@ use crate::EnrichedEvent;
 use sonos_api::{Service, SpeakerId};
 
 use crate::manager_error::{EventManagerError, Result};
-use crate::worker::{spawn_event_worker, Command};
+use crate::worker::{spawn_event_worker, Clock, Command, Config};
 
 /// How long a `(ip, service)` subscription outlives its last [`WatchGuard`].
 const GRACE_PERIOD: Duration = Duration::from_millis(50);
@@ -33,7 +34,7 @@ const GRACE_PERIOD: Duration = Duration::from_millis(50);
 /// # Implementor contract
 ///
 /// [`unregister_watches_for_service`](WatchRegistry::unregister_watches_for_service)
-/// runs **inside the subscription pool's lock**, on the pool's timer thread,
+/// runs **inside the subscription pool's lock**, on the event worker's thread,
 /// as part of tearing a subscription down. That is what orders it against a
 /// concurrent `acquire_watch` (see [`SonosEventManager::acquire_watch`]).
 /// The one exception is the pool's final teardown: once the manager and every
@@ -49,7 +50,8 @@ const GRACE_PERIOD: Duration = Duration::from_millis(50);
 ///   about.
 ///
 /// A **panic** is caught by the pool and logged, and costs only that one
-/// teardown. A **hang** blocks every later subscribe and teardown.
+/// teardown. A **hang** blocks every later subscribe and teardown, and the
+/// event worker with them.
 pub trait WatchRegistry: Send + Sync + 'static {
     /// Register a property as watched (called during acquire_watch)
     fn register_watch(&self, speaker_id: &SpeakerId, key: &'static str, service: Service);
@@ -123,13 +125,26 @@ fn log_teardown_error(e: TeardownError<(IpAddr, Service), EventManagerError>) {
 /// decremented. If it reaches zero, a 50ms grace period starts — if no new
 /// `watch()` arrives, the UPnP subscription is torn down.
 ///
-/// Not `Clone`, not `Copy`. Each guard is one hold. The lease also keeps the
+/// Not `Clone`, not `Copy`. Each guard is one hold. The guard also keeps the
 /// worker's command channel open, so the worker outlives the manager for as
 /// long as any guard does.
 #[derive(Debug)]
 #[must_use = "dropping the guard immediately starts the grace period"]
 pub struct WatchGuard {
-    _lease: Lease<SonosTransport>,
+    lease: Option<Lease<SonosTransport>>,
+    clock: Arc<Clock>,
+    commands: tokio_mpsc::UnboundedSender<Command>,
+}
+
+impl Drop for WatchGuard {
+    /// Release the lease, on a clock brought up to date first so its grace period
+    /// counts from now, then wake the worker: it may be sleeping towards a later
+    /// teardown, or none.
+    fn drop(&mut self) {
+        self.clock.sync();
+        drop(self.lease.take());
+        let _ = self.commands.send(Command::Nudge);
+    }
 }
 
 // Compile-time assertion: WatchGuard must be Send
@@ -149,6 +164,8 @@ const _: fn() = || {
 pub struct SonosEventManager {
     pool: Pool<SonosTransport>,
     registry: Arc<dyn WatchRegistry>,
+    clock: Arc<Clock>,
+    commands: tokio_mpsc::UnboundedSender<Command>,
     _worker: JoinHandle<()>,
 }
 
@@ -166,11 +183,19 @@ impl SonosEventManager {
     /// logs and exits if either fails, after which every `acquire_watch`
     /// returns [`EventManagerError::WorkerDisconnected`].
     pub fn new(registry: Arc<dyn WatchRegistry>) -> (Self, mpsc::Receiver<EnrichedEvent>) {
+        Self::with_config(registry, Config::default())
+    }
+
+    pub(crate) fn with_config(
+        registry: Arc<dyn WatchRegistry>,
+        config: Config,
+    ) -> (Self, mpsc::Receiver<EnrichedEvent>) {
         let (command_tx, command_rx) = tokio_mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::channel();
-        let worker = spawn_event_worker(command_rx, event_tx);
+        let clock = Arc::new(Clock::new());
+        let worker = spawn_event_worker(command_rx, event_tx, Arc::clone(&clock), config);
         (
-            Self::assemble(command_tx, registry, worker, |pool| pool),
+            Self::assemble(command_tx, registry, worker, clock, |pool| pool),
             event_rx,
         )
     }
@@ -179,21 +204,26 @@ impl SonosEventManager {
         command_tx: tokio_mpsc::UnboundedSender<Command>,
         registry: Arc<dyn WatchRegistry>,
         worker: JoinHandle<()>,
+        clock: Arc<Clock>,
         configure: impl FnOnce(sublease::Builder<SonosTransport>) -> sublease::Builder<SonosTransport>,
     ) -> Self {
-        // The transport holds the only command sender, so the channel closes
-        // once the pool's state is gone: after its last teardown has been
-        // enqueued, which the worker then drains before it exits.
+        // The channel closes once the manager, every guard and the pool's state
+        // are gone: after the pool's last teardown has been enqueued, which the
+        // worker then drains before it exits.
         let transport = SonosTransport {
-            command_tx,
+            command_tx: command_tx.clone(),
             registry: Arc::clone(&registry),
         };
+        // The worker drives this timer from its loop: no timer thread.
         let builder = Pool::builder(transport)
             .grace(GRACE_PERIOD)
+            .timer(clock.timer.clone())
             .on_error(log_teardown_error);
         Self {
             pool: configure(builder).build(),
             registry,
+            clock,
+            commands: command_tx,
             _worker: worker,
         }
     }
@@ -224,7 +254,11 @@ impl SonosEventManager {
         let lease = self.pool.lease((ip, service))?;
         self.registry
             .register_watch(speaker_id, property_key, service);
-        Ok(WatchGuard { _lease: lease })
+        Ok(WatchGuard {
+            lease: Some(lease),
+            clock: Arc::clone(&self.clock),
+            commands: self.commands.clone(),
+        })
     }
 }
 
@@ -250,18 +284,22 @@ mod tests {
     ) {
         let (command_tx, command_rx) = tokio_mpsc::unbounded_channel();
         let timer = ManualTimer::new();
-        let manager =
-            SonosEventManager::assemble(command_tx, registry, std::thread::spawn(|| {}), |pool| {
-                pool.timer(timer.clone())
-            });
+        let manager = SonosEventManager::assemble(
+            command_tx,
+            registry,
+            std::thread::spawn(|| {}),
+            Arc::new(Clock::new()),
+            |pool| pool.timer(timer.clone()),
+        );
         (manager, command_rx, timer)
     }
 
     fn sent(rx: &mut tokio_mpsc::UnboundedReceiver<Command>) -> Vec<String> {
         std::iter::from_fn(|| rx.try_recv().ok())
-            .map(|cmd| match cmd {
-                Command::Subscribe { service, .. } => format!("sub {service:?}"),
-                Command::Unsubscribe { service, .. } => format!("unsub {service:?}"),
+            .filter_map(|cmd| match cmd {
+                Command::Subscribe { service, .. } => Some(format!("sub {service:?}")),
+                Command::Unsubscribe { service, .. } => Some(format!("unsub {service:?}")),
+                Command::Nudge => None,
             })
             .collect()
     }
@@ -512,7 +550,7 @@ mod tests {
         assert!(registry.events().is_empty());
     }
 
-    /// The real constructor: a worker and the default timer thread. The watch
+    /// The real constructor: a worker that also drives the pool's timer. The watch
     /// is on loopback, so the worker's SUBSCRIBE never leaves the machine. It goes
     /// to port 1400, so it holds the lock the fake-speaker tests take: otherwise it
     /// would consume a SID another test scripted.
@@ -639,5 +677,230 @@ mod tests {
             "{:?}",
             speaker.requests()
         );
+    }
+
+    // ------------------------------------------------------------------------
+    // Through the real worker
+    // ------------------------------------------------------------------------
+
+    use crate::fake_speaker::{FakeSpeaker, RenewReply, Script};
+    use crate::registration::machine::Timing;
+    use crate::worker::WORKER_THREAD;
+
+    const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
+    const VOLUME_NOTIFY: &str = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/RCS/"&gt;&lt;InstanceID val="0"&gt;&lt;Volume channel="Master" val="25"/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;</LastChange></e:property></e:propertyset>"#;
+
+    /// A real manager whose registrations fall back, retry and poll within
+    /// milliseconds.
+    fn fast_manager(
+        registry: Arc<dyn WatchRegistry>,
+    ) -> (SonosEventManager, mpsc::Receiver<EnrichedEvent>) {
+        SonosEventManager::with_config(
+            registry,
+            Config {
+                timing: Timing {
+                    first_notify: Duration::from_millis(400),
+                    poll_interval: Duration::from_millis(50),
+                    poll_max: Duration::from_millis(200),
+                    retry_base: Duration::from_millis(50),
+                    retry_max: Duration::from_millis(200),
+                },
+                ..Config::default()
+            },
+        )
+    }
+
+    fn watch_on(manager: &SonosEventManager, service: Service) -> WatchGuard {
+        manager
+            .acquire_watch(
+                &SpeakerId::new("RINCON_123"),
+                "volume",
+                IpAddr::from(LOOPBACK),
+                service,
+            )
+            .unwrap()
+    }
+
+    /// Poll `cond` until it holds, for up to [`PATIENCE`].
+    fn eventually(cond: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while std::time::Instant::now() < deadline {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// Send a NOTIFY for `sid` to `callback` (`http://host:port[/path]`) and return
+    /// the response's status line.
+    fn send_notify(callback: &str, sid: &str) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let callback = callback.trim_start_matches("http://");
+        let (host, path) = callback.split_once('/').unwrap_or((callback, ""));
+        let mut stream = std::net::TcpStream::connect(host).expect("callback server");
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        write!(
+            stream,
+            "NOTIFY /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: text/xml\r\n\
+             NT: upnp:event\r\nNTS: upnp:propchange\r\nSID: {sid}\r\nSEQ: 0\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{VOLUME_NOTIFY}",
+            VOLUME_NOTIFY.len()
+        )
+        .unwrap();
+        let mut status = String::new();
+        BufReader::new(stream).read_line(&mut status).unwrap();
+        status
+    }
+
+    /// Records each registry call with the thread it ran on and when.
+    #[derive(Default)]
+    struct ThreadRegistry {
+        calls: Mutex<Vec<(&'static str, Option<String>, std::time::Instant)>>,
+    }
+
+    impl WatchRegistry for ThreadRegistry {
+        fn register_watch(&self, _: &SpeakerId, _: &'static str, _: Service) {
+            self.record("register");
+        }
+        fn unregister_watches_for_service(&self, _: IpAddr, _: Service) {
+            self.record("unregister");
+        }
+    }
+
+    impl ThreadRegistry {
+        fn record(&self, call: &'static str) {
+            let thread = std::thread::current().name().map(str::to_owned);
+            self.calls
+                .lock()
+                .unwrap()
+                .push((call, thread, std::time::Instant::now()));
+        }
+        fn unregistered(&self) -> Option<(Option<String>, std::time::Instant)> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(call, ..)| *call == "unregister")
+                .map(|(_, thread, at)| (thread.clone(), *at))
+        }
+    }
+
+    macro_rules! speaker_or_skip {
+        ($script:expr) => {
+            match FakeSpeaker::bind_script($script) {
+                Some(speaker) => speaker,
+                None => {
+                    #[allow(clippy::print_stderr)]
+                    {
+                        eprintln!("skipped: 127.0.0.1:1400 is in use");
+                    }
+                    return;
+                }
+            }
+        };
+    }
+
+    /// The grace-period teardown runs on the worker's own thread, which drives the
+    /// pool's timer, and after the grace period, not before. There is no timer
+    /// thread.
+    #[test]
+    fn test_grace_teardown_runs_on_the_worker_thread() {
+        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let speaker = speaker_or_skip!(Script::new(&["uuid:t"], 1800, RenewReply::Grant(1800)));
+        let registry = Arc::new(ThreadRegistry::default());
+        let (manager, _events) = SonosEventManager::new(registry.clone());
+
+        let guard = watch_on(&manager, Service::RenderingControl);
+        assert!(eventually(|| speaker.requests().len() == 1));
+        let released = std::time::Instant::now();
+        drop(guard);
+
+        assert!(
+            eventually(|| registry.unregistered().is_some()),
+            "never torn down"
+        );
+        let (thread, at) = registry.unregistered().unwrap();
+        assert_eq!(thread.as_deref(), Some(WORKER_THREAD));
+        let after = at - released;
+        assert!(
+            after >= GRACE_PERIOD && after < Duration::from_secs(1),
+            "torn down {after:?} after release; the grace period is {GRACE_PERIOD:?}"
+        );
+        assert!(eventually(|| speaker
+            .requests()
+            .contains(&"UNSUBSCRIBE uuid:t".to_string())));
+    }
+
+    /// A SUBSCRIBE that hangs holds up nothing else: another service on the same
+    /// speaker still subscribes and delivers, and the callback server keeps
+    /// answering. The worker used to await each SUBSCRIBE in turn.
+    #[test]
+    fn test_stalled_subscribe_does_not_hold_up_another_service() {
+        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let mut script = Script::new(&["uuid:rc"], 1800, RenewReply::Grant(1800));
+        script.stall = Some("AVTransport");
+        let speaker = speaker_or_skip!(script);
+        let (manager, events) = fast_manager(Arc::new(OrderingRegistry::default()));
+
+        let av = watch_on(&manager, Service::AVTransport);
+        assert!(eventually(|| speaker
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("STALLED"))));
+        let started = std::time::Instant::now();
+        let rc = watch_on(&manager, Service::RenderingControl);
+        assert!(eventually(|| speaker
+            .requests()
+            .contains(&"SUBSCRIBE uuid:rc".to_string())));
+        let status = send_notify(&speaker.callback_url().unwrap(), "uuid:rc");
+        assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
+        let event = events
+            .recv_timeout(PATIENCE)
+            .expect("the NOTIFY must arrive");
+        assert_eq!(event.service, Service::RenderingControl);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "took {:?} behind the stalled SUBSCRIBE",
+            started.elapsed()
+        );
+
+        speaker.release();
+        drop((av, rc));
+        drop(manager);
+    }
+
+    /// A closed registration stops talking to the speaker: no more SUBSCRIBE retries
+    /// or polls once it has been torn down. One that keeps polling after its last
+    /// holder left is the leak a queued polling start used to cause.
+    #[test]
+    fn test_closed_registration_falls_silent() {
+        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let mut script = Script::new(&[], 1800, RenewReply::Grant(1800));
+        script.refuse_subscribes = usize::MAX;
+        let speaker = speaker_or_skip!(script);
+        let registry = Arc::new(OrderingRegistry::default());
+        let (manager, _events) = fast_manager(registry.clone());
+
+        let guard = watch_on(&manager, Service::RenderingControl);
+        // Retrying SUBSCRIBEs and polling.
+        assert!(eventually(|| speaker
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("POST"))));
+        drop(guard);
+        assert!(eventually(|| registry.events().contains(&"unregister")));
+
+        std::thread::sleep(Duration::from_millis(300)); // anything in flight lands
+        let settled = speaker.requests().len();
+        std::thread::sleep(Duration::from_millis(500)); // many poll and retry periods
+        assert_eq!(
+            speaker.requests().len(),
+            settled,
+            "still talking after teardown: {:?}",
+            &speaker.requests()[settled..]
+        );
+        drop(manager);
     }
 }
