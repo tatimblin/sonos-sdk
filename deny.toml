@@ -88,10 +88,11 @@ allow = [
     # Unicode data tables, pulled in via `idna` -> `url`. Permissive; carries an
     # attribution requirement only.
     "Unicode-3.0",
-    # `webpki-roots` (Mozilla's CA bundle, via rustls). Permissive data license.
-    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
+# The allow-list is a policy, not an inventory: entries no current dependency
+# uses are expected, so do not warn about them.
+unused-allowed-license = "allow"
 
 # Weak copyleft (MPL-2.0) exceptions. MPL's obligations are per-file on the
 # licensed crate's own sources, so linking one does not affect this workspace's
@@ -109,7 +110,7 @@ allow = ["MPL-2.0"]
 [bans]
 # Duplicate versions are a warning, not an error. The graph legitimately holds
 # several: the deliberate `ureq` 2.x/3.x split documented in
-# soap-client/Cargo.toml (and `webpki-roots` 0.26/1.0 behind it), `base64`
+# soap-client/Cargo.toml, `base64`
 # 0.22/0.23 and `syn` 2/3. Promoting this to "deny" would mean either pinning
 # transitive deps we do not control or a permanent skip-list.
 #
@@ -123,11 +124,18 @@ highlight = "all"
 workspace-default-features = "allow"
 
 deny = [
-    # This SDK is sync-first on `ureq`/`std::net`. An accidental `openssl-sys`
-    # would add a C toolchain requirement to every downstream build; TLS here
-    # comes from rustls.
-    { crate = "openssl-sys", reason = "TLS must stay pure-Rust (rustls); no native OpenSSL build dependency" },
-    { crate = "openssl", reason = "TLS must stay pure-Rust (rustls); no native OpenSSL build dependency" },
+    # Speakers speak plain HTTP on port 1400 and so do their device
+    # descriptions, so this workspace has no TLS stack at all: `ureq` is built
+    # with `default-features = false`. These bans keep it that way. A TLS backend
+    # adds a C toolchain (`openssl-sys`, `aws-lc-sys`, `ring`) to every downstream
+    # build, and a lockfile re-resolve with ureq's default features on pulls
+    # `aws-lc-sys` in silently.
+    { crate = "openssl-sys", reason = "no TLS: speakers are plain HTTP" },
+    { crate = "openssl", reason = "no TLS: speakers are plain HTTP" },
+    { crate = "native-tls", reason = "no TLS: speakers are plain HTTP" },
+    { crate = "rustls", reason = "no TLS: speakers are plain HTTP; check ureq default-features" },
+    { crate = "aws-lc-sys", reason = "no TLS; C + cmake build dependency" },
+    { crate = "ring", reason = "no TLS; C build dependency" },
 ]
 
 skip = []
