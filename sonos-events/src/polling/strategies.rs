@@ -11,11 +11,12 @@ use sonos_api::services::{
     av_transport, group_management::state::GroupManagementState, group_rendering_control,
     rendering_control, zone_group_topology,
 };
+use std::net::IpAddr;
+
 use sonos_api::{ApiError, Service, SonosClient};
 
 use crate::error::{PollingError, PollingResult};
 use crate::events::types::EventData;
-use crate::registry::SpeakerServicePair;
 
 /// A poll that stands in for a speaker in tests.
 #[cfg(test)]
@@ -41,10 +42,10 @@ impl DeviceStatePoller {
         Self::Sonos(SonosClient::new())
     }
 
-    /// Poll the current state of `pair`'s service.
-    pub(crate) async fn poll(&self, pair: &SpeakerServicePair) -> PollingResult<EventData> {
+    /// Poll the current state of `service` on the speaker at `ip`.
+    pub(crate) async fn poll(&self, ip: IpAddr, service: Service) -> PollingResult<EventData> {
         match self {
-            Self::Sonos(client) => poll_sonos(client, pair).await,
+            Self::Sonos(client) => poll_sonos(client, ip, service).await,
             #[cfg(test)]
             Self::Fake(poll) => poll().await,
         }
@@ -52,8 +53,12 @@ impl DeviceStatePoller {
 }
 
 /// Poll a real speaker on the blocking pool.
-async fn poll_sonos(client: &SonosClient, pair: &SpeakerServicePair) -> PollingResult<EventData> {
-    let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match pair.service {
+async fn poll_sonos(
+    client: &SonosClient,
+    ip: IpAddr,
+    service: Service,
+) -> PollingResult<EventData> {
+    let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match service {
         Service::AVTransport => {
             |client, ip| av_transport::state::poll(client, ip).map(EventData::AVTransport)
         }
@@ -82,7 +87,7 @@ async fn poll_sonos(client: &SonosClient, pair: &SpeakerServicePair) -> PollingR
     };
 
     let client = client.clone();
-    let ip = pair.speaker_ip.to_string();
+    let ip = ip.to_string();
     tokio::task::spawn_blocking(move || poll(&client, &ip))
         .await
         .map_err(|e| PollingError::TaskFailed(format!("polling task panicked: {e}")))?
@@ -97,11 +102,10 @@ mod tests {
     async fn test_group_management_poll_is_stable_and_offline() {
         let poller = DeviceStatePoller::new();
         // RFC 5737 TEST-NET-3: a request to it would time out, not answer.
-        let pair =
-            SpeakerServicePair::new("203.0.113.80".parse().unwrap(), Service::GroupManagement);
+        let ip = "203.0.113.80".parse().unwrap();
 
-        let first = poller.poll(&pair).await.unwrap();
-        let second = poller.poll(&pair).await.unwrap();
+        let first = poller.poll(ip, Service::GroupManagement).await.unwrap();
+        let second = poller.poll(ip, Service::GroupManagement).await.unwrap();
         assert_eq!(first, second, "GroupManagement should return stable state");
         assert!(matches!(first, EventData::GroupManagement(_)));
     }

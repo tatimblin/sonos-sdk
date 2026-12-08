@@ -1,123 +1,345 @@
-//! Background worker thread for event processing
+//! The event worker: one thread, one current-thread Tokio runtime.
 //!
-//! Spawns a thread with its own tokio runtime to manage the async EventBroker
-//! while exposing a sync API to the parent SonosEventManager.
+//! The worker owns the callback server and one [task](crate::registration::task) per
+//! `(ip, service)` registration. It never waits on the network: it spawns and closes
+//! tasks, routes each NOTIFY to the task whose SID it carries, and drives the lease
+//! pool's grace-period teardowns from its own loop. Everything it owns is touched only
+//! here, so none of it is locked.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use crate::broker::EventBroker;
-use crate::{EnrichedEvent, RegistrationId};
-use sonos_api::Service;
+use sonos_api::{Service, SonosClient};
+use sublease::ManualTimer;
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio::task::JoinSet;
+use tracing::{debug, error, info, warn};
 
-/// Commands sent from the sync SonosEventManager to the background worker
+use crate::callback::{CallbackServer, NotificationPayload};
+use crate::polling::strategies::DeviceStatePoller;
+use crate::registration::machine::Timing;
+use crate::registration::task::{self, Env, FromTask, Key, ToTask};
+use crate::registration::RegistrationId;
+use crate::EnrichedEvent;
+
+/// How long shutdown waits for the registrations' UNSUBSCRIBEs before giving up on
+/// them.
+const SHUTDOWN_PATIENCE: Duration = Duration::from_secs(2);
+
+/// What the manager, the lease pool and the watch guards tell the worker.
+#[derive(Debug)]
 pub(crate) enum Command {
-    /// Subscribe to a service on a device
+    /// The first lease on this key was taken.
     Subscribe { ip: IpAddr, service: Service },
-    /// Unsubscribe from a service on a device
+    /// The last lease on this key was released and its grace period ran out.
     Unsubscribe { ip: IpAddr, service: Service },
+    /// A lease was released: a teardown may now be due sooner than the worker thought.
+    Nudge,
 }
 
-/// Spawns the background event worker thread
+/// The lease pool's clock, advanced by real time.
 ///
-/// The worker owns its own tokio runtime, which runs the EventBroker: the callback
-/// server, subscriptions and polling. The broker sends every event straight to
-/// `event_tx`.
-pub(crate) fn spawn_event_worker(
-    command_rx: tokio_mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<EnrichedEvent>,
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        // Create a new single-threaded tokio runtime for this worker
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(e) => {
-                tracing::error!(error = %e, "failed to create tokio runtime for event worker; no events will be delivered");
-                return;
-            }
-        };
-
-        rt.block_on(async {
-            run_event_loop(command_rx, event_tx).await;
-        });
-    })
+/// The pool runs on a [`ManualTimer`] that the worker drives from its loop instead of a
+/// timer thread of its own. A dropped lease schedules its teardown on this clock, so
+/// whoever drops one [`sync`](Self::sync)s it first: otherwise the deadline would be
+/// counted from whenever the worker last woke.
+#[derive(Debug)]
+pub(crate) struct Clock {
+    pub(crate) timer: ManualTimer,
+    synced: Mutex<Instant>,
 }
 
-/// Main event loop running inside the tokio runtime
-///
-/// Commands are handled one at a time in arrival order, which keeps Subscribe and
-/// Unsubscribe for the same pair ordered. Handling one awaits network I/O (a SUBSCRIBE
-/// to an unreachable speaker takes the SOAP client's full timeout), but events do not
-/// wait for it: the broker's own tasks send them to `event_tx` meanwhile.
-async fn run_event_loop(
-    mut command_rx: tokio_mpsc::UnboundedReceiver<Command>,
-    event_tx: mpsc::Sender<EnrichedEvent>,
-) {
-    let broker = match EventBroker::new(event_tx).await {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to create event broker; no events will be delivered");
-            return;
-        }
-    };
-
-    // Track registration IDs for each (ip, service) pair
-    let mut registration_ids: HashMap<(IpAddr, Service), RegistrationId> = HashMap::new();
-
-    tracing::info!("event worker started");
-
-    // Ends once every sender is gone and every buffered command has been handled,
-    // including the pool's final teardowns, which arrive as the manager drops.
-    while let Some(cmd) = command_rx.recv().await {
-        match cmd {
-            Command::Subscribe { ip, service } => {
-                tracing::debug!(%ip, ?service, "worker subscribing");
-                match broker.register_speaker_service(ip, service).await {
-                    Ok(registration_id) => {
-                        registration_ids.insert((ip, service), registration_id);
-                        tracing::debug!(
-                            %ip,
-                            ?service,
-                            %registration_id,
-                            "registered speaker service"
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            %ip,
-                            ?service,
-                            error = %e,
-                            "failed to register speaker service; no events or polling for it"
-                        );
-                    }
-                }
-            }
-            Command::Unsubscribe { ip, service } => {
-                tracing::debug!(%ip, ?service, "worker unsubscribing");
-                if let Some(reg_id) = registration_ids.remove(&(ip, service)) {
-                    if let Err(e) = broker.unregister_speaker_service(reg_id).await {
-                        tracing::debug!(
-                            %ip,
-                            ?service,
-                            error = %e,
-                            "failed to unregister speaker service"
-                        );
-                    }
-                } else {
-                    // Expected when the matching Subscribe failed to register.
-                    tracing::debug!(%ip, ?service, "no registration to unsubscribe");
-                }
-            }
+impl Clock {
+    pub(crate) fn new() -> Self {
+        Self {
+            timer: ManualTimer::new(),
+            synced: Mutex::new(Instant::now()),
         }
     }
 
-    tracing::debug!("command channel closed, shutting down worker");
-    drop(broker);
-    tracing::info!("event worker shut down");
+    /// Move the timer's clock to now. Runs nothing.
+    pub(crate) fn sync(&self) {
+        let mut synced = self.synced.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        self.timer
+            .advance_silently(now.saturating_duration_since(*synced));
+        *synced = now;
+    }
+}
+
+/// The worker's tunables. Production uses [`Config::default`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Config {
+    pub(crate) callback_port_range: (u16, u16),
+    pub(crate) timing: Timing,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            callback_port_range: (3400, 3500),
+            timing: Timing::default(),
+        }
+    }
+}
+
+pub(crate) fn spawn_event_worker(
+    commands: tokio_mpsc::UnboundedReceiver<Command>,
+    events: mpsc::Sender<EnrichedEvent>,
+    clock: Arc<Clock>,
+    config: Config,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name(WORKER_THREAD.into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    error!(error = %e, "failed to create the event worker's runtime; no events will be delivered");
+                    return;
+                }
+            };
+            rt.block_on(run(commands, events, &clock, config));
+        })
+        // As `std::thread::spawn` does: without the worker nothing works at all.
+        .expect("failed to spawn the event worker thread")
+}
+
+/// The worker thread's name.
+pub(crate) const WORKER_THREAD: &str = "sonos-events";
+
+/// A running registration.
+struct Running {
+    inbox: tokio_mpsc::UnboundedSender<ToTask>,
+    id: RegistrationId,
+}
+
+async fn run(
+    mut commands: tokio_mpsc::UnboundedReceiver<Command>,
+    events: mpsc::Sender<EnrichedEvent>,
+    clock: &Clock,
+    config: Config,
+) {
+    let (notify_tx, mut notifies) = tokio_mpsc::unbounded_channel();
+    let server = match CallbackServer::new(config.callback_port_range, notify_tx).await {
+        Ok(server) => server,
+        Err(e) => {
+            error!(error = %e, "failed to start the callback server; no events will be delivered");
+            return;
+        }
+    };
+    let router = std::sync::Arc::clone(server.router());
+    let (from_tasks_tx, mut from_tasks) = tokio_mpsc::unbounded_channel();
+    let env = Env {
+        client: SonosClient::new(),
+        callback_url: server.base_url().to_string(),
+        poller: Arc::new(DeviceStatePoller::new()),
+        events,
+        worker: from_tasks_tx,
+        timing: config.timing,
+    };
+
+    let mut registrations: HashMap<Key, Running> = HashMap::new();
+    let mut sids: HashMap<String, Key> = HashMap::new();
+    // Devices that did not deliver a first NOTIFY in time: a new registration for one
+    // polls from the start. Any NOTIFY from the device clears it.
+    let mut silent: HashSet<IpAddr> = HashSet::new();
+    let mut tasks = JoinSet::new();
+    let mut next_id = 1u64;
+
+    info!(callback_url = %env.callback_url, "event worker started");
+
+    loop {
+        clock.sync();
+        let due = clock.timer.next_due();
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(Command::Subscribe { ip, service }) => {
+                    let key = (ip, service);
+                    if registrations.contains_key(&key) {
+                        // The pool subscribes a key once until it is torn down.
+                        debug!(%ip, ?service, "already registered");
+                        continue;
+                    }
+                    warn_if_speaker_unreachable(&server, ip);
+                    let id = RegistrationId::new(next_id);
+                    next_id += 1;
+                    let (inbox, inbox_rx) = tokio_mpsc::unbounded_channel();
+                    let blocked = silent.contains(&ip);
+                    debug!(%ip, ?service, registration = %id, blocked, "registering");
+                    tasks.spawn(task::run(key, id, blocked, env.clone(), inbox_rx));
+                    registrations.insert(key, Running { inbox, id });
+                }
+                Some(Command::Unsubscribe { ip, service }) => {
+                    if let Some(running) = registrations.remove(&(ip, service)) {
+                        debug!(%ip, ?service, registration = %running.id, "closing");
+                        let _ = running.inbox.send(ToTask::Close);
+                    }
+                }
+                Some(Command::Nudge) => {}
+                None => break,
+            },
+            Some(message) = from_tasks.recv() => {
+                handle_task_message(message, &router, &mut sids, &mut silent).await;
+            }
+            Some(payload) = notifies.recv() => {
+                route_notify(payload, &registrations, &sids, &mut silent);
+            }
+            () = sleep(due), if due.is_some() => {
+                clock.sync();
+                // Runs due teardowns here, on the worker thread: each one queues an
+                // `Unsubscribe` and clears the registry's watched set for its key.
+                clock.timer.fire_due();
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+        }
+    }
+
+    // Every holder is gone. Close what is left and give the UNSUBSCRIBEs a moment.
+    debug!(
+        remaining = registrations.len(),
+        "event worker shutting down"
+    );
+    for running in registrations.into_values() {
+        let _ = running.inbox.send(ToTask::Close);
+    }
+    let drained = tokio::time::timeout(SHUTDOWN_PATIENCE, async {
+        while !tasks.is_empty() {
+            tokio::select! {
+                Some(message) = from_tasks.recv() => {
+                    handle_task_message(message, &router, &mut sids, &mut silent).await;
+                }
+                Some(_) = tasks.join_next() => {}
+            }
+        }
+    })
+    .await;
+    if drained.is_err() {
+        warn!(
+            abandoned = tasks.len(),
+            "registrations still unsubscribing at shutdown; abandoned"
+        );
+    }
+    drop(server);
+    info!("event worker shut down");
+}
+
+async fn sleep(due: Option<Duration>) {
+    if let Some(due) = due {
+        tokio::time::sleep(due).await;
+    }
+}
+
+async fn handle_task_message(
+    message: FromTask,
+    router: &crate::callback::EventRouter,
+    sids: &mut HashMap<String, Key>,
+    silent: &mut HashSet<IpAddr>,
+) {
+    match message {
+        // Mapped before the router learns the SID, so a NOTIFY the router buffered
+        // and now replays already has somewhere to go.
+        FromTask::Bind { key, sid } => {
+            sids.insert(sid.clone(), key);
+            router.register(sid).await;
+        }
+        FromTask::Unbind { sid } => {
+            sids.remove(&sid);
+            router.unregister(&sid).await;
+        }
+        FromTask::Silent { ip } => {
+            silent.insert(ip);
+        }
+        FromTask::Finished { key, id } => {
+            debug!(ip = %key.0, service = ?key.1, registration = %id, "registration ended");
+        }
+    }
+}
+
+fn route_notify(
+    payload: NotificationPayload,
+    registrations: &HashMap<Key, Running>,
+    sids: &HashMap<String, Key>,
+    silent: &mut HashSet<IpAddr>,
+) {
+    let Some(key) = sids.get(&payload.subscription_id) else {
+        debug!(sid = %payload.subscription_id, "NOTIFY for an unbound SID dropped");
+        return;
+    };
+    // This device delivers events after all.
+    silent.remove(&key.0);
+    if let Some(running) = registrations.get(key) {
+        let _ = running.inbox.send(ToTask::Notify(payload));
+    }
+}
+
+/// Warn, once per device, when a speaker is on no local subnet: its NOTIFYs cannot
+/// reach the callback server, so it will be polled.
+fn warn_if_speaker_unreachable(server: &CallbackServer, speaker_ip: IpAddr) {
+    static WARNED: std::sync::OnceLock<Mutex<HashSet<IpAddr>>> = std::sync::OnceLock::new();
+
+    let IpAddr::V4(v4) = speaker_ip else {
+        return;
+    };
+    if CallbackServer::local_ip_for_speaker(v4).is_some() {
+        return;
+    }
+    let first = WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .map_or(true, |mut warned| warned.insert(speaker_ip));
+    if first {
+        warn!(
+            %speaker_ip,
+            callback_url = %server.base_url(),
+            "speaker is not on any local subnet; UPnP events will not reach the \
+             callback server and this device will fall back to polling"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(sid: &str) -> NotificationPayload {
+        NotificationPayload {
+            subscription_id: sid.into(),
+            event_xml: String::new(),
+            received_at: Instant::now(),
+        }
+    }
+
+    /// A NOTIFY from a device the worker had marked silent clears the mark, so its
+    /// next registration no longer polls from the start; one for an unknown SID
+    /// changes nothing.
+    #[test]
+    fn a_notify_clears_the_silent_hint() {
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let key = (ip, Service::RenderingControl);
+        let (inbox, mut inbox_rx) = tokio_mpsc::unbounded_channel();
+        let registrations = HashMap::from([(
+            key,
+            Running {
+                inbox,
+                id: RegistrationId::new(1),
+            },
+        )]);
+        let sids = HashMap::from([("uuid:known".to_string(), key)]);
+        let mut silent = HashSet::from([ip]);
+
+        route_notify(payload("uuid:stranger"), &registrations, &sids, &mut silent);
+        assert!(silent.contains(&ip), "an unknown SID says nothing");
+        assert!(inbox_rx.try_recv().is_err());
+
+        route_notify(payload("uuid:known"), &registrations, &sids, &mut silent);
+        assert!(!silent.contains(&ip), "the device delivers after all");
+        assert!(matches!(inbox_rx.try_recv(), Ok(ToTask::Notify(_))));
+    }
 }

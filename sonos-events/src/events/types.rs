@@ -7,7 +7,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use crate::registry::RegistrationId;
+use crate::registration::RegistrationId;
 
 // The sonos-api state types EventData wraps
 pub(crate) use sonos_api::services::av_transport::state::AVTransportState;

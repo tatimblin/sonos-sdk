@@ -1,6 +1,3 @@
-// Not wired in until the worker cut-over; removed in that commit.
-#![allow(dead_code)]
-
 //! The task that runs one registration's [`Machine`] and performs its actions.
 //!
 //! One task per `(ip, service)`. It owns the subscription, its renewals and the
@@ -20,12 +17,12 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, trace, warn};
 
 use super::machine::{Action, Input, Machine, Timing};
+use super::RegistrationId;
 use crate::callback::NotificationPayload;
 use crate::error::PollingResult;
 use crate::events::processor::convert_api_event_data;
 use crate::events::types::{EnrichedEvent, EventData, EventSource};
 use crate::polling::strategies::DeviceStatePoller;
-use crate::registry::{RegistrationId, SpeakerServicePair};
 
 /// A registration's key: one subscription per speaker and service.
 pub(crate) type Key = (IpAddr, Service);
@@ -247,8 +244,7 @@ impl Task {
                     // request, and stamping on return would make it look one round trip
                     // newer, enough to wrongly supersede a fresher NOTIFY or local write.
                     let observed_at = Instant::now();
-                    let pair = SpeakerServicePair::new(ip, service);
-                    (observed_at, poller.poll(&pair).await)
+                    (observed_at, poller.poll(ip, service).await)
                 }));
             }
             Action::DeliverPolled => {} // handled in `polled`, which has the data
@@ -340,7 +336,7 @@ impl Task {
             .parser
             .process_upnp_event(service, &payload.event_xml)
             .map_err(|e| e.to_string())
-            .and_then(|data| convert_api_event_data(service, data).map_err(|e| e.to_string()));
+            .and_then(|data| convert_api_event_data(service, data));
         match parsed {
             // Stamped with the arrival instant: a NOTIFY that queued behind a busy
             // runtime still describes the device as of when it landed.
@@ -706,6 +702,35 @@ mod tests {
             .await;
         assert!(polled(&silent.next_event().await));
         drop(silent.close().await);
+    }
+
+    /// A RENEW that fails without meaning the SID is gone (a 500) is retried after a
+    /// growing backoff, not hammered, and does not poll: the subscription may well
+    /// still be live.
+    #[tokio::test]
+    async fn a_failed_renewal_backs_off_without_polling() {
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let speaker = speaker_or_skip!(Script::new(&["uuid:flaky"], 2, RenewReply::ServerError));
+        let (poller, timings) = counting_poller(Duration::ZERO);
+        let mut h = Harness::start(false, poller);
+        h.expect_message(is_bind("uuid:flaky")).await;
+        h.notify("uuid:flaky");
+
+        // The SUBSCRIBE, then RENEWs at 1 s and after 50, 100 and 200 ms backoffs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while speaker.requests().len() < 5 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let at: Vec<Instant> = speaker.timed_requests().iter().map(|(t, _)| *t).collect();
+        assert!(at.len() >= 5, "{:?}", speaker.requests());
+        let gaps: Vec<Duration> = at.windows(2).skip(1).map(|w| w[1] - w[0]).collect();
+        assert!(
+            gaps[0] >= Duration::from_millis(50) && gaps[1] >= Duration::from_millis(100),
+            "retries must back off: {gaps:?}"
+        );
+        assert!(gaps[1] > gaps[0] && gaps[2] > gaps[1], "and grow: {gaps:?}");
+        assert!(timings.lock().unwrap().is_empty(), "never polled");
+        drop(h.close().await);
     }
 
     #[tokio::test]

@@ -1,6 +1,3 @@
-// Not wired in until the registration task lands; removed in that commit.
-#![cfg_attr(not(test), allow(dead_code))]
-
 //! The state of one `(ip, service)` registration, as a pure state machine.
 //!
 //! [`Machine::handle`] takes an [`Input`] and the current instant and returns the
@@ -212,6 +209,7 @@ impl Machine {
     }
 
     /// Always true until `Close`: the registration is subscribing, subscribed or polling.
+    #[cfg(test)]
     pub(crate) fn is_covered(&self) -> bool {
         self.closing
             || self.is_polling()
