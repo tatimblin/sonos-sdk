@@ -26,6 +26,8 @@ The SDK detects this and falls back to polling. You don't need to change your co
 
 **How detection works:** detection is per device and needs no probe traffic. After the first subscription to a device, the SDK waits up to **15 seconds** for a real UPnP event from it. If one arrives, that device is marked accessible. If none does, the device is marked blocked and switched to polling. The verdict is cached per device, so later subscriptions to the same speaker skip the wait.
 
+A speaker sends events only when something changes, so a speaker that goes quiet after its first event is idle, not blocked, and stays on push events. The SDK also polls a speaker whose subscription was lost and could not be renewed, and goes back to push events as soon as one arrives.
+
 **Polling interval:** 5 seconds. After a failed poll the SDK backs off, up to 30 seconds between retries.
 
 ## Common firewall scenarios
@@ -89,6 +91,6 @@ tracing_subscriber::fmt::init();
 | Mode | Latency | CPU usage | Network |
 |------|---------|-----------|---------|
 | Push (UPnP events) | As the device sends them | Minimal (event-driven) | Low |
-| Poll (fallback) | 5s, backing off to 30s when quiet | Slight (periodic requests) | Moderate |
+| Poll (fallback) | 5s, backing off to 30s while the speaker is unreachable | Slight (periodic requests) | Moderate |
 
 For most applications (dashboards, CLIs, automation), polling mode is workable, though a UI that mirrors physical button presses will feel the lag.

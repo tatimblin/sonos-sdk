@@ -3,7 +3,8 @@
 ## Overview
 
 Polling is the fallback when a service's UPnP events do not arrive: the SUBSCRIBE failed, the
-device is firewalled, or no event came within the event timeout. Each service needs one arm in
+device is firewalled, no first event arrived after the SUBSCRIBE, or the subscription was lost and
+could not be renewed. Each service needs one arm in
 the `match` in `poll_sonos()` in `sonos-stream/src/polling/strategies.rs`.
 
 ## How a Poll Works
@@ -77,7 +78,7 @@ device:
 ## Errors
 
 A failed request becomes `PollingError::Network`; the polling loop retries it with exponential
-backoff, capped at `max_polling_interval`, and gives up after 5 consecutive failures. A panic
+backoff, capped at `max_polling_interval`, and never gives up. A panic
 inside the blocking task becomes `PollingError::TaskFailed`.
 
 ## Testing

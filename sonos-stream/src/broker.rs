@@ -319,7 +319,7 @@ impl EventBroker {
                 {
                     // The detector marked this registration as polling when it
                     // sent the request. Polling never started, so clear the
-                    // marker (or timeout detection stays suppressed forever) and
+                    // marker (or the fallback stays suppressed forever) and
                     // back off before the next attempt.
                     let failures = event_detector
                         .polling_start_failed(request.registration_id)

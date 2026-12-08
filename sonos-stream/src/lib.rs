@@ -7,9 +7,10 @@
 //!
 //! ## Key Features
 //!
-//! - **Transparent Event/Polling Switching**: a registration that gets no UPnP events
-//!   (a failed SUBSCRIBE, a firewalled callback port, or silence past the event timeout)
-//!   is polled instead, and goes back to events as soon as one arrives
+//! - **Transparent Event/Polling Switching**: a registration whose UPnP events cannot be
+//!   delivered (a failed SUBSCRIBE, no first NOTIFY after a SUBSCRIBE, or a subscription lost
+//!   and not renewed) is polled instead, and goes back to events as soon as one arrives. An
+//!   idle speaker that has sent its first NOTIFY stays on events however long it is quiet
 //! - **Proactive Firewall Detection**: once a device is known to be firewalled, its
 //!   later registrations poll from the start
 //! - **One Event Shape**: a NOTIFY and a poll both produce sonos-api's State type for the

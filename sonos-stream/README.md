@@ -89,7 +89,9 @@ The crate handles various network conditions transparently:
 
 - **UPnP Events Available**: Real-time event notifications (preferred)
 - **Firewall Blocked**: Detection and immediate polling fallback
-- **Event Timeout**: Graceful switching to polling when events stop arriving
+- **No First Event**: polling when a subscription's initial NOTIFY never arrives. Silence after
+  it is an idle speaker, which stays on events
+- **Lost Subscription**: polling when the speaker drops the subscription and resubscribing fails
 - **Subscription Failures**: Robust error handling with polling as safety net
 
 ## Dependencies
@@ -114,11 +116,10 @@ None. `EventBroker::new()` always runs on the crate-private `BrokerConfig::defau
 | Setting | Default | Meaning |
 |-------|---------|---------|
 | `callback_port_range` | `(3400, 3500)` | Port range the callback server binds within |
-| `event_timeout` | 30s | How long without events before falling back to polling |
 | `base_polling_interval` | 5s | Poll interval (fixed) |
 | `max_polling_interval` | 30s | Cap on the backoff after a failed poll |
 | `max_concurrent_polls` | 50 | Cap on simultaneous polling tasks |
-| `firewall_event_wait_timeout` | 15s | How long to wait for a first event when deciding firewall status |
+| `first_event_timeout` | 15s | How long a subscription's first NOTIFY may take before it polls, and before its device is called firewalled |
 | `max_registrations` | 1000 | Cap on speaker/service registrations |
 | `renewal_threshold` | 5min | The renewal loop checks at least every half of this. Renewal itself falls due at half each subscription's granted timeout |
 
