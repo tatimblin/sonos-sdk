@@ -927,7 +927,7 @@ the manager spawns the worker with the receiver `new()` returned. Every later ca
 |----------|----------------------|-------------------|
 | `OnceLock` + injected closure | Build the event manager in `new()` | Fetch-only users pay nothing; avoids a circular crate dependency on SDK error types |
 | `start_events()` builds the manager inside `get_or_init` | Caller builds it and hands it in (`set_event_manager`) | A caller-built manager needed a lock in the SDK to stop racing first watches from each building a runtime and binding a socket, and a manager could be handed to a second `StateManager` whose events were already taken |
-| `Box<dyn Error + Send + Sync>` in `EventInitFn` | Concrete SDK error type | `sonos-state` cannot depend on `sonos-sdk` |
+| `EventInitFn` returns nothing | A boxed error, mapped to an SDK error | Starting events cannot fail, so an error type would only ever carry `Ok` |
 
 ### 4.5 Feature: blocking iteration variants
 
@@ -1212,13 +1212,10 @@ removed rather than kept for a future that had not arrived. It is **not**
 | Error | Recoverable | Recovery Strategy |
 |-------|-------------|-------------------|
 | `InvalidIpAddress` | No | Fix the `Device` before calling `add_devices()` |
-| `Api` | Yes | Retry the operation; usually transient network trouble |
-| `SubscriptionFailed` | Yes | SDK falls back to polling or cache-only mode |
 | unknown-IP event | Automatic | Call `add_devices()` for the speaker, or wait for a topology event to refresh its IP |
 
-Several variants (`AlreadyRunning`, `ShutdownFailed`, `LockError`, `InvalidUrl`,
-`SpeakerNotFound`, `LockPoisoned`) are declared but unconstructed inside this crate — they
-remain for consumers and for paths that predate the current design.
+`StateError` has one variant, `InvalidIpAddress`. A failed subscription is not an error here:
+the event layer falls back to polling.
 
 ---
 

@@ -379,24 +379,19 @@ impl SonosSystem {
             // `start_events` creates the event manager at most once, however many
             // first `watch()` calls race, so this closure needs no lock of its own.
             let weak_sm = Arc::downgrade(&state_manager);
-            Arc::new(
-                move || -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-                    // A failed upgrade means the SonosSystem is being torn down
-                    // while a watch() is in flight. There is nothing left to
-                    // start events for, so decline quietly rather than building
-                    // a runtime and a socket for a dead system.
-                    let Some(sm) = weak_sm.upgrade() else {
-                        tracing::debug!(
-                            "event manager init skipped: the SonosSystem has been dropped"
-                        );
-                        return Ok(());
-                    };
-                    // The StateManager owns the event manager; SonosSystem keeps
-                    // no handle to it.
-                    sm.start_events();
-                    Ok(())
-                },
-            )
+            Arc::new(move || {
+                // A failed upgrade means the SonosSystem is being torn down
+                // while a watch() is in flight. There is nothing left to
+                // start events for, so decline quietly rather than building
+                // a runtime and a socket for a dead system.
+                let Some(sm) = weak_sm.upgrade() else {
+                    tracing::debug!("event manager init skipped: the SonosSystem has been dropped");
+                    return;
+                };
+                // The StateManager owns the event manager; SonosSystem keeps
+                // no handle to it.
+                sm.start_events();
+            })
         };
         state_manager.set_event_init(init_fn);
         crate::position_refresh::install(&state_manager, &api_client);

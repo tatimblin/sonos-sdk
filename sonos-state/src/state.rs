@@ -50,10 +50,8 @@ use crate::property::{GroupInfo, Property, Scope, SonosProperty, Topology};
 ///
 /// Stored on `StateManager` as the single source of truth. Called by
 /// `PropertyHandle::watch()` to trigger event manager creation on first use.
-/// Uses `Box<dyn Error>` to avoid circular dependency on `sonos-sdk` error types.
-pub type EventInitFn = Arc<
-    dyn Fn() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + Sync,
->;
+/// It cannot fail: starting events cannot fail (see [`StateManager::start_events`]).
+pub type EventInitFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Asks for a speaker's `Position` to be fetched from the device again.
 ///

@@ -484,7 +484,7 @@ impl<P: SonosProperty> PropertyHandle<P> {
                     P::SERVICE,
                     self.context.speaker_id.as_str()
                 );
-                init().map_err(|e| SdkError::EventManager(e.to_string()))?;
+                init();
             } else {
                 tracing::debug!(
                     "No event_init closure available (test mode?) for {}",
@@ -1389,7 +1389,7 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     P::SERVICE,
                     self.context.group_id.as_str()
                 );
-                init().map_err(|e| SdkError::EventManager(e.to_string()))?;
+                init();
             } else {
                 tracing::debug!(
                     "No event_init closure available (test mode?) for group {}",

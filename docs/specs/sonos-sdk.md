@@ -371,9 +371,6 @@ pub enum SdkError {
     #[error("api error: {0}")]
     ApiError(#[from] sonos_api::ApiError),
 
-    #[error("event manager error: {0}")]
-    EventManager(String),
-
     #[error("speaker not found: {0}")]
     SpeakerNotFound(String),
 
@@ -391,9 +388,6 @@ pub enum SdkError {
 
     #[error("discovery failed: {0}")]
     DiscoveryFailed(String),
-
-    #[error("internal lock poisoned")]
-    LockPoisoned,
 }
 ```
 
@@ -670,12 +664,11 @@ operations, the alarm operations — write nothing and rely on the resulting dev
 sonos_state::StateError            --> SdkError::StateError        (#[from])
 sonos_api::ApiError                --> SdkError::ApiError          (#[from])
 sonos_api::operation::ValidationError --> SdkError::ValidationFailed (#[from])
-event-manager init failure (boxed) --> SdkError::EventManager  (the SDK's closure never fails today)
 name lookup miss after rediscovery --> None from speaker(); SpeakerNotFound where a name is required
 unparseable device IP             --> SdkError::InvalidIpAddress
 coordinator self-add / self-remove --> SdkError::InvalidOperation
 SSDP failure with no cache        --> SdkError::DiscoveryFailed
-poisoned RwLock on `speakers`     --> SdkError::LockPoisoned
+poisoned RwLock on `speakers`     --> treated as empty: the lookup returns None, the write is skipped
 ```
 
 **Error handling philosophy**: upstream errors are wrapped with `#[from]` so `?` works and the
@@ -1167,11 +1160,13 @@ crates: `sonos_state::StateError`, `sonos_api::ApiError` and
 | `ApiError::SoapFault(5xx / 7xx)` | Sometimes | Device-side or state-dependent; may succeed later |
 | `ValidationFailed` | No | A caller bug — the argument is out of range or malformed |
 | `InvalidOperation` | No | A caller bug — e.g. adding a coordinator to its own group |
-| `EventManager` | Sometimes | The event init closure failed. `start_events()` is infallible and the SDK's closure always returns `Ok`, so nothing produces this today; a worker that cannot start shows up as `acquire_watch` failing, and `watch()` then returns a `Polling` handle with no subscription |
 | `DiscoveryFailed` | Yes | Re-run discovery; check that SSDP multicast reaches the network |
 | `SpeakerNotFound` | Yes | The name is wrong, or discovery is stale — a lookup miss already retries once |
 | `InvalidIpAddress` | No | Malformed data from discovery or from a caller-supplied device list |
-| `LockPoisoned` | No | A panic unwound while holding the speaker-map lock |
+
+Starting events cannot fail, so there is no event-manager variant: a worker that cannot start
+shows up as `acquire_watch` failing, and `watch()` then returns a `Polling` handle with no
+subscription. `EventManager` and `LockPoisoned` were removed in 0.13; nothing produced either.
 
 ---
 

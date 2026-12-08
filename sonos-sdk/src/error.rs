@@ -9,9 +9,6 @@ pub enum SdkError {
     #[error("api error: {0}")]
     ApiError(#[from] sonos_api::ApiError),
 
-    #[error("event manager error: {0}")]
-    EventManager(String),
-
     #[error("speaker not found: {0}")]
     SpeakerNotFound(String),
 
@@ -29,9 +26,6 @@ pub enum SdkError {
 
     #[error("discovery failed: {0}")]
     DiscoveryFailed(String),
-
-    #[error("internal lock poisoned")]
-    LockPoisoned,
 }
 
 impl SdkError {
