@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.11.3...sonos-api-v0.12.0) - 2026-12-08
+
+### Other
+
+- bring stream and callback-server docs in line with the trim
+- drop the retired event framework and dead operation API
+- *(soap-client)* drop dead API and unused dependency features
+- *(api)* [**breaking**] delete the unused event framework and dead operation API
+- *(discovery)* [**breaking**] shrink the public surface to Device, DeviceEvent and the four entry points
+
 ## [0.11.3](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.11.2...sonos-api-v0.11.3) - 2026-12-07
 
 ### Fixed
