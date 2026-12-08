@@ -4,14 +4,13 @@
 //! ManagedSubscription system and coordinating with the callback server for event routing.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Notify, RwLock};
 use tokio::task::JoinSet;
 
-use callback_server::router::EventRouter;
-use sonos_api::{ApiError, ManagedSubscription, Service, SonosClient};
+use callback_server::EventRouter;
+use sonos_api::{ApiError, ManagedSubscription, SonosClient};
 
 use crate::error::{SubscriptionError, SubscriptionResult};
 use crate::registry::{RegistrationId, SpeakerServicePair};
@@ -103,16 +102,11 @@ fn is_precondition_failed(error_msg: &str) -> bool {
     })
 }
 
-/// The result of [`SubscriptionManager::resubscribe`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResubscribeOutcome {
-    /// The registration now holds a fresh subscription under `new_sid`.
-    Replaced {
-        /// The SID that was dropped.
-        old_sid: String,
-        /// The SID that replaced it.
-        new_sid: String,
-    },
+/// The result of [`SubscriptionManager::replace_subscription`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResubscribeOutcome {
+    /// The registration now holds a fresh subscription.
+    Replaced,
     /// The registration was removed, or its subscription replaced, while the SUBSCRIBE
     /// was in flight. The new subscription was cancelled rather than stored.
     Gone,
@@ -120,7 +114,7 @@ pub enum ResubscribeOutcome {
 
 /// Wrapper around ManagedSubscription with additional context for event streaming
 #[derive(Debug)]
-pub struct ManagedSubscriptionWrapper {
+pub(crate) struct ManagedSubscriptionWrapper {
     /// The actual SonosClient subscription. Shared so its blocking calls can be moved
     /// onto the blocking pool, which needs an owned, `'static` handle.
     subscription: Arc<ManagedSubscription>,
@@ -131,18 +125,6 @@ pub struct ManagedSubscriptionWrapper {
     /// Speaker/service pair for this subscription
     speaker_service_pair: SpeakerServicePair,
 
-    /// Timestamp of the last event received for this subscription
-    last_event_time: Arc<Mutex<Option<SystemTime>>>,
-
-    /// Whether polling is currently active for this subscription
-    is_polling_active: Arc<AtomicBool>,
-
-    /// Creation timestamp
-    created_at: SystemTime,
-
-    /// Number of renewal attempts
-    renewal_count: Arc<Mutex<u32>>,
-
     /// Backoff after failed renewals or resubscribes. Reset by a successful renewal; a
     /// replacement wrapper starts fresh.
     retry: std::sync::Mutex<RetryState>,
@@ -150,7 +132,7 @@ pub struct ManagedSubscriptionWrapper {
 
 impl ManagedSubscriptionWrapper {
     /// Create a new wrapper around a ManagedSubscription
-    pub fn new(
+    fn new(
         subscription: ManagedSubscription,
         registration_id: RegistrationId,
         speaker_service_pair: SpeakerServicePair,
@@ -159,49 +141,35 @@ impl ManagedSubscriptionWrapper {
             subscription: Arc::new(subscription),
             registration_id,
             speaker_service_pair,
-            last_event_time: Arc::new(Mutex::new(None)),
-            is_polling_active: Arc::new(AtomicBool::new(false)),
-            created_at: SystemTime::now(),
-            renewal_count: Arc::new(Mutex::new(0)),
             retry: std::sync::Mutex::new(RetryState::default()),
         }
     }
 
     /// Get the registration ID
-    pub fn registration_id(&self) -> RegistrationId {
+    pub(crate) fn registration_id(&self) -> RegistrationId {
         self.registration_id
     }
 
     /// Get the speaker/service pair
-    pub fn speaker_service_pair(&self) -> &SpeakerServicePair {
+    pub(crate) fn speaker_service_pair(&self) -> &SpeakerServicePair {
         &self.speaker_service_pair
     }
 
     /// Get the UPnP subscription ID
-    pub fn subscription_id(&self) -> &str {
+    pub(crate) fn subscription_id(&self) -> &str {
         self.subscription.subscription_id()
     }
 
-    /// Check if the subscription is active
-    pub fn is_active(&self) -> bool {
-        self.subscription.is_active()
-    }
-
     /// Check if the subscription needs renewal
-    pub fn needs_renewal(&self) -> bool {
+    fn needs_renewal(&self) -> bool {
         self.subscription.needs_renewal()
     }
 
-    /// How long until the subscription is due for renewal: zero once due, `None` if it
-    /// is inactive. Renewal is due once half the granted timeout has passed.
-    pub fn renewal_due_in(&self) -> Option<Duration> {
-        self.subscription.renewal_due_in()
-    }
-
     /// How long until the renewal loop should next try this subscription: when it falls
-    /// due, or when its retry backoff ends, whichever is later. `None` if inactive.
+    /// due (once half the granted timeout has passed), or when its retry backoff ends,
+    /// whichever is later. `None` if inactive.
     fn next_attempt_in(&self) -> Option<Duration> {
-        let due_in = self.renewal_due_in()?;
+        let due_in = self.subscription.renewal_due_in()?;
         let backoff_left = self
             .retry_state()
             .not_before
@@ -242,83 +210,32 @@ impl ManagedSubscriptionWrapper {
         self.subscription.expires_at() <= SystemTime::now()
     }
 
-    /// A wrapper for `subscription` that takes over from `self` for the same registration.
-    ///
-    /// The polling flag is shared rather than copied, so a `set_polling_active` that lands
-    /// on the old wrapper while the swap is in progress is not lost. Everything else starts
-    /// fresh: `renewal_count` counts renewals of one SID, and the new SID has had none.
-    fn successor(&self, subscription: ManagedSubscription) -> Self {
-        Self {
-            is_polling_active: Arc::clone(&self.is_polling_active),
-            ..Self::new(
-                subscription,
-                self.registration_id,
-                self.speaker_service_pair.clone(),
-            )
-        }
-    }
-
     /// Renew the subscription
-    pub async fn renew(&self) -> SubscriptionResult<()> {
+    async fn renew(&self) -> SubscriptionResult<()> {
         let subscription = Arc::clone(&self.subscription);
         run_blocking(move || subscription.renew())
             .await
-            .map_err(SubscriptionError::RenewalFailed)?;
-
-        // Increment renewal count
-        let mut count = self.renewal_count.lock().await;
-        *count += 1;
-
-        Ok(())
+            .map_err(SubscriptionError::RenewalFailed)
     }
 
     /// Unsubscribe and clean up
     ///
     /// `ManagedSubscription::unsubscribe` marks the subscription inactive before any I/O,
     /// so the `Drop` that runs when the last handle goes away sends nothing further.
-    pub async fn unsubscribe(&self) -> SubscriptionResult<()> {
+    async fn unsubscribe(&self) -> SubscriptionResult<()> {
         let subscription = Arc::clone(&self.subscription);
         run_blocking(move || subscription.unsubscribe())
             .await
-            .map_err(SubscriptionError::NetworkError)
-    }
-
-    /// Record that an event was received for this subscription
-    pub async fn record_event_received(&self) {
-        let mut last_event_time = self.last_event_time.lock().await;
-        *last_event_time = Some(SystemTime::now());
-    }
-
-    /// Get the time of the last event received
-    pub async fn last_event_time(&self) -> Option<SystemTime> {
-        let last_event_time = self.last_event_time.lock().await;
-        *last_event_time
-    }
-
-    /// Set whether polling is active for this subscription
-    pub fn set_polling_active(&self, active: bool) {
-        self.is_polling_active.store(active, Ordering::Relaxed);
-    }
-
-    /// Check if polling is active for this subscription
-    pub fn is_polling_active(&self) -> bool {
-        self.is_polling_active.load(Ordering::Relaxed)
-    }
-
-    /// Get creation timestamp
-    pub fn created_at(&self) -> SystemTime {
-        self.created_at
-    }
-
-    /// Get renewal count
-    pub async fn renewal_count(&self) -> u32 {
-        let count = self.renewal_count.lock().await;
-        *count
+            .map_err(SubscriptionError::UnsubscribeFailed)
     }
 }
 
 /// Manages subscriptions for registered speaker/service pairs
-pub struct SubscriptionManager {
+///
+/// Dropping the manager drops every subscription it holds, and `ManagedSubscription`'s
+/// own `Drop` sends the UNSUBSCRIBE for each, blocking whichever thread drops the last
+/// handle.
+pub(crate) struct SubscriptionManager {
     /// SonosClient for creating and managing subscriptions
     sonos_client: SonosClient,
 
@@ -339,7 +256,7 @@ pub struct SubscriptionManager {
 
 impl SubscriptionManager {
     /// Create a new SubscriptionManager
-    pub fn new(callback_url: String) -> Self {
+    pub(crate) fn new(callback_url: String) -> Self {
         Self {
             sonos_client: SonosClient::new(),
             callback_url,
@@ -354,13 +271,13 @@ impl SubscriptionManager {
     /// A resubscribe registers the new SID and unregisters the old one, and
     /// `remove_subscription` unregisters the SID it removed. Without a router the
     /// manager still swaps SIDs, but NOTIFYs for a new SID are never forwarded.
-    pub fn with_event_router(mut self, router: Arc<EventRouter>) -> Self {
+    pub(crate) fn with_event_router(mut self, router: Arc<EventRouter>) -> Self {
         self.event_router = Some(router);
         self
     }
 
     /// Create a subscription for a speaker/service pair
-    pub async fn create_subscription(
+    pub(crate) async fn create_subscription(
         &self,
         registration_id: RegistrationId,
         pair: SpeakerServicePair,
@@ -393,7 +310,7 @@ impl SubscriptionManager {
     }
 
     /// Remove a subscription
-    pub async fn remove_subscription(
+    pub(crate) async fn remove_subscription(
         &self,
         registration_id: RegistrationId,
     ) -> SubscriptionResult<()> {
@@ -404,7 +321,7 @@ impl SubscriptionManager {
             .write()
             .await
             .remove(&registration_id)
-            .ok_or(SubscriptionError::InvalidState)?;
+            .ok_or(SubscriptionError::NotFound)?;
 
         // Release the SID actually removed. The broker also releases the SID it read
         // before calling this, but a resubscribe in between would have swapped in a new
@@ -416,25 +333,14 @@ impl SubscriptionManager {
         wrapper.unsubscribe().await
     }
 
-    /// Replace a registration's subscription with a fresh SUBSCRIBE.
+    /// Replace `old` with a fresh subscription, if it is still the registration's current
+    /// one once the SUBSCRIBE returns.
     ///
-    /// For a SID the device no longer recognises. [`Self::check_renewals`] calls this
+    /// For a SID the device no longer recognises: [`Self::check_renewals`] calls this
     /// when a RENEW comes back 412 or the subscription has expired. Returns
     /// [`ResubscribeOutcome::Gone`] if the registration was removed or its subscription
     /// replaced while the SUBSCRIBE was in flight; the new subscription is then
     /// cancelled.
-    pub async fn resubscribe(
-        &self,
-        registration_id: RegistrationId,
-    ) -> SubscriptionResult<ResubscribeOutcome> {
-        let Some(old) = self.get_subscription(registration_id).await else {
-            return Ok(ResubscribeOutcome::Gone);
-        };
-        self.replace_subscription(old).await
-    }
-
-    /// Replace `old` with a fresh subscription, if it is still the registration's current
-    /// one once the SUBSCRIBE returns.
     ///
     /// Callers should not run this twice at once for the same registration. Both would
     /// SUBSCRIBE, one would win the swap and the other would cancel its own SID, so
@@ -474,7 +380,11 @@ impl SubscriptionManager {
             return Ok(ResubscribeOutcome::Gone);
         }
 
-        let new_wrapper = Arc::new(old.successor(subscription));
+        let new_wrapper = Arc::new(ManagedSubscriptionWrapper::new(
+            subscription,
+            old.registration_id,
+            old.speaker_service_pair.clone(),
+        ));
         subscriptions.insert(old.registration_id, Arc::clone(&new_wrapper));
         // Swap the router while the map is still locked. A concurrent
         // `remove_subscription` then either ran first (so the swap above did not happen)
@@ -506,14 +416,11 @@ impl SubscriptionManager {
             "speaker dropped its event subscription; resubscribed"
         );
 
-        Ok(ResubscribeOutcome::Replaced {
-            old_sid: old.subscription_id().to_string(),
-            new_sid: new_wrapper.subscription_id().to_string(),
-        })
+        Ok(ResubscribeOutcome::Replaced)
     }
 
     /// Get a subscription by registration ID
-    pub async fn get_subscription(
+    pub(crate) async fn get_subscription(
         &self,
         registration_id: RegistrationId,
     ) -> Option<Arc<ManagedSubscriptionWrapper>> {
@@ -522,7 +429,7 @@ impl SubscriptionManager {
     }
 
     /// Get subscription by UPnP subscription ID (for event routing)
-    pub async fn get_subscription_by_sid(
+    pub(crate) async fn get_subscription_by_sid(
         &self,
         subscription_id: &str,
     ) -> Option<Arc<ManagedSubscriptionWrapper>> {
@@ -531,12 +438,6 @@ impl SubscriptionManager {
             .values()
             .find(|wrapper| wrapper.subscription_id() == subscription_id)
             .cloned()
-    }
-
-    /// List all active subscriptions
-    pub async fn list_subscriptions(&self) -> Vec<Arc<ManagedSubscriptionWrapper>> {
-        let subscriptions = self.active_subscriptions.read().await;
-        subscriptions.values().cloned().collect()
     }
 
     /// Check for subscriptions that need renewal and renew them
@@ -561,7 +462,7 @@ impl SubscriptionManager {
     /// UNSUBSCRIBE for the same SID from `remove_subscription`; the worst outcome is the
     /// device rejecting the renewal of a SID it has just dropped, and a resubscribe that
     /// loses that race cancels its new SID.
-    pub async fn check_renewals(&self) -> SubscriptionResult<usize> {
+    pub(crate) async fn check_renewals(self: &Arc<Self>) -> usize {
         let due: Vec<_> = self
             .active_subscriptions
             .read()
@@ -618,15 +519,20 @@ impl SubscriptionManager {
             }
         }
 
-        // Joined on this task rather than spawned, since a `JoinSet` would need `'static`
-        // handles to the manager. The SUBSCRIBEs themselves still run on the blocking pool.
-        let resubscribes = dead.into_iter().map(|wrapper| async move {
-            let result = self.replace_subscription(Arc::clone(&wrapper)).await;
-            (wrapper, result)
-        });
-        for (wrapper, result) in futures_util::future::join_all(resubscribes).await {
+        let mut resubscribes = JoinSet::new();
+        for wrapper in dead {
+            let manager = Arc::clone(self);
+            resubscribes.spawn(async move {
+                let result = manager.replace_subscription(Arc::clone(&wrapper)).await;
+                (wrapper, result)
+            });
+        }
+        while let Some(joined) = resubscribes.join_next().await {
+            let Ok((wrapper, result)) = joined else {
+                continue;
+            };
             match result {
-                Ok(ResubscribeOutcome::Replaced { .. }) => renewed_count += 1,
+                Ok(ResubscribeOutcome::Replaced) => renewed_count += 1,
                 Ok(ResubscribeOutcome::Gone) => {}
                 Err(e) => {
                     // Retried once the backoff (recorded when the RENEW failed) ends: the
@@ -643,7 +549,7 @@ impl SubscriptionManager {
             }
         }
 
-        Ok(renewed_count)
+        renewed_count
     }
 
     /// How long until the earliest active subscription is due for renewal.
@@ -651,7 +557,7 @@ impl SubscriptionManager {
     /// Zero if one is already due. A subscription whose last renewal failed counts from
     /// the end of its retry backoff instead. `None` when no subscription is active. The renewal loop sleeps this long, within bounds,
     /// between calls to [`Self::check_renewals`].
-    pub async fn next_renewal_due_in(&self) -> Option<Duration> {
+    pub(crate) async fn next_renewal_due_in(&self) -> Option<Duration> {
         self.active_subscriptions
             .read()
             .await
@@ -664,140 +570,14 @@ impl SubscriptionManager {
     pub(crate) async fn subscription_added(&self) {
         self.subscription_added.notified().await;
     }
-
-    /// Record that an event was received for a subscription
-    pub async fn record_event_received(&self, subscription_id: &str) {
-        if let Some(wrapper) = self.get_subscription_by_sid(subscription_id).await {
-            wrapper.record_event_received().await;
-        }
-    }
-
-    /// Get statistics about managed subscriptions
-    pub async fn stats(&self) -> SubscriptionStats {
-        let subscriptions = self.active_subscriptions.read().await;
-        let total_count = subscriptions.len();
-
-        let mut service_counts = HashMap::new();
-        let mut polling_count = 0;
-        let mut renewal_count = 0;
-
-        for wrapper in subscriptions.values() {
-            *service_counts
-                .entry(wrapper.speaker_service_pair.service)
-                .or_insert(0) += 1;
-
-            if wrapper.is_polling_active() {
-                polling_count += 1;
-            }
-
-            renewal_count += wrapper.renewal_count().await;
-        }
-
-        SubscriptionStats {
-            total_subscriptions: total_count,
-            service_breakdown: service_counts,
-            polling_active_count: polling_count,
-            total_renewals: renewal_count,
-        }
-    }
-
-    /// Shutdown all subscriptions
-    ///
-    /// Unsubscribes concurrently, so unreachable speakers cost one timeout in total
-    /// rather than one each.
-    pub async fn shutdown(&self) -> SubscriptionResult<()> {
-        let drained: Vec<_> = self.active_subscriptions.write().await.drain().collect();
-
-        let mut unsubscribes = JoinSet::new();
-        for (registration_id, wrapper) in drained {
-            unsubscribes.spawn(async move {
-                let result = wrapper.unsubscribe().await;
-                (registration_id, wrapper, result)
-            });
-        }
-
-        while let Some(joined) = unsubscribes.join_next().await {
-            let Ok((registration_id, wrapper, result)) = joined else {
-                continue;
-            };
-            match result {
-                Ok(()) => {
-                    tracing::debug!(%registration_id, "unsubscribed");
-                }
-                Err(e) => {
-                    // Normal at shutdown: the speaker may be gone or unreachable,
-                    // and its subscription expires on its own.
-                    tracing::debug!(
-                        %registration_id,
-                        subscription_id = %wrapper.subscription_id(),
-                        error = %e,
-                        "failed to unsubscribe at shutdown"
-                    );
-                }
-            }
-        }
-
-        Ok(())
-    }
-}
-
-/// Statistics about subscription manager state
-#[derive(Debug)]
-pub struct SubscriptionStats {
-    pub total_subscriptions: usize,
-    pub service_breakdown: HashMap<Service, usize>,
-    pub polling_active_count: usize,
-    pub total_renewals: u32,
-}
-
-impl std::fmt::Display for SubscriptionStats {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Subscription Manager Stats:")?;
-        writeln!(f, "  Total subscriptions: {}", self.total_subscriptions)?;
-        writeln!(f, "  Polling active: {}", self.polling_active_count)?;
-        writeln!(f, "  Total renewals: {}", self.total_renewals)?;
-        writeln!(f, "  Service breakdown:")?;
-        for (service, count) in &self.service_breakdown {
-            writeln!(f, "    {service:?}: {count}")?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_subscription_wrapper_creation() {
-        // Note: We can't easily test ManagedSubscription creation without actual devices
-        // So we'll test the basic wrapper functionality that doesn't require network calls
-        let _reg_id = RegistrationId::new(1);
-        let pair = SpeakerServicePair::new("192.168.1.100".parse().unwrap(), Service::AVTransport);
-
-        // Basic tests for the pair functionality
-        assert_eq!(pair.speaker_ip.to_string(), "192.168.1.100");
-        assert_eq!(pair.service, Service::AVTransport);
-    }
-
-    #[tokio::test]
-    async fn test_subscription_manager_creation() {
-        let manager = SubscriptionManager::new("http://192.168.1.50:3400/callback".to_string());
-
-        // Test initial state
-        assert_eq!(manager.list_subscriptions().await.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn test_subscription_stats() {
-        let manager = SubscriptionManager::new("http://192.168.1.50:3400/callback".to_string());
-
-        let stats = manager.stats().await;
-        assert_eq!(stats.total_subscriptions, 0);
-        assert_eq!(stats.polling_active_count, 0);
-    }
-
     use crate::fake_speaker::{FakeSpeaker, RenewReply};
+    use sonos_api::Service;
 
     #[test]
     fn test_retry_backoff() {
@@ -833,21 +613,21 @@ mod tests {
 
     /// A manager wired to a router of its own, plus the receiver the router forwards to.
     fn manager_with_router() -> (
-        SubscriptionManager,
+        Arc<SubscriptionManager>,
         Arc<EventRouter>,
-        tokio::sync::mpsc::UnboundedReceiver<callback_server::router::NotificationPayload>,
+        tokio::sync::mpsc::UnboundedReceiver<callback_server::NotificationPayload>,
     ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let router = Arc::new(EventRouter::new(tx));
         let manager = SubscriptionManager::new("http://127.0.0.1:3400/callback".to_string())
             .with_event_router(Arc::clone(&router));
-        (manager, router, rx)
+        (Arc::new(manager), router, rx)
     }
 
     /// Whether `router` forwards a NOTIFY for `sid` (rather than buffering it as unknown).
     async fn routes(
         router: &EventRouter,
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<callback_server::router::NotificationPayload>,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<callback_server::NotificationPayload>,
         sid: &str,
     ) -> bool {
         router.route_event(sid.to_string(), String::new()).await;
@@ -865,7 +645,9 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let manager = SubscriptionManager::new("http://127.0.0.1:1/callback".to_string());
+        let manager = Arc::new(SubscriptionManager::new(
+            "http://127.0.0.1:1/callback".to_string(),
+        ));
         let pair = SpeakerServicePair::new("127.0.0.1".parse().unwrap(), Service::AVTransport);
         let wrapper = manager
             .create_subscription(RegistrationId::new(1), pair)
@@ -875,7 +657,7 @@ mod tests {
         // than resubscribed.
         tokio::time::sleep(Duration::from_millis(2100)).await;
 
-        assert_eq!(manager.check_renewals().await.expect("check_renewals"), 0);
+        assert_eq!(manager.check_renewals().await, 0);
         assert_eq!(
             speaker.requests(),
             ["SUBSCRIBE uuid:only", "SUBSCRIBE uuid:only"]
@@ -884,7 +666,7 @@ mod tests {
 
         // Still due, but inside the backoff: no RENEW is sent, and the loop is told to
         // sleep until the backoff ends rather than waking at once.
-        manager.check_renewals().await.expect("check_renewals");
+        manager.check_renewals().await;
         assert_eq!(
             speaker.requests().len(),
             2,
@@ -934,10 +716,9 @@ mod tests {
         );
         // The broker registers each new SID with the router; do the same.
         router.register("uuid:first".to_string()).await;
-        first.set_polling_active(true);
         drop(first);
 
-        manager.check_renewals().await.expect("check_renewals");
+        manager.check_renewals().await;
 
         let current = manager
             .get_subscription(registration_id)
@@ -948,10 +729,6 @@ mod tests {
             .get_subscription_by_sid("uuid:first")
             .await
             .is_none());
-        assert!(
-            current.is_polling_active(),
-            "the polling flag carries over, or stats lose track of the fallback"
-        );
         assert!(
             routes(&router, &mut rx, "uuid:second").await,
             "the router must forward NOTIFYs for the new SID"
@@ -969,8 +746,6 @@ mod tests {
                 "UNSUBSCRIBE uuid:first",
             ]
         );
-
-        manager.shutdown().await.expect("shutdown");
     }
 
     /// If the registration is removed while the replacement SUBSCRIBE is in flight, the

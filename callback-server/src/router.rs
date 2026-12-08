@@ -37,7 +37,7 @@ const MAX_PENDING_EVENTS: usize = 256;
 /// This represents an unparsed UPnP event notification that has been received
 /// via HTTP callback. It contains only the subscription ID, raw XML body, and
 /// when the notification arrived — no device-specific context.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct NotificationPayload {
     /// The subscription ID from the UPnP SID header
     pub subscription_id: String,
@@ -121,7 +121,6 @@ impl RouterState {
 /// Events for unregistered SIDs are buffered briefly and replayed when
 /// `register()` is called, preventing the race between SUBSCRIBE response
 /// and initial UPnP NOTIFY delivery.
-#[derive(Clone)]
 pub struct EventRouter {
     state: Arc<RwLock<RouterState>>,
     /// Channel for sending notification payloads
@@ -139,7 +138,7 @@ impl EventRouter {
     ///
     /// ```
     /// use tokio::sync::mpsc;
-    /// use callback_server::router::{EventRouter, NotificationPayload};
+    /// use callback_server::{EventRouter, NotificationPayload};
     ///
     /// let (tx, mut rx) = mpsc::unbounded_channel::<NotificationPayload>();
     /// let router = EventRouter::new(tx);

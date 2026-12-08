@@ -5,15 +5,12 @@
 //! management, event processing, polling, and firewall detection.
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use callback_server::{
-    CallbackServer, FirewallDetectionConfig, FirewallDetectionCoordinator, FirewallStatus,
-};
+use callback_server::{CallbackServer, EventRouter, FirewallDetectionCoordinator};
 use sonos_api::Service;
 
 use crate::config::BrokerConfig;
@@ -25,49 +22,6 @@ use crate::subscription::{
     event_detector::{EventDetector, PollingAction, PollingRequest},
     manager::SubscriptionManager,
 };
-
-/// Result type for registration operations with enhanced feedback
-#[derive(Debug, Clone)]
-pub struct RegistrationResult {
-    /// The registration ID (new or existing)
-    pub registration_id: RegistrationId,
-
-    /// Current firewall status
-    pub firewall_status: FirewallStatus,
-
-    /// Reason for polling if polling was activated
-    pub polling_reason: Option<PollingReason>,
-
-    /// Whether this was a new registration or existing duplicate
-    pub was_duplicate: bool,
-}
-
-/// Reason why polling was activated
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PollingReason {
-    /// Proactively detected firewall blocking
-    FirewallBlocked,
-    /// Events stopped arriving (fallback case)
-    EventTimeout,
-    /// UPnP subscription failed
-    SubscriptionFailed,
-    /// Network connectivity problems
-    NetworkIssues,
-    /// Forced polling mode (config-driven, e.g. firewall simulation)
-    ForcedPolling,
-}
-
-impl std::fmt::Display for PollingReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            PollingReason::FirewallBlocked => write!(f, "firewall blocked"),
-            PollingReason::EventTimeout => write!(f, "event timeout"),
-            PollingReason::SubscriptionFailed => write!(f, "subscription failed"),
-            PollingReason::NetworkIssues => write!(f, "network issues"),
-            PollingReason::ForcedPolling => write!(f, "forced polling"),
-        }
-    }
-}
 
 /// The shortest the renewal loop sleeps between checks.
 ///
@@ -88,7 +42,15 @@ fn renewal_check_wait(next_due: Option<Duration>, ceiling: Duration) -> Duration
         .clamp(RENEWAL_CHECK_FLOOR, ceiling)
 }
 
-/// Main EventBroker that coordinates all components
+/// Registers speaker/service pairs and streams their events, from UPnP NOTIFYs when
+/// they arrive and from polling when they do not.
+///
+/// Dropping the broker stops it: its background tasks and polling tasks are aborted
+/// and the callback server shuts down. Every subscription still held is dropped as the
+/// runtime reaps those tasks, and `sonos_api::ManagedSubscription`'s `Drop` sends its
+/// UNSUBSCRIBE, blocking the runtime thread for that request. Unregister first to
+/// UNSUBSCRIBE off the runtime thread. The [`EventIterator`] ends once the events
+/// already queued have been delivered.
 pub struct EventBroker {
     /// Speaker/service registration registry
     registry: Arc<SpeakerServiceRegistry>,
@@ -96,14 +58,14 @@ pub struct EventBroker {
     /// Subscription lifecycle manager
     subscription_manager: Arc<SubscriptionManager>,
 
-    /// Event processor for parsing and enriching events
-    event_processor: Arc<EventProcessor>,
+    /// Callback server for receiving UPnP events. Shut down when the broker drops.
+    callback_server: CallbackServer,
 
-    /// Callback server for receiving UPnP events (kept alive via Arc)
-    _callback_server: Arc<CallbackServer>,
+    /// The callback server's router, where each subscription's SID is registered
+    event_router: Arc<EventRouter>,
 
     /// Per-device firewall detection coordinator
-    firewall_coordinator: Option<Arc<FirewallDetectionCoordinator>>,
+    firewall_coordinator: Arc<FirewallDetectionCoordinator>,
 
     /// Event activity detector
     event_detector: Arc<EventDetector>,
@@ -111,29 +73,23 @@ pub struct EventBroker {
     /// Polling scheduler
     polling_scheduler: Arc<PollingScheduler>,
 
-    /// Main event stream sender (kept alive for channel)
-    _event_sender: mpsc::UnboundedSender<EnrichedEvent>,
-
     /// Event receiver for the iterator (taken when creating iterator)
     event_receiver: Option<mpsc::UnboundedReceiver<EnrichedEvent>>,
 
-    /// Configuration
-    config: BrokerConfig,
-
-    /// Shutdown signal
-    shutdown_signal: Arc<AtomicBool>,
-
-    /// Background task handles
+    /// Background task handles, aborted on drop
     background_tasks: Vec<tokio::task::JoinHandle<()>>,
+}
 
-    /// UPnP event receiver for routing events from callback server to event processor
-    upnp_receiver: Option<mpsc::UnboundedReceiver<callback_server::router::NotificationPayload>>,
-
-    /// Event router for registering subscription IDs
-    event_router: Option<Arc<callback_server::router::EventRouter>>,
-
-    /// Polling request channel receiver (taken during background processing startup)
-    polling_request_receiver: Option<mpsc::UnboundedReceiver<PollingRequest>>,
+impl Drop for EventBroker {
+    fn drop(&mut self) {
+        // Each task holds `Arc`s to the components above, and the UPnP processor
+        // waits on a channel the callback server's router feeds, so none of them ends
+        // by itself: a dropped `JoinHandle` only detaches its task. Aborting them is
+        // what releases the subscription manager and the polling scheduler.
+        for task in &self.background_tasks {
+            task.abort();
+        }
+    }
 }
 
 /// The callback URL handed to every UPnP SUBSCRIBE.
@@ -189,50 +145,29 @@ fn warn_if_speaker_unreachable(callback_server: &CallbackServer, speaker_ip: IpA
     }
 }
 
-/// Release a UPnP subscription ID from the [`EventRouter`]'s active set.
-///
-/// Without this the router's SID set grows for the entire process lifetime and
-/// keeps accepting events for subscriptions that no longer exist. It is called
-/// unconditionally on the captured SID: even if the UPnP UNSUBSCRIBE failed, the
-/// local subscription is gone, so routing its events serves no purpose.
-///
-/// A free function taking `Option`s so the leak can be tested without standing up
-/// a broker (which needs a bound callback server and a real device).
-async fn release_router_sid(
-    router: Option<&callback_server::router::EventRouter>,
-    subscription_id: Option<&str>,
-) {
-    if let (Some(router), Some(sid)) = (router, subscription_id) {
-        router.unregister(sid).await;
-        debug!(
-            subscription_id = %sid,
-            "Unregistered subscription from EventRouter"
-        );
-    }
-}
-
 impl EventBroker {
-    /// Create a new EventBroker with the specified configuration
-    pub async fn new(config: BrokerConfig) -> BrokerResult<Self> {
-        // Validate configuration
-        config.validate()?;
+    /// Start a broker: bind the callback server and start the background tasks.
+    ///
+    /// Must be called within a Tokio runtime, which the broker's tasks then run on.
+    pub async fn new() -> BrokerResult<Self> {
+        Self::with_config(BrokerConfig::default()).await
+    }
 
+    /// Start a broker with non-default tunables. Production always uses the defaults;
+    /// tests pick a free callback port and polling intervals that never fire.
+    async fn with_config(config: BrokerConfig) -> BrokerResult<Self> {
         debug!(config = ?config, "initializing event broker");
 
-        // Create main event channel
+        // Main event channel
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
 
-        // Initialize registry
         let registry = Arc::new(SpeakerServiceRegistry::new(config.max_registrations));
 
-        // Create channel for UPnP events from callback server to event processor
+        // Channel for UPnP events from callback server to event processor
         let (upnp_sender, upnp_receiver) = mpsc::unbounded_channel();
-
-        // Initialize callback server which creates its own internal EventRouter
-        let callback_server =
-            Self::create_callback_server_with_routing(&config, upnp_sender).await?;
-
-        // Get the event router from the callback server for subscription registration
+        let callback_server = CallbackServer::new(config.callback_port_range, upnp_sender)
+            .await
+            .map_err(BrokerError::CallbackServer)?;
         let event_router = Arc::clone(callback_server.router());
 
         // Initialize subscription manager with the callback server's own URL. It holds the
@@ -242,176 +177,91 @@ impl EventBroker {
                 .with_event_router(Arc::clone(&event_router)),
         );
 
-        // Initialize firewall detection coordinator if enabled
-        let firewall_coordinator = if config.enable_proactive_firewall_detection {
-            let coordinator_config = FirewallDetectionConfig {
-                event_wait_timeout: config.firewall_event_wait_timeout,
-                enable_caching: config.enable_firewall_caching,
-                max_cached_devices: config.max_cached_device_states,
-            };
+        let firewall_coordinator = Arc::new(FirewallDetectionCoordinator::new(
+            config.firewall_event_wait_timeout,
+        ));
 
-            let coordinator = Arc::new(FirewallDetectionCoordinator::new(coordinator_config));
-
-            debug!(
-                timeout = ?config.firewall_event_wait_timeout,
-                "firewall detection coordinator enabled"
-            );
-
-            Some(coordinator)
-        } else {
-            debug!("Firewall detection disabled");
-            None
-        };
-
-        // Create polling request channel (sender kept alive for EventDetector)
+        // Polling request channel (sender kept alive by the EventDetector)
         let (polling_request_sender, polling_request_receiver) = mpsc::unbounded_channel();
 
-        // Initialize event detector and connect to firewall coordinator + polling channel.
-        //
-        // This must be built BEFORE the EventProcessor: the processor holds an
-        // Arc<EventDetector> so it can report UPnP event liveness. Both only depend
-        // on `config` and `firewall_coordinator`, which already exist, so the
-        // detector is safe to construct here.
+        // The detector must be built before the EventProcessor, which holds it to
+        // report UPnP event liveness.
         let mut event_detector = EventDetector::new(config.event_timeout);
-        if let Some(ref coordinator) = firewall_coordinator {
-            event_detector.set_firewall_coordinator(Arc::clone(coordinator));
-        }
+        event_detector.set_firewall_coordinator(Arc::clone(&firewall_coordinator));
         event_detector.set_polling_request_sender(polling_request_sender);
         let event_detector = Arc::new(event_detector);
 
-        // Initialize event processor with the correct subscription manager, firewall
-        // coordinator, and event detector
         let event_processor = Arc::new(EventProcessor::new(
             Arc::clone(&subscription_manager),
             event_sender.clone(),
-            firewall_coordinator.clone(),
+            Arc::clone(&firewall_coordinator),
             Arc::clone(&event_detector),
         ));
 
-        // Initialize polling scheduler
         let polling_scheduler = Arc::new(PollingScheduler::new(
-            event_sender.clone(),
+            event_sender,
             config.base_polling_interval,
             config.max_polling_interval,
-            false,
             config.max_concurrent_polls,
         ));
 
-        let mut broker = Self {
-            registry,
-            subscription_manager,
-            event_processor,
-            _callback_server: callback_server,
-            firewall_coordinator,
-            event_detector,
-            polling_scheduler,
-            _event_sender: event_sender,
-            event_receiver: Some(event_receiver),
-            config,
-            shutdown_signal: Arc::new(AtomicBool::new(false)),
-            background_tasks: Vec::new(),
-            upnp_receiver: Some(upnp_receiver),
-            event_router: Some(event_router),
-            polling_request_receiver: Some(polling_request_receiver),
-        };
-
-        // Start background processing
-        broker.start_background_processing().await?;
+        let background_tasks = vec![
+            tokio::spawn(async move {
+                event_processor.start_upnp_processing(upnp_receiver).await;
+            }),
+            Self::spawn_polling_request_processing(
+                polling_request_receiver,
+                Arc::clone(&polling_scheduler),
+                Arc::clone(&event_detector),
+                Arc::clone(&registry),
+            ),
+            event_detector.start_monitoring().await,
+            Self::spawn_subscription_renewal(
+                Arc::clone(&subscription_manager),
+                config.renewal_threshold / 2,
+            ),
+        ];
 
         debug!("event broker initialized");
 
-        Ok(broker)
+        Ok(Self {
+            registry,
+            subscription_manager,
+            callback_server,
+            event_router,
+            firewall_coordinator,
+            event_detector,
+            polling_scheduler,
+            event_receiver: Some(event_receiver),
+            background_tasks,
+        })
     }
 
-    /// Create callback server with proper event routing
-    async fn create_callback_server_with_routing(
-        config: &BrokerConfig,
-        event_sender: mpsc::UnboundedSender<callback_server::router::NotificationPayload>,
-    ) -> BrokerResult<Arc<CallbackServer>> {
-        let server = CallbackServer::new(config.callback_port_range, event_sender)
-            .await
-            .map_err(BrokerError::CallbackServer)?;
-
-        Ok(Arc::new(server))
-    }
-
-    /// Check if this is the first subscription for a given device IP
-    /// This should be called BEFORE creating the new subscription
-    async fn is_first_subscription_for_device(&self, device_ip: IpAddr) -> bool {
-        // Check all currently registered speaker/service pairs
-        let registered_pairs = self.registry.list_registrations().await;
-
-        // Count how many are for this device IP
-        let existing_count = registered_pairs
-            .iter()
-            .filter(|(_, pair)| pair.speaker_ip == device_ip)
-            .count();
-
-        // If there are no existing pairs for this device, it will be the first
-        // If there's 1, it means we just registered it, so this is still the first
-        existing_count <= 1
-    }
-
-    /// Start all background processing tasks
-    async fn start_background_processing(&mut self) -> BrokerResult<()> {
-        debug!("Starting background processing tasks");
-
-        // Start UPnP event processing using the pre-connected receiver
-        if let Some(upnp_receiver) = self.upnp_receiver.take() {
-            let upnp_processor = Arc::clone(&self.event_processor);
-            let upnp_task = tokio::spawn(async move {
-                upnp_processor.start_upnp_processing(upnp_receiver).await;
-            });
-            self.background_tasks.push(upnp_task);
-        }
-
-        // Start polling request processing using pre-created channel
-        if let Some(polling_request_receiver) = self.polling_request_receiver.take() {
-            self.start_polling_request_processing(polling_request_receiver)
-                .await;
-        }
-
-        // Start event activity monitoring
-        let monitoring_handle = self.event_detector.start_monitoring().await;
-        self.background_tasks.push(monitoring_handle);
-
-        // Start subscription renewal monitoring
-        self.start_subscription_renewal_monitoring().await;
-
-        debug!("Background processing tasks started");
-
-        Ok(())
-    }
-
-    /// Start processing polling requests
-    async fn start_polling_request_processing(
-        &mut self,
+    /// Process polling requests from the event detector.
+    fn spawn_polling_request_processing(
         mut receiver: mpsc::UnboundedReceiver<PollingRequest>,
-    ) {
-        let polling_scheduler = Arc::clone(&self.polling_scheduler);
-        let subscription_manager = Arc::clone(&self.subscription_manager);
-        let event_detector = Arc::clone(&self.event_detector);
-        let registry = Arc::clone(&self.registry);
-
+        polling_scheduler: Arc<PollingScheduler>,
+        event_detector: Arc<EventDetector>,
+        registry: Arc<SpeakerServiceRegistry>,
+    ) -> tokio::task::JoinHandle<()> {
         // Requests are handled strictly in order on a single task. Serialising is
         // deliberate: concurrent handling could apply a Start and a Stop for the same
         // registration out of order.
         //
-        // A Stop can still block this loop. Shutdown now interrupts the polling loop's
+        // A Stop can still block this loop. Shutdown interrupts the polling loop's
         // sleeps promptly — its signal carries a Notify and every sleep selects on it —
         // but it must still await the *in-flight poll*: 4-5 sequential SOAP calls, each
         // with a 5s connect / 10s read timeout. Against an unreachable speaker that is
         // seconds. Requests queued behind a Stop can therefore still be stale by the
         // time they are handled, which is why `handle_polling_request` re-checks
         // liveness.
-        let task = tokio::spawn(async move {
+        tokio::spawn(async move {
             debug!("starting polling request processing");
 
             while let Some(request) = receiver.recv().await {
                 Self::handle_polling_request(
                     request,
                     &polling_scheduler,
-                    &subscription_manager,
                     &event_detector,
                     &registry,
                 )
@@ -419,9 +269,7 @@ impl EventBroker {
             }
 
             debug!("polling request processing stopped");
-        });
-
-        self.background_tasks.push(task);
+        })
     }
 
     /// Apply a single [`PollingRequest`].
@@ -432,7 +280,6 @@ impl EventBroker {
     async fn handle_polling_request(
         request: PollingRequest,
         polling_scheduler: &PollingScheduler,
-        subscription_manager: &SubscriptionManager,
         event_detector: &EventDetector,
         registry: &SpeakerServiceRegistry,
     ) {
@@ -440,14 +287,14 @@ impl EventBroker {
             PollingAction::Start => {
                 // Re-check liveness before spawning anything. This request may have
                 // been queued behind a slow Stop (see the comment in
-                // `start_polling_request_processing`) and the registration may have
+                // `spawn_polling_request_processing`) and the registration may have
                 // been unregistered in the meantime. `start_polling` validates only
                 // "already polling" and the concurrency cap — it will happily spawn a
                 // task for a registration that no longer exists anywhere, and nothing
                 // could then stop it: no UPnP event can arrive without a subscription,
                 // the detector has no entry, and `unregister_speaker_service` returns
-                // NotFound before touching the scheduler. Only `shutdown_all()` would
-                // ever reap it.
+                // NotFound before touching the scheduler. Only dropping the broker
+                // would ever reap it.
                 if registry.get_pair(request.registration_id).await.is_none() {
                     debug!(
                         registration_id = %request.registration_id,
@@ -504,13 +351,6 @@ impl EventBroker {
                     event_detector
                         .polling_started(request.registration_id)
                         .await;
-                    // Mark polling as active in subscription
-                    if let Some(subscription) = subscription_manager
-                        .get_subscription(request.registration_id)
-                        .await
-                    {
-                        subscription.set_polling_active(true);
-                    }
                 }
             }
             PollingAction::Stop => {
@@ -524,13 +364,11 @@ impl EventBroker {
 
                 // `stop_polling` removes the task from the scheduler map before
                 // awaiting its shutdown, so a failure here still means the task
-                // is gone from the scheduler's view. Clear the subscription flag
-                // either way, otherwise stats would report polling forever.
+                // is gone from the scheduler's view.
                 if let Err(e) = polling_scheduler
                     .stop_polling(request.registration_id)
                     .await
                 {
-                    // The task is already out of the scheduler either way.
                     debug!(
                         registration_id = %request.registration_id,
                         speaker_ip = %request.speaker_service_pair.speaker_ip,
@@ -538,13 +376,6 @@ impl EventBroker {
                         error = %e,
                         "error while stopping polling task"
                     );
-                }
-
-                if let Some(subscription) = subscription_manager
-                    .get_subscription(request.registration_id)
-                    .await
-                {
-                    subscription.set_polling_active(false);
                 }
 
                 // Debug, not info: an idle service with no events for
@@ -560,31 +391,22 @@ impl EventBroker {
         }
     }
 
-    /// Start subscription renewal monitoring
+    /// Renew subscriptions as they fall due.
     ///
     /// Each pass renews whatever is due, then sleeps until the earliest subscription
     /// falls due (see [`renewal_check_wait`]), or until a new subscription is added,
     /// whichever comes first.
-    async fn start_subscription_renewal_monitoring(&mut self) {
-        let subscription_manager = Arc::clone(&self.subscription_manager);
-        let ceiling = self.config.renewal_threshold / 2;
-
-        let task = tokio::spawn(async move {
+    fn spawn_subscription_renewal(
+        subscription_manager: Arc<SubscriptionManager>,
+        ceiling: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
             debug!("starting subscription renewal monitoring");
 
             loop {
-                match subscription_manager.check_renewals().await {
-                    Ok(renewed_count) => {
-                        if renewed_count > 0 {
-                            debug!(renewed_count = renewed_count, "Renewed subscriptions");
-                        }
-                    }
-                    Err(e) => {
-                        error!(
-                            error = %e,
-                            "Error during subscription renewal check"
-                        );
-                    }
+                let renewed_count = subscription_manager.check_renewals().await;
+                if renewed_count > 0 {
+                    debug!(renewed_count, "Renewed subscriptions");
                 }
 
                 let wait =
@@ -594,33 +416,29 @@ impl EventBroker {
                     () = subscription_manager.subscription_added() => {}
                 }
             }
-        });
-
-        self.background_tasks.push(task);
+        })
     }
 
-    /// Register a speaker/service pair for event streaming
+    /// Register a speaker/service pair for event streaming.
+    ///
+    /// Registering a pair that is already registered returns its existing ID and does
+    /// nothing else. Otherwise this subscribes to the service's UPnP events, falling
+    /// back to polling when the SUBSCRIBE fails or the device is known to be
+    /// firewalled.
     pub async fn register_speaker_service(
         &self,
         speaker_ip: IpAddr,
         service: Service,
-    ) -> BrokerResult<RegistrationResult> {
+    ) -> BrokerResult<RegistrationId> {
         debug!(
             speaker_ip = %speaker_ip,
             service = ?service,
             "Registering speaker service"
         );
 
-        // Check for duplicates and register. The duplicate verdict is decided inside
-        // `register_reporting_duplicate`, under the locks that perform the insert. It
-        // used to be a separate `is_registered` call made *after* `register`, which
-        // always answered `true` — see the doc comment on that method.
-        let (registration_id, was_duplicate) = self
-            .registry
-            .register_reporting_duplicate(speaker_ip, service)
-            .await?;
-
-        let pair = SpeakerServicePair::new(speaker_ip, service);
+        // The duplicate verdict is decided inside `register`, under the lock that
+        // performs the insert.
+        let (registration_id, was_duplicate) = self.registry.register(speaker_ip, service).await?;
 
         // Short-circuit an already-registered pair. Falling through would perform a
         // second UPnP SUBSCRIBE, yielding a *new* SID, and
@@ -638,203 +456,114 @@ impl EventBroker {
                 service = ?service,
                 "Registration already exists; reusing it without re-subscribing"
             );
-
-            return Ok(RegistrationResult {
-                registration_id,
-                firewall_status: self.get_device_firewall_status(speaker_ip).await,
-                // `polling_reason` reports what *this* call activated, and this call
-                // activated nothing. Whether the reused registration is currently
-                // polling is a separate question, answered by `stats()`.
-                polling_reason: None,
-                was_duplicate: true,
-            });
+            return Ok(registration_id);
         }
 
-        let mut polling_reason = None;
-        let firewall_status;
+        let pair = SpeakerServicePair::new(speaker_ip, service);
 
-        if self.config.force_polling_mode {
-            // Force polling mode: skip UPnP subscription entirely, go straight to polling
+        // The registry already holds this registration, so a count of one means no
+        // other registration exists for the device.
+        let is_first_for_device = self.registry.count_for_speaker(speaker_ip).await <= 1;
+        if is_first_for_device {
+            warn_if_speaker_unreachable(&self.callback_server, speaker_ip);
+        }
+
+        // Start firewall detection for this device. Detection must start before the
+        // SUBSCRIBE: the device sends its initial event as soon as the subscription
+        // exists, and detection that started later would miss it and time out. It also
+        // starts for a device that isn't new when no detection is running, because an
+        // earlier one was cancelled after its subscription failed.
+        let started_detection =
+            is_first_for_device || !self.firewall_coordinator.is_tracking(speaker_ip).await;
+        if started_detection {
             debug!(
-                registration_id = %registration_id,
                 speaker_ip = %speaker_ip,
-                service = ?service,
-                "Force polling mode: skipping UPnP subscription"
+                "starting firewall detection for device"
             );
+            self.firewall_coordinator
+                .on_first_subscription(speaker_ip)
+                .await;
+        }
 
-            firewall_status = FirewallStatus::Blocked;
-            polling_reason = Some(PollingReason::ForcedPolling);
-
-            // Skip EventDetector registration — no UPnP events will arrive,
-            // so monitoring would just detect a false timeout.
-
-            // Start polling immediately
-            if let Err(e) = self
-                .polling_scheduler
-                .start_polling(registration_id, pair.clone())
-                .await
-            {
+        match self
+            .subscription_manager
+            .create_subscription(registration_id, pair.clone())
+            .await
+        {
+            Ok(subscription) => {
                 debug!(
+                    subscription_id = %subscription.subscription_id(),
+                    speaker_ip = %speaker_ip,
+                    service = ?service,
+                    "created UPnP subscription"
+                );
+
+                self.event_router
+                    .register(subscription.subscription_id().to_string())
+                    .await;
+
+                // Register with event detector for timeout monitoring
+                self.event_detector
+                    .register_subscription(registration_id, pair.clone())
+                    .await;
+
+                // Poll at once if the device is already known to be firewalled.
+                Self::activate_eager_polling(
+                    registration_id,
+                    &pair,
+                    &self.event_detector,
+                    &self.polling_scheduler,
+                )
+                .await;
+            }
+            Err(e) => {
+                info!(
                     registration_id = %registration_id,
                     speaker_ip = %speaker_ip,
                     service = ?service,
                     error = %e,
-                    "failed to start forced polling"
+                    "UPnP subscription failed; falling back to polling"
                 );
-                let _ = self.registry.unregister(registration_id).await;
-                return Err(BrokerError::Polling(e));
-            }
-        } else {
-            // Normal mode: attempt UPnP subscription with firewall detection
-
-            // Check if this is the first subscription for this device
-            let is_first_for_device = self.is_first_subscription_for_device(speaker_ip).await;
-
-            if is_first_for_device {
-                warn_if_speaker_unreachable(&self._callback_server, speaker_ip);
-            }
-
-            // Get or trigger firewall detection for this device. Detection must
-            // start before the SUBSCRIBE: the device sends its initial event as
-            // soon as the subscription exists, and detection that started later
-            // would miss it and time out. It also starts for a device that isn't
-            // new when no detection is running, because an earlier one was
-            // cancelled after its subscription failed.
-            let mut started_detection = false;
-            firewall_status = if let Some(coordinator) = &self.firewall_coordinator {
-                if is_first_for_device || !coordinator.is_tracking(speaker_ip).await {
-                    debug!(
-                        speaker_ip = %speaker_ip,
-                        "starting firewall detection for device"
-                    );
-                    started_detection = true;
-                    coordinator.on_first_subscription(speaker_ip).await
-                } else {
-                    coordinator.get_device_status(speaker_ip).await
+                // No event can arrive without the subscription, so detection
+                // started for it would time out and blame a firewall.
+                if started_detection {
+                    self.firewall_coordinator.cancel_detection(speaker_ip).await;
                 }
-            } else {
-                FirewallStatus::Unknown
-            };
 
-            // Create subscription
-            let subscription_result = self
-                .subscription_manager
-                .create_subscription(registration_id, pair.clone())
-                .await;
-
-            match subscription_result {
-                Ok(subscription) => {
+                if let Err(e) = self
+                    .polling_scheduler
+                    .start_polling(registration_id, pair)
+                    .await
+                {
+                    // Returned as Err; the caller decides how loudly to report it.
                     debug!(
-                        subscription_id = %subscription.subscription_id(),
-                        speaker_ip = %speaker_ip,
-                        service = ?service,
-                        "created UPnP subscription"
-                    );
-
-                    // Register subscription ID with EventRouter for event routing
-                    if let Some(router) = &self.event_router {
-                        router
-                            .register(subscription.subscription_id().to_string())
-                            .await;
-                        debug!(
-                            subscription_id = %subscription.subscription_id(),
-                            "Registered subscription with EventRouter"
-                        );
-                    }
-
-                    // Register with event detector for timeout monitoring
-                    self.event_detector
-                        .register_subscription(registration_id, pair.clone())
-                        .await;
-
-                    // Evaluate firewall status for immediate polling decision
-                    let eager = Self::activate_eager_polling(
-                        registration_id,
-                        &pair,
-                        &self.event_detector,
-                        &self.polling_scheduler,
-                    )
-                    .await;
-                    if let Some((reason, started)) = eager {
-                        polling_reason = Some(reason);
-                        if started {
-                            subscription.set_polling_active(true);
-                        }
-                    }
-                }
-                Err(e) => {
-                    info!(
                         registration_id = %registration_id,
                         speaker_ip = %speaker_ip,
                         service = ?service,
                         error = %e,
-                        "UPnP subscription failed; falling back to polling"
+                        "failed to start fallback polling"
                     );
-                    // No event can arrive without the subscription, so detection
-                    // started for it would time out and blame a firewall.
-                    if started_detection {
-                        if let Some(coordinator) = &self.firewall_coordinator {
-                            coordinator.cancel_detection(speaker_ip).await;
-                        }
-                    }
-                    polling_reason = Some(PollingReason::SubscriptionFailed);
-
-                    // Start polling as fallback
-                    if let Err(e) = self
-                        .polling_scheduler
-                        .start_polling(registration_id, pair.clone())
-                        .await
-                    {
-                        // Returned as Err; the caller decides how loudly to report it.
-                        debug!(
-                            registration_id = %registration_id,
-                            speaker_ip = %speaker_ip,
-                            service = ?service,
-                            error = %e,
-                            "failed to start fallback polling"
-                        );
-                        // Remove registration since both subscription and polling failed
-                        let _ = self.registry.unregister(registration_id).await;
-                        return Err(BrokerError::Polling(e));
-                    } else {
-                        debug!(
-                            registration_id = %registration_id,
-                            "Started fallback polling due to subscription failure"
-                        );
-                    }
+                    // Remove registration since both subscription and polling failed
+                    let _ = self.registry.unregister(registration_id).await;
+                    return Err(BrokerError::Polling(e));
                 }
+                debug!(
+                    registration_id = %registration_id,
+                    "Started fallback polling due to subscription failure"
+                );
             }
         }
 
-        let result = RegistrationResult {
-            registration_id,
-            firewall_status,
-            polling_reason,
-            was_duplicate,
-        };
-
-        debug!(
-            registration_id = %result.registration_id,
-            firewall_status = ?result.firewall_status,
-            polling_reason = ?result.polling_reason,
-            was_duplicate = result.was_duplicate,
-            "Registration completed"
-        );
-
-        Ok(result)
+        debug!(registration_id = %registration_id, "Registration completed");
+        Ok(registration_id)
     }
 
-    /// Unregister a speaker/service pair
+    /// Unregister a speaker/service pair: stop its polling, UNSUBSCRIBE, and forget it.
     pub async fn unregister_speaker_service(
         &self,
         registration_id: RegistrationId,
-    ) -> BrokerResult<SpeakerServicePair> {
+    ) -> BrokerResult<()> {
         debug!(registration_id = %registration_id, "Unregistering subscription");
-
-        // Get the pair before removing
-        let pair = self.registry.get_pair(registration_id).await.ok_or({
-            BrokerError::Registry(crate::error::RegistryError::NotFound(registration_id))
-        })?;
 
         // Capture the UPnP subscription ID before the subscription is dropped — it is
         // needed to release the SID from the EventRouter during teardown. Resolving it
@@ -846,12 +575,12 @@ impl EventBroker {
             .await
             .map(|s| s.subscription_id().to_string());
 
-        let removed_pair = Self::teardown_registration(
+        let pair = Self::teardown_registration(
             registration_id,
             subscription_id.as_deref(),
             &self.polling_scheduler,
             &self.subscription_manager,
-            self.event_router.as_deref(),
+            &self.event_router,
             &self.event_detector,
             &self.registry,
         )
@@ -864,16 +593,15 @@ impl EventBroker {
             "Unregistration completed"
         );
 
-        Ok(removed_pair)
+        Ok(())
     }
 
-    /// Decide whether firewall status warrants starting polling immediately, and if so
-    /// start it and record the fact with the detector.
+    /// Start polling at once if firewall detection already knows the device's events
+    /// cannot reach us, and record that with the detector.
     ///
-    /// Returns `Some((reason, started))` when polling was called for, where `started`
-    /// says whether the polling task actually began. Marking the detector is what makes
-    /// the later `PollingAction::Stop` possible: without it the detector has no idea
-    /// this registration is polling and would never emit a stop when events resume.
+    /// Marking the detector is what makes the later `PollingAction::Stop` possible:
+    /// without it the detector has no idea this registration is polling and would
+    /// never emit a stop when events resume.
     ///
     /// Split out of `register_speaker_service`, and taking its collaborators
     /// explicitly, because the call site sits in the `Ok(subscription)` branch and is
@@ -884,10 +612,13 @@ impl EventBroker {
         pair: &SpeakerServicePair,
         event_detector: &EventDetector,
         polling_scheduler: &PollingScheduler,
-    ) -> Option<(PollingReason, bool)> {
-        let request = event_detector
+    ) {
+        let Some(request) = event_detector
             .evaluate_firewall_status(registration_id, pair)
-            .await?;
+            .await
+        else {
+            return;
+        };
 
         if let Err(e) = polling_scheduler
             .start_polling(registration_id, pair.clone())
@@ -901,13 +632,13 @@ impl EventBroker {
                 error = %e,
                 "failed to start polling for a speaker whose events are blocked"
             );
-            return Some((request.reason, false));
+            return;
         }
 
         // Tell the detector this registration is polling, so the first UPnP event
         // that does arrive emits a Stop.
         event_detector
-            .mark_polling_active(registration_id, request.reason.clone())
+            .mark_polling_active(registration_id, request.reason)
             .await;
         info!(
             registration_id = %registration_id,
@@ -916,8 +647,6 @@ impl EventBroker {
             reason = ?request.reason,
             "UPnP events unavailable; polling instead"
         );
-
-        Some((request.reason, true))
     }
 
     /// Tear down all state for a registration, given its already-resolved SID.
@@ -930,13 +659,12 @@ impl EventBroker {
     /// The SID is a parameter rather than looked up here both because obtaining a real
     /// one requires a live `ManagedSubscription` and because it must be read before
     /// `remove_subscription` drops the wrapper.
-    #[allow(clippy::too_many_arguments)]
     async fn teardown_registration(
         registration_id: RegistrationId,
         subscription_id: Option<&str>,
         polling_scheduler: &PollingScheduler,
         subscription_manager: &SubscriptionManager,
-        event_router: Option<&callback_server::router::EventRouter>,
+        event_router: &EventRouter,
         event_detector: &EventDetector,
         registry: &SpeakerServiceRegistry,
     ) -> BrokerResult<SpeakerServicePair> {
@@ -964,144 +692,48 @@ impl EventBroker {
             );
         }
 
-        // Release the SID from the EventRouter.
-        release_router_sid(event_router, subscription_id).await;
+        // Release the SID from the EventRouter. Unconditional: even if the UPnP
+        // UNSUBSCRIBE failed, the local subscription is gone, so routing its events
+        // serves no purpose, and without this the router's SID set grows for the
+        // process lifetime.
+        if let Some(sid) = subscription_id {
+            event_router.unregister(sid).await;
+            debug!(subscription_id = %sid, "Unregistered subscription from EventRouter");
+        }
 
-        // Unregister from event detector
         event_detector
             .unregister_subscription(registration_id)
             .await;
 
-        // Remove from registry
         Ok(registry.unregister(registration_id).await?)
     }
 
     /// Get an event iterator for consuming events
     /// This consumes the broker's event receiver, so it can only be called once
     pub fn event_iterator(&mut self) -> BrokerResult<EventIterator> {
-        let receiver = self.event_receiver.take().ok_or_else(|| {
-            BrokerError::Configuration("Event iterator already created".to_string())
-        })?;
-
-        let iterator = EventIterator::new(receiver);
-
-        Ok(iterator)
-    }
-
-    /// Get comprehensive statistics about the broker
-    pub async fn stats(&self) -> BrokerStats {
-        let registry_stats = self.registry.stats().await;
-        let subscription_stats = self.subscription_manager.stats().await;
-        let polling_stats = self.polling_scheduler.stats().await;
-        let event_processor_stats = self.event_processor.stats().await;
-        let event_detector_stats = self.event_detector.stats().await;
-
-        BrokerStats {
-            registry_stats,
-            subscription_stats,
-            polling_stats,
-            event_processor_stats,
-            event_detector_stats,
-            background_tasks_count: self.background_tasks.len(),
-        }
-    }
-
-    /// Get firewall status for a specific device
-    pub async fn get_device_firewall_status(&self, device_ip: IpAddr) -> FirewallStatus {
-        if let Some(coordinator) = &self.firewall_coordinator {
-            coordinator.get_device_status(device_ip).await
-        } else {
-            FirewallStatus::Unknown
-        }
-    }
-
-    /// Shutdown the broker and all background tasks
-    pub async fn shutdown(self) -> BrokerResult<()> {
-        debug!("shutting down event broker");
-
-        // Signal shutdown
-        self.shutdown_signal.store(true, Ordering::Relaxed);
-
-        // Shutdown polling scheduler
-        if let Err(e) = self.polling_scheduler.shutdown_all().await {
-            debug!(error = %e, "error during polling shutdown");
-        }
-
-        // Shutdown subscription manager
-        if let Err(e) = self.subscription_manager.shutdown().await {
-            debug!(error = %e, "error during subscription shutdown");
-        }
-
-        // Cancel background tasks
-        for task in self.background_tasks {
-            task.abort();
-        }
-
-        // Clear registry
-        self.registry.clear().await;
-
-        debug!("event broker shutdown complete");
-
-        Ok(())
-    }
-}
-
-/// Comprehensive statistics about the broker
-#[derive(Debug)]
-pub struct BrokerStats {
-    pub registry_stats: crate::registry::RegistryStats,
-    pub subscription_stats: crate::subscription::manager::SubscriptionStats,
-    pub polling_stats: crate::polling::scheduler::PollingSchedulerStats,
-    pub event_processor_stats: crate::events::processor::EventProcessorStats,
-    pub event_detector_stats: crate::subscription::event_detector::EventDetectorStats,
-    pub background_tasks_count: usize,
-}
-
-impl std::fmt::Display for BrokerStats {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "=== EventBroker Stats ===")?;
-        writeln!(f, "Background Tasks: {}", self.background_tasks_count)?;
-        writeln!(f)?;
-        write!(f, "{}", self.registry_stats)?;
-        writeln!(f)?;
-        write!(f, "{}", self.subscription_stats)?;
-        writeln!(f)?;
-        write!(f, "{}", self.polling_stats)?;
-        writeln!(f)?;
-        write!(f, "{}", self.event_processor_stats)?;
-        writeln!(f)?;
-        write!(f, "{}", self.event_detector_stats)?;
-        Ok(())
+        let receiver = self
+            .event_receiver
+            .take()
+            .ok_or(BrokerError::EventIteratorTaken)?;
+        Ok(EventIterator::new(receiver))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::subscription::event_detector::PollingReason;
+    use callback_server::FirewallStatus;
 
-    #[tokio::test]
-    async fn test_broker_creation() {
-        let config = BrokerConfig::no_firewall_detection();
-        let broker = EventBroker::new(config).await;
-
-        // Note: This test might fail without proper callback server setup
-        // In a real implementation, we'd need to mock the callback server
-        assert!(broker.is_ok() || broker.is_err()); // Either works or fails gracefully
-    }
-
-    #[test]
-    fn test_registration_result() {
-        let result = RegistrationResult {
-            registration_id: RegistrationId::new(1),
-            firewall_status: FirewallStatus::Accessible,
-            polling_reason: Some(PollingReason::FirewallBlocked),
-            was_duplicate: false,
-        };
-
-        assert_eq!(result.registration_id.as_u64(), 1);
-        assert_eq!(result.firewall_status, FirewallStatus::Accessible);
-        assert_eq!(result.polling_reason, Some(PollingReason::FirewallBlocked));
-        assert!(!result.was_duplicate);
+    /// The port `broker`'s callback server listens on, read back from its URL.
+    fn callback_port(broker: &EventBroker) -> u16 {
+        broker
+            .callback_server
+            .base_url()
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .expect("base_url ends in a port")
     }
 
     /// The broker used to derive its own callback URL with a second
@@ -1126,8 +758,6 @@ mod tests {
         assert_eq!(subscription_callback_url(&server), server.base_url());
         // Consumed verbatim, not re-derived: no separate IP probe can disagree.
         assert!(subscription_callback_url(&server).ends_with(&format!(":{port}")));
-
-        server.shutdown().await.unwrap();
     }
 
     /// The unregistration path used to tear down its own state but never call
@@ -1146,7 +776,6 @@ mod tests {
             event_tx,
             Duration::from_secs(5),
             Duration::from_secs(30),
-            false,
             50,
         );
         let subscription_manager =
@@ -1156,13 +785,13 @@ mod tests {
 
         // A router whose channel this test owns, standing in for the broker's.
         let (router_tx, mut router_rx) = mpsc::unbounded_channel();
-        let router = callback_server::router::EventRouter::new(router_tx);
+        let router = callback_server::EventRouter::new(router_tx);
 
         let sid = "uuid:leak-check";
         router.register(sid.to_string()).await;
 
         let speaker_ip: IpAddr = "203.0.113.10".parse().unwrap();
-        let registration_id = registry
+        let (registration_id, _) = registry
             .register(speaker_ip, Service::AVTransport)
             .await
             .unwrap();
@@ -1174,7 +803,7 @@ mod tests {
             Some(sid),
             &scheduler,
             &subscription_manager,
-            Some(&router),
+            &router,
             &detector,
             &registry,
         )
@@ -1216,11 +845,8 @@ mod tests {
             event_tx,
             Duration::from_secs(5),
             Duration::from_secs(30),
-            false,
             50,
         );
-        let subscription_manager =
-            Arc::new(SubscriptionManager::new("http://callback.url".to_string()));
         let detector = EventDetector::new(Duration::from_secs(30));
         let registry = SpeakerServiceRegistry::new(100);
 
@@ -1239,7 +865,6 @@ mod tests {
                 reason: PollingReason::EventTimeout,
             },
             &scheduler,
-            &subscription_manager,
             &detector,
             &registry,
         )
@@ -1252,7 +877,7 @@ mod tests {
 
         // A live registration is still honoured, so the guard is not simply blocking
         // every Start.
-        let live_id = registry
+        let (live_id, _) = registry
             .register(speaker_ip, Service::AVTransport)
             .await
             .unwrap();
@@ -1264,7 +889,6 @@ mod tests {
                 reason: PollingReason::EventTimeout,
             },
             &scheduler,
-            &subscription_manager,
             &detector,
             &registry,
         )
@@ -1274,8 +898,6 @@ mod tests {
             scheduler.is_polling(live_id).await,
             "a Start for a live registration must still start polling"
         );
-
-        scheduler.shutdown_all().await.unwrap();
     }
 
     /// Eagerly-started (firewall-driven) polling must be recorded with the detector.
@@ -1286,11 +908,7 @@ mod tests {
     async fn test_eager_polling_is_recorded_with_detector() {
         // A coordinator with a tiny wait timeout reaches `Blocked` without any network:
         // detection starts, no event arrives, and it times out as blocked.
-        let coordinator = Arc::new(FirewallDetectionCoordinator::new(FirewallDetectionConfig {
-            event_wait_timeout: Duration::from_millis(50),
-            enable_caching: true,
-            max_cached_devices: 16,
-        }));
+        let coordinator = Arc::new(FirewallDetectionCoordinator::new(Duration::from_millis(50)));
 
         let speaker_ip: IpAddr = "203.0.113.40".parse().unwrap();
         coordinator.on_first_subscription(speaker_ip).await;
@@ -1320,7 +938,6 @@ mod tests {
             event_tx,
             Duration::from_secs(60),
             Duration::from_secs(120),
-            false,
             50,
         );
 
@@ -1330,12 +947,9 @@ mod tests {
             .register_subscription(registration_id, pair.clone())
             .await;
 
-        let outcome =
-            EventBroker::activate_eager_polling(registration_id, &pair, &detector, &scheduler)
-                .await;
-        assert_eq!(
-            outcome,
-            Some((PollingReason::FirewallBlocked, true)),
+        EventBroker::activate_eager_polling(registration_id, &pair, &detector, &scheduler).await;
+        assert!(
+            scheduler.is_polling(registration_id).await,
             "blocked firewall should start polling immediately"
         );
 
@@ -1347,8 +961,6 @@ mod tests {
             .expect("eager polling must be recorded, otherwise no Stop is ever emitted");
         assert!(matches!(request.action, PollingAction::Stop));
         assert_eq!(request.reason, PollingReason::FirewallBlocked);
-
-        scheduler.shutdown_all().await.unwrap();
     }
 
     /// When a `Start` fails, the detector's polling marker must be cleared. The
@@ -1361,15 +973,8 @@ mod tests {
         // Concurrency cap of 0: `start_polling` checks `tasks.len() >= cap` before
         // spawning, so every request fails and no polling task is ever created. That
         // exercises the failure branch with no network and no waiting.
-        let scheduler = PollingScheduler::new(
-            event_tx,
-            Duration::from_secs(5),
-            Duration::from_secs(30),
-            false,
-            0,
-        );
-        let subscription_manager =
-            Arc::new(SubscriptionManager::new("http://callback.url".to_string()));
+        let scheduler =
+            PollingScheduler::new(event_tx, Duration::from_secs(5), Duration::from_secs(30), 0);
         // Short timeout plus a request sender, so the monitoring sweep can be used as
         // the observable for whether the polling marker was cleared.
         let mut detector = EventDetector::new(Duration::from_millis(50));
@@ -1380,7 +985,7 @@ mod tests {
         // The registration whose Start will fail.
         let victim_ip: IpAddr = "203.0.113.31".parse().unwrap();
         let victim_pair = SpeakerServicePair::new(victim_ip, Service::RenderingControl);
-        let victim_id = registry
+        let (victim_id, _) = registry
             .register(victim_ip, Service::RenderingControl)
             .await
             .unwrap();
@@ -1399,7 +1004,6 @@ mod tests {
                 reason: PollingReason::EventTimeout,
             },
             &scheduler,
-            &subscription_manager,
             &detector,
             &registry,
         )
@@ -1428,7 +1032,6 @@ mod tests {
         assert!(matches!(request.action, PollingAction::Start));
 
         sweep.abort();
-        scheduler.shutdown_all().await.unwrap();
     }
 
     /// A port range the OS just told us is free.
@@ -1437,11 +1040,9 @@ mod tests {
     /// raced for the same ports and one failed to bind. Separate `CARGO_TARGET_DIR`s do
     /// not help — the contended resource is the host's port space.
     ///
-    /// Unlike `callback_server::server::tests::free_port_range`, this returns a
-    /// two-port range: `BrokerConfig::validate` rejects `start >= end`, so a single-port
-    /// `(p, p)` range cannot be used here. `CallbackServer::new` binds `start..=end` in
-    /// order and keeps the first port that binds, so the OS-assigned one is used unless it was
-    /// taken in the interim, in which case `p + 1` is the fallback.
+    /// A two-port range: `CallbackServer::new` binds `start..=end` in order and keeps
+    /// the first port that binds, so the OS-assigned one is used unless it was taken in
+    /// the interim, in which case `p + 1` is the fallback.
     fn free_port_range() -> (u16, u16) {
         let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1452,70 +1053,18 @@ mod tests {
     /// A broker whose callback port is OS-assigned and whose polling intervals are long
     /// enough that no fallback task actually polls during a test.
     async fn test_broker() -> EventBroker {
-        let mut config = BrokerConfig::no_firewall_detection();
-        config.callback_port_range = free_port_range();
-        config.base_polling_interval = Duration::from_secs(300);
-        config.max_polling_interval = Duration::from_secs(600);
-        EventBroker::new(config)
-            .await
-            .expect("broker should start on an OS-assigned callback port")
+        EventBroker::with_config(BrokerConfig {
+            callback_port_range: free_port_range(),
+            base_polling_interval: Duration::from_secs(300),
+            max_polling_interval: Duration::from_secs(600),
+            ..BrokerConfig::default()
+        })
+        .await
+        .expect("broker should start on an OS-assigned callback port")
     }
 
-    /// `was_duplicate` must distinguish a first registration from a repeat.
-    ///
-    /// It was computed as `registry.register(..)` followed by
-    /// `registry.is_registered(..)` — asked *after* the insert, so it always answered
-    /// `true`. Every registration was reported to callers as a duplicate, brand-new ones
-    /// included. The pre-existing `test_registration_result` did not catch this: it
-    /// constructs a `RegistrationResult` literal with `was_duplicate: false` and asserts
-    /// the field reads back, never invoking the computation.
-    ///
-    /// Offline: the speaker is an RFC 5737 TEST-NET-3 address, so no real device is
-    /// contacted.
-    #[tokio::test]
-    async fn test_was_duplicate_distinguishes_first_registration_from_repeat() {
-        let broker = test_broker().await;
-        let speaker_ip: IpAddr = "203.0.113.70".parse().unwrap();
-
-        let first = broker
-            .register_speaker_service(speaker_ip, Service::AVTransport)
-            .await
-            .expect("first registration should succeed");
-        assert!(
-            !first.was_duplicate,
-            "a first-ever registration must not be reported as a duplicate"
-        );
-
-        let second = broker
-            .register_speaker_service(speaker_ip, Service::AVTransport)
-            .await
-            .expect("duplicate registration should succeed");
-        assert!(
-            second.was_duplicate,
-            "a repeat registration of the same speaker/service must be reported as a \
-             duplicate"
-        );
-        assert_eq!(
-            second.registration_id, first.registration_id,
-            "the duplicate must reuse the existing registration ID"
-        );
-
-        // A different service on the same speaker is a distinct pair, so it is new.
-        let other_service = broker
-            .register_speaker_service(speaker_ip, Service::RenderingControl)
-            .await
-            .expect("registering a second service should succeed");
-        assert!(
-            !other_service.was_duplicate,
-            "a different service on the same speaker is a new registration, not a \
-             duplicate"
-        );
-
-        broker.shutdown().await.expect("shutdown should succeed");
-    }
-
-    /// A duplicate registration must short-circuit instead of re-running the subscribe
-    /// path — which is what orphaned a SID in the EventRouter.
+    /// A duplicate registration must reuse the existing one instead of re-running the
+    /// subscribe path, which is what orphaned a SID in the EventRouter.
     ///
     /// `registry.register()` returns the *existing* ID for an already-registered pair,
     /// and the function did not stop there. It went on to `create_subscription`, issuing
@@ -1524,60 +1073,99 @@ mod tests {
     /// old one. The superseded SID was then unnameable by any code path yet stayed in
     /// the router's active set for the process lifetime, and a later
     /// `unregister_speaker_service` released only the newest.
-    ///
-    /// The discriminator is `polling_reason`. Offline the SUBSCRIBE cannot succeed, so
-    /// re-entering the subscribe path lands in the fallback branch and reports
-    /// `Some(SubscriptionFailed)`; the short-circuit reports `None` because it performed
-    /// no subscribe work at all. Registry and subscription counts pin that nothing was
-    /// added either way.
-    ///
-    /// Honest scope: because SUBSCRIBE cannot succeed without a real speaker, this
-    /// asserts *that the second subscribe never happens*, not the growth of the router's
-    /// SID set — with no live SID there is no non-vacuous set assertion to make offline.
     #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
     async fn test_duplicate_registration_does_not_resubscribe() {
+        use crate::fake_speaker::{FakeSpeaker, RenewReply};
+
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let Some(speaker) =
+            FakeSpeaker::bind(&["uuid:av", "uuid:rc"], 1800, RenewReply::Grant(1800))
+        else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
         let broker = test_broker().await;
-        let speaker_ip: IpAddr = "203.0.113.71".parse().unwrap();
+        let speaker_ip: IpAddr = "127.0.0.1".parse().unwrap();
 
         let first = broker
             .register_speaker_service(speaker_ip, Service::AVTransport)
             .await
-            .expect("first registration should succeed");
-        // Precondition: the first call really did attempt a subscribe and fall back.
-        assert_eq!(
-            first.polling_reason,
-            Some(PollingReason::SubscriptionFailed),
-            "precondition: offline, the first registration attempts SUBSCRIBE and falls \
-             back to polling"
-        );
-
-        let registrations_after_first = broker.registry.count().await;
-        let subscriptions_after_first =
-            broker.subscription_manager.list_subscriptions().await.len();
-
+            .expect("first registration");
         let second = broker
             .register_speaker_service(speaker_ip, Service::AVTransport)
             .await
-            .expect("duplicate registration should succeed");
-
+            .expect("duplicate registration");
+        assert_eq!(second, first, "the duplicate must reuse the existing ID");
         assert_eq!(
-            second.polling_reason, None,
-            "a duplicate must short-circuit before the subscribe path; a second \
-             SUBSCRIBE is what produced a new SID and orphaned the previous one"
-        );
-        assert_eq!(
-            broker.registry.count().await,
-            registrations_after_first,
-            "a duplicate must not add a registry entry"
-        );
-        assert_eq!(
-            broker.subscription_manager.list_subscriptions().await.len(),
-            subscriptions_after_first,
-            "a duplicate must not create a second subscription, which is what \
-             overwrote the wrapper and orphaned the previous SID"
+            speaker.requests(),
+            ["SUBSCRIBE uuid:av"],
+            "a duplicate must not SUBSCRIBE again"
         );
 
-        broker.shutdown().await.expect("shutdown should succeed");
+        // A different service on the same speaker is a new registration.
+        let other = broker
+            .register_speaker_service(speaker_ip, Service::RenderingControl)
+            .await
+            .expect("second service");
+        assert_ne!(other, first);
+        assert_eq!(
+            speaker.requests(),
+            ["SUBSCRIBE uuid:av", "SUBSCRIBE uuid:rc"]
+        );
+
+        // Unsubscribe while the speaker and the port lock are still held; a dropped
+        // broker would send it only once the runtime reaps its tasks, possibly to the
+        // next test's speaker.
+        for registration in [first, other] {
+            broker
+                .unregister_speaker_service(registration)
+                .await
+                .expect("unregister");
+        }
+    }
+
+    /// Dropping the broker must stop its background tasks, and with them release the
+    /// subscriptions they hold, so each live subscription is cancelled with an
+    /// UNSUBSCRIBE. The tasks hold `Arc`s to the subscription manager and wait on
+    /// channels that never close, so a detached task would keep every subscription
+    /// (and its renewals) alive for the life of the runtime.
+    #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    async fn test_drop_unsubscribes_and_stops_tasks() {
+        use crate::fake_speaker::{FakeSpeaker, RenewReply};
+
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let Some(speaker) = FakeSpeaker::bind(&["uuid:live"], 1800, RenewReply::Grant(1800)) else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
+        let mut broker = test_broker().await;
+        let mut events = broker.event_iterator().expect("first call");
+        broker
+            .register_speaker_service("127.0.0.1".parse().unwrap(), Service::AVTransport)
+            .await
+            .expect("registration");
+
+        drop(broker);
+
+        // Every sender lives in an aborted task, so the stream ends.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while events.next_async().await.is_some() {}
+        })
+        .await
+        .expect("the event stream must end once the broker is dropped");
+
+        // The UNSUBSCRIBE is sent when the last task holding the subscription manager
+        // is dropped, which the runtime does as it reaps the aborted tasks.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while speaker.requests().len() < 2 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            speaker.requests(),
+            ["SUBSCRIBE uuid:live", "UNSUBSCRIBE uuid:live"]
+        );
     }
 
     /// A "speaker" on `127.0.0.1:1400` that accepts a connection and never answers, so a
@@ -1671,7 +1259,7 @@ mod tests {
             return;
         };
         let broker = test_broker().await;
-        let callback_port = broker._callback_server.port();
+        let callback_port = callback_port(&broker);
         let started = std::time::Instant::now();
 
         let subscribe =
@@ -1695,8 +1283,6 @@ mod tests {
              SUBSCRIBE was holding the runtime thread"
         );
         registration.expect("a failed SUBSCRIBE falls back to polling, not an error");
-
-        broker.shutdown().await.expect("shutdown should succeed");
     }
 
     #[test]
@@ -1746,7 +1332,7 @@ mod tests {
         // Let the loop run its first check and go to sleep before subscribing.
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        broker
+        let registration = broker
             .register_speaker_service("127.0.0.1".parse().unwrap(), Service::AVTransport)
             .await
             .expect("registration");
@@ -1763,7 +1349,13 @@ mod tests {
         while subscribes().len() < 2 && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        broker.shutdown().await.expect("shutdown");
+        // Unsubscribe while the speaker and the port lock are still held; a dropped
+        // broker would send it only once the runtime reaps its tasks, possibly to the
+        // next test's speaker.
+        broker
+            .unregister_speaker_service(registration)
+            .await
+            .expect("unregister");
 
         let times = subscribes();
         assert!(
@@ -1780,20 +1372,5 @@ mod tests {
             renewed_after < Duration::from_secs(u64::from(GRANT)),
             "renewed {renewed_after:?} after SUBSCRIBE, after the {GRANT} s grant expired"
         );
-    }
-
-    #[test]
-    fn test_polling_reason_display() {
-        assert_eq!(
-            PollingReason::FirewallBlocked.to_string(),
-            "firewall blocked"
-        );
-        assert_eq!(PollingReason::EventTimeout.to_string(), "event timeout");
-        assert_eq!(
-            PollingReason::SubscriptionFailed.to_string(),
-            "subscription failed"
-        );
-        assert_eq!(PollingReason::NetworkIssues.to_string(), "network issues");
-        assert_eq!(PollingReason::ForcedPolling.to_string(), "forced polling");
     }
 }

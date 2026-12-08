@@ -7,147 +7,89 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
-use tokio::sync::{mpsc, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
 use tracing::{debug, warn};
+
+/// Most devices whose detection state is kept. Past this an arbitrary entry is
+/// evicted; a household has at most 32 players, so this is never reached in practice.
+const MAX_TRACKED_DEVICES: usize = 100;
 
 /// Status of firewall detection for a device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FirewallStatus {
-    /// Detection has not been performed yet
+    /// Detection has not finished, or never started
     #[default]
     Unknown,
     /// Server can receive external requests from this device
     Accessible,
     /// Server appears to be blocked by firewall for this device
     Blocked,
-    /// Detection failed due to other errors
-    Error,
 }
 
-/// Configuration for firewall detection behavior.
-#[derive(Debug, Clone)]
-pub struct FirewallDetectionConfig {
-    /// Timeout for waiting for first event from a device
-    pub event_wait_timeout: Duration,
-    /// Enable per-device caching of firewall status
-    pub enable_caching: bool,
-    /// Maximum number of cached device states
-    pub max_cached_devices: usize,
+/// Per-device firewall detection state. Detection is finished once `status` is no
+/// longer `Unknown`.
+#[derive(Debug, Clone, Copy)]
+struct DeviceFirewallState {
+    status: FirewallStatus,
+    /// When the first subscription for the device started detection.
+    started_at: Instant,
 }
 
-impl Default for FirewallDetectionConfig {
-    fn default() -> Self {
-        Self {
-            event_wait_timeout: Duration::from_secs(15),
-            enable_caching: true,
-            max_cached_devices: 100,
-        }
-    }
-}
-
-/// Per-device firewall detection state.
-#[derive(Debug, Clone)]
-pub struct DeviceFirewallState {
-    pub device_ip: IpAddr,
-    pub status: FirewallStatus,
-    pub first_subscription_time: SystemTime,
-    pub first_event_time: Option<SystemTime>,
-    pub detection_completed: bool,
-    pub timeout_duration: Duration,
-}
-
-/// Result of a firewall detection operation.
-#[derive(Debug, Clone)]
-pub struct DetectionResult {
-    pub device_ip: IpAddr,
-    pub status: FirewallStatus,
-    pub reason: DetectionReason,
-}
-
-/// Reason for detection completion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetectionReason {
-    /// First event arrived within timeout
-    EventReceived,
-    /// No events received within timeout
-    Timeout,
-}
+type DeviceStates = Arc<RwLock<HashMap<IpAddr, DeviceFirewallState>>>;
 
 /// Coordinates per-device firewall detection by monitoring real UPnP event delivery.
 ///
 /// The coordinator tracks firewall status on a per-device basis, triggering detection
 /// when the first subscription is created for a device and monitoring for event arrivals
-/// to determine connectivity status.
+/// to determine connectivity status. A finished detection is cached for the
+/// coordinator's lifetime.
 pub struct FirewallDetectionCoordinator {
     /// Per-device detection states
-    device_states: Arc<RwLock<HashMap<IpAddr, Arc<RwLock<DeviceFirewallState>>>>>,
+    device_states: DeviceStates,
 
-    /// Configuration for detection behavior
-    config: FirewallDetectionConfig,
+    /// How long to wait for a device's first event before calling it blocked
+    event_wait_timeout: Duration,
 
-    /// Channel for notifying when detection completes
-    detection_complete_tx: mpsc::UnboundedSender<DetectionResult>,
+    /// The timeout monitoring task, aborted on drop
+    timeout_task: tokio::task::JoinHandle<()>,
+}
 
-    /// Handle for the timeout monitoring task
-    _timeout_task_handle: tokio::task::JoinHandle<()>,
+impl Drop for FirewallDetectionCoordinator {
+    fn drop(&mut self) {
+        // The task holds only the state map, so nothing else would ever stop it.
+        self.timeout_task.abort();
+    }
 }
 
 impl FirewallDetectionCoordinator {
-    /// Create a new firewall detection coordinator.
-    pub fn new(config: FirewallDetectionConfig) -> Self {
-        let (detection_complete_tx, mut detection_complete_rx) = mpsc::unbounded_channel();
-
-        let device_states = Arc::new(RwLock::new(HashMap::new()));
-
-        // Spawn background task for timeout monitoring
-        let timeout_task_handle = {
-            let device_states = device_states.clone();
-            let detection_complete_tx = detection_complete_tx.clone();
-            tokio::spawn(async move {
-                Self::monitor_timeouts(device_states, detection_complete_tx).await;
-            })
-        };
-
-        // Drain detection results. The user-facing line for each outcome is
-        // logged where the outcome is decided (`on_event_received`,
-        // `monitor_timeouts`), so this only records delivery.
-        tokio::spawn(async move {
-            while let Some(result) = detection_complete_rx.recv().await {
-                debug!(
-                    device_ip = %result.device_ip,
-                    reason = ?result.reason,
-                    status = ?result.status,
-                    "firewall detection result"
-                );
-            }
-        });
+    /// Create a coordinator that calls a device blocked when no event arrives within
+    /// `event_wait_timeout` of its first subscription.
+    ///
+    /// Spawns the timeout monitor, so it must be called within a Tokio runtime.
+    pub fn new(event_wait_timeout: Duration) -> Self {
+        let device_states: DeviceStates = Arc::new(RwLock::new(HashMap::new()));
+        let timeout_task = tokio::spawn(Self::monitor_timeouts(
+            Arc::clone(&device_states),
+            event_wait_timeout,
+        ));
 
         Self {
             device_states,
-            config,
-            detection_complete_tx,
-            _timeout_task_handle: timeout_task_handle,
+            event_wait_timeout,
+            timeout_task,
         }
     }
 
     /// Called when the first subscription is created for a device.
     ///
-    /// Returns the cached status if already known, otherwise starts monitoring
-    /// and returns Unknown status while detection is in progress.
+    /// Returns the cached status if detection already finished, otherwise starts
+    /// (or restarts) detection and returns `Unknown` while it is in progress.
     pub async fn on_first_subscription(&self, device_ip: IpAddr) -> FirewallStatus {
-        if !self.config.enable_caching {
-            // Caching disabled - always return Unknown and start fresh detection
-            self.start_detection_for_device(device_ip).await;
-            return FirewallStatus::Unknown;
-        }
+        let mut device_states = self.device_states.write().await;
 
-        let device_states = self.device_states.read().await;
-
-        // Check if we already have cached status
-        if let Some(state_arc) = device_states.get(&device_ip) {
-            let state = state_arc.read().await;
-            if state.detection_completed {
+        if let Some(state) = device_states.get(&device_ip) {
+            if state.status != FirewallStatus::Unknown {
                 debug!(
                     device_ip = %device_ip,
                     status = ?state.status,
@@ -157,14 +99,26 @@ impl FirewallDetectionCoordinator {
             }
         }
 
-        drop(device_states); // Release read lock before starting detection
-
-        // First subscription for this device - start monitoring
-        self.start_detection_for_device(device_ip).await;
+        if !device_states.contains_key(&device_ip) && device_states.len() >= MAX_TRACKED_DEVICES {
+            if let Some(evicted) = device_states.keys().next().copied() {
+                device_states.remove(&evicted);
+                debug!(
+                    evicted_ip = %evicted,
+                    "firewall detection: state full, evicted an entry"
+                );
+            }
+        }
+        device_states.insert(
+            device_ip,
+            DeviceFirewallState {
+                status: FirewallStatus::Unknown,
+                started_at: Instant::now(),
+            },
+        );
 
         debug!(
             device_ip = %device_ip,
-            timeout = ?self.config.event_wait_timeout,
+            timeout = ?self.event_wait_timeout,
             "firewall detection: waiting for the first event from device"
         );
 
@@ -175,32 +129,14 @@ impl FirewallDetectionCoordinator {
     ///
     /// If detection is in progress for this device, marks it as accessible.
     pub async fn on_event_received(&self, device_ip: IpAddr) {
-        let device_states = self.device_states.read().await;
+        let mut device_states = self.device_states.write().await;
 
-        if let Some(state_arc) = device_states.get(&device_ip) {
-            let mut state = state_arc.write().await;
-
-            if !state.detection_completed {
-                // First event received - mark as accessible
-                state.first_event_time = Some(SystemTime::now());
+        if let Some(state) = device_states.get_mut(&device_ip) {
+            if state.status == FirewallStatus::Unknown {
                 state.status = FirewallStatus::Accessible;
-                state.detection_completed = true;
-
-                let elapsed = SystemTime::now()
-                    .duration_since(state.first_subscription_time)
-                    .unwrap_or(Duration::ZERO);
-
-                // Notify completion
-                let _ = self.detection_complete_tx.send(DetectionResult {
-                    device_ip,
-                    status: FirewallStatus::Accessible,
-                    reason: DetectionReason::EventReceived,
-                });
-
                 debug!(
                     device_ip = %device_ip,
-                    elapsed = ?elapsed,
-                    status = ?FirewallStatus::Accessible,
+                    elapsed = ?state.started_at.elapsed(),
                     "firewall detection: event received from device, marking it accessible"
                 );
             }
@@ -219,11 +155,10 @@ impl FirewallDetectionCoordinator {
     /// that isn't there. A finished detection is kept.
     pub async fn cancel_detection(&self, device_ip: IpAddr) {
         let mut device_states = self.device_states.write().await;
-        let unfinished = match device_states.get(&device_ip) {
-            Some(state_arc) => !state_arc.read().await.detection_completed,
-            None => false,
-        };
-        if unfinished {
+        if device_states
+            .get(&device_ip)
+            .is_some_and(|state| state.status == FirewallStatus::Unknown)
+        {
             device_states.remove(&device_ip);
             debug!(
                 device_ip = %device_ip,
@@ -234,85 +169,31 @@ impl FirewallDetectionCoordinator {
 
     /// Get the current cached status for a device.
     pub async fn get_device_status(&self, device_ip: IpAddr) -> FirewallStatus {
-        let device_states = self.device_states.read().await;
-
-        if let Some(state_arc) = device_states.get(&device_ip) {
-            let state = state_arc.read().await;
-            state.status
-        } else {
-            FirewallStatus::Unknown
-        }
+        self.device_states
+            .read()
+            .await
+            .get(&device_ip)
+            .map_or(FirewallStatus::Unknown, |state| state.status)
     }
 
-    /// Start detection monitoring for a specific device.
-    async fn start_detection_for_device(&self, device_ip: IpAddr) {
-        let mut device_states = self.device_states.write().await;
-
-        // Create new detection state
-        let new_state = Arc::new(RwLock::new(DeviceFirewallState {
-            device_ip,
-            status: FirewallStatus::Unknown,
-            first_subscription_time: SystemTime::now(),
-            first_event_time: None,
-            detection_completed: false,
-            timeout_duration: self.config.event_wait_timeout,
-        }));
-
-        // Enforce maximum cache size
-        if device_states.len() >= self.config.max_cached_devices {
-            // Remove oldest entry (this is a simple LRU-like behavior)
-            if let Some(oldest_ip) = device_states.keys().next().copied() {
-                device_states.remove(&oldest_ip);
-                debug!(
-                    oldest_ip = %oldest_ip,
-                    cache_size = self.config.max_cached_devices,
-                    "firewall detection: cache full, removed oldest entry"
-                );
-            }
-        }
-
-        device_states.insert(device_ip, new_state);
-    }
-
-    /// Background task that monitors for timeouts.
-    async fn monitor_timeouts(
-        device_states: Arc<RwLock<HashMap<IpAddr, Arc<RwLock<DeviceFirewallState>>>>>,
-        detection_complete_tx: mpsc::UnboundedSender<DetectionResult>,
-    ) {
+    /// Background task that marks a device blocked once its wait times out.
+    async fn monitor_timeouts(device_states: DeviceStates, event_wait_timeout: Duration) {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
 
         loop {
             interval.tick().await;
 
-            let device_states_read = device_states.read().await;
-
-            for (device_ip, state_arc) in device_states_read.iter() {
-                let mut state = state_arc.write().await;
-
-                if !state.detection_completed {
-                    let elapsed = SystemTime::now()
-                        .duration_since(state.first_subscription_time)
-                        .unwrap_or(Duration::ZERO);
-
-                    if elapsed >= state.timeout_duration {
-                        // Timeout reached - mark as blocked
-                        state.status = FirewallStatus::Blocked;
-                        state.detection_completed = true;
-
-                        // Notify completion
-                        let _ = detection_complete_tx.send(DetectionResult {
-                            device_ip: *device_ip,
-                            status: FirewallStatus::Blocked,
-                            reason: DetectionReason::Timeout,
-                        });
-
-                        warn!(
-                            device_ip = %device_ip,
-                            timeout = ?state.timeout_duration,
-                            status = ?FirewallStatus::Blocked,
-                            "no UPnP events arrived from speaker within timeout; a firewall may be blocking the callback port"
-                        );
-                    }
+            let mut device_states = device_states.write().await;
+            for (device_ip, state) in device_states.iter_mut() {
+                if state.status == FirewallStatus::Unknown
+                    && state.started_at.elapsed() >= event_wait_timeout
+                {
+                    state.status = FirewallStatus::Blocked;
+                    warn!(
+                        device_ip = %device_ip,
+                        timeout = ?event_wait_timeout,
+                        "no UPnP events arrived from speaker within timeout; a firewall may be blocking the callback port"
+                    );
                 }
             }
         }
@@ -324,32 +205,27 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
-    #[tokio::test]
-    async fn test_coordinator_creation() {
-        let config = FirewallDetectionConfig::default();
-        let _coordinator = FirewallDetectionCoordinator::new(config);
-        // Just verify it doesn't panic
-    }
+    const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
     #[tokio::test]
     async fn test_first_subscription_starts_monitoring() {
-        let config = FirewallDetectionConfig::default();
-        let coordinator = FirewallDetectionCoordinator::new(config);
+        let coordinator = FirewallDetectionCoordinator::new(DEFAULT_TIMEOUT);
 
         let device_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 100));
         let status = coordinator.on_first_subscription(device_ip).await;
 
         // Should return Unknown while monitoring
         assert_eq!(status, FirewallStatus::Unknown);
-
-        // Should have cached status
-        let cached_status = coordinator.get_device_status(device_ip).await;
-        assert_eq!(cached_status, FirewallStatus::Unknown);
+        assert!(coordinator.is_tracking(device_ip).await);
+        assert_eq!(
+            coordinator.get_device_status(device_ip).await,
+            FirewallStatus::Unknown
+        );
     }
 
     #[tokio::test]
     async fn test_cancel_detection_drops_only_unfinished_detections() {
-        let coordinator = FirewallDetectionCoordinator::new(FirewallDetectionConfig::default());
+        let coordinator = FirewallDetectionCoordinator::new(DEFAULT_TIMEOUT);
         let pending = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 100));
         let done = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 101));
 
@@ -370,8 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_event_received_marks_accessible() {
-        let config = FirewallDetectionConfig::default();
-        let coordinator = FirewallDetectionCoordinator::new(config);
+        let coordinator = FirewallDetectionCoordinator::new(DEFAULT_TIMEOUT);
 
         let device_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 100));
 
@@ -388,11 +263,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_timeout_marks_blocked() {
-        let config = FirewallDetectionConfig {
-            event_wait_timeout: Duration::from_millis(100), // Very short timeout for testing
-            ..Default::default()
-        };
-        let coordinator = FirewallDetectionCoordinator::new(config);
+        let coordinator = FirewallDetectionCoordinator::new(Duration::from_millis(100));
 
         let device_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 100));
 
@@ -409,8 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cached_status_reused() {
-        let config = FirewallDetectionConfig::default();
-        let coordinator = FirewallDetectionCoordinator::new(config);
+        let coordinator = FirewallDetectionCoordinator::new(DEFAULT_TIMEOUT);
 
         let device_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 100));
 
@@ -421,5 +291,23 @@ mod tests {
         // Second subscription should return cached status
         let status = coordinator.on_first_subscription(device_ip).await;
         assert_eq!(status, FirewallStatus::Accessible);
+    }
+
+    /// Dropping the coordinator must stop its timeout monitor. The task holds only
+    /// the state map, so without the abort it ran for the life of the runtime.
+    #[tokio::test]
+    async fn test_drop_stops_timeout_monitor() {
+        let coordinator = FirewallDetectionCoordinator::new(DEFAULT_TIMEOUT);
+        let states = Arc::downgrade(&coordinator.device_states);
+        drop(coordinator);
+
+        // The aborted task releases the map the next time the runtime polls it.
+        for _ in 0..100 {
+            if states.upgrade().is_none() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the timeout monitor outlived its coordinator");
     }
 }

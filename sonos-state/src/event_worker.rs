@@ -1486,7 +1486,7 @@ mod tests {
         )])));
 
         let make_event = |ip: IpAddr, volume: &str| {
-            EnrichedEvent::new(
+            EnrichedEvent::observed_at(
                 RegistrationId::new(1),
                 ip,
                 Service::RenderingControl,
@@ -1507,6 +1507,7 @@ mod tests {
                     other_channels: std::collections::HashMap::new(),
                     home_theater: Default::default(),
                 }),
+                std::time::Instant::now(),
             )
         };
 
