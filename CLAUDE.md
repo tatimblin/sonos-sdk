@@ -120,9 +120,11 @@ cargo check
 **sonos-discovery** - Network device discovery
 - SSDP-based discovery of Sonos devices on local network
 - Provides simple `get()` and `get_with_timeout()` functions
-- Iterator-based streaming API with `get_iter()`
+- `get_iter()` yields each device as soon as its description is fetched (kept public for a
+  planned sonos-cli startup screen)
 - Automatic device filtering and deduplication
-- Re-exported through `sonos-sdk` for end-user access
+- Called by `sonos-sdk`'s `SonosSystem::new()`; `sonos-sdk` re-exports only `Device`, under
+  `test-support`
 
 **sonos-stream** - Event streaming and subscriptions
 - Internal event streaming layer with transparent UPnP event/polling switching
@@ -348,7 +350,7 @@ let subscription = client.subscribe(
 - Unit tests for all operations covering payload construction and response parsing
 - Integration tests using the CLI example for end-to-end validation
 - Mock tests for network operations using fixtures
-- Property-based tests for edge cases with `proptest` (sonos-api, sonos-sdk, sonos-state); `rstest` fixtures in sonos-discovery
+- Property-based tests for edge cases with `proptest` (sonos-api, sonos-sdk, sonos-state); captured device-description fixtures in sonos-discovery
 
 ## Key Dependencies
 
@@ -358,7 +360,7 @@ let subscription = client.subscribe(
 - **HTTP**:
   - `ureq` (blocking) - SOAP transport in soap-client (pinned to 2.x) and device-description fetching in sonos-discovery (3.x)
   - `axum` - HTTP server framework for callback-server's single NOTIFY route
-  - `reqwest` - **dev-dependency only**, the test client that drives callback-server and discovery fixtures end to end
+  - `reqwest` - **dev-dependency only**, the test client that drives callback-server end to end
 - **URLs**: `url` - parsing SSDP `LOCATION` and topology `location` values in sonos-discovery and sonos-state
 - **Concurrency**: `parking_lot` - non-poisoning locks (Drop safety) in sonos-state
 - **Subscription pooling**: `sublease` - keyed, reference-counted pool with RAII leases and a debounced teardown, used by sonos-event-manager. No dependencies of its own

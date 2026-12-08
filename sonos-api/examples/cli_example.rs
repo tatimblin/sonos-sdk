@@ -81,13 +81,13 @@ use sonos_api::services::rendering_control::{
     SetTrebleOperationRequest, SetVolumeOperation, SetVolumeOperationRequest,
 };
 use sonos_api::{ApiError, SonosClient};
-use sonos_discovery::{get_with_timeout, Device, DiscoveryError};
+use sonos_discovery::{get_with_timeout, Device};
 
 /// CLI-specific error types for better error handling and user experience
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error("Device discovery error: {0}")]
-    Discovery(#[from] DiscoveryError),
+    Discovery(String),
 
     #[error("API operation error: {0}")]
     Api(#[from] ApiError),
@@ -290,11 +290,7 @@ pub async fn discover_devices_with_timeout(timeout: Duration) -> Result<Vec<Devi
     // Use tokio::task::spawn_blocking to run the blocking discovery in a separate thread
     let devices = tokio::task::spawn_blocking(move || get_with_timeout(timeout))
         .await
-        .map_err(|e| {
-            CliError::Discovery(DiscoveryError::NetworkError(format!(
-                "Task join error: {e}"
-            )))
-        })?;
+        .map_err(|e| CliError::Discovery(format!("Task join error: {e}")))?;
 
     if devices.is_empty() {
         println!("No Sonos devices found on the network.");

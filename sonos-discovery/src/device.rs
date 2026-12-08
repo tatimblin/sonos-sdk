@@ -10,29 +10,24 @@ use url::Url;
 
 /// UPnP device description root element.
 #[derive(Debug, Deserialize)]
-pub struct Root {
-    pub device: DeviceDescription,
+struct Root {
+    device: DeviceDescription,
 }
 
-/// Internal device description parsed from XML.
+/// The fields of a UPnP device description that discovery reads.
 ///
-/// This structure represents the UPnP device description format used by Sonos devices.
+/// The description carries many more elements (serial number, model URL, the
+/// embedded service list, ...). Deserialization skips anything not named here.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DeviceDescription {
-    pub device_type: String,
-    pub friendly_name: String,
-    pub manufacturer: String,
-    pub manufacturer_url: Option<String>,
-    pub model_description: Option<String>,
-    pub model_name: String,
-    pub model_number: Option<String>,
-    pub model_url: Option<String>,
-    pub serial_number: Option<String>,
+pub(crate) struct DeviceDescription {
+    device_type: String,
+    friendly_name: String,
+    manufacturer: String,
+    model_name: String,
     #[serde(rename = "UDN")]
-    pub udn: String,
-    pub room_name: Option<String>,
-    pub display_name: Option<String>,
+    udn: String,
+    room_name: Option<String>,
 }
 
 impl DeviceDescription {
@@ -45,7 +40,7 @@ impl DeviceDescription {
     /// # Errors
     ///
     /// Returns `DiscoveryError::ParseError` if the XML is malformed or missing required fields.
-    pub fn from_xml(xml: &str) -> Result<Self> {
+    pub(crate) fn from_xml(xml: &str) -> Result<Self> {
         let root: Root = quick_xml::de::from_str(xml)
             .map_err(|e| DiscoveryError::ParseError(format!("Failed to parse device XML: {e}")))?;
 
@@ -57,7 +52,7 @@ impl DeviceDescription {
     /// # Arguments
     ///
     /// * `ip_address` - IP address extracted from the device's location URL
-    pub fn to_device(&self, ip_address: String) -> Device {
+    pub(crate) fn to_device(&self, ip_address: String) -> Device {
         Device {
             id: self.udn.clone(),
             name: self.friendly_name.clone(),
@@ -74,7 +69,7 @@ impl DeviceDescription {
     /// Check if this device is a Sonos device.
     ///
     /// Validates by checking manufacturer name and device type.
-    pub fn is_sonos_device(&self) -> bool {
+    pub(crate) fn is_sonos_device(&self) -> bool {
         self.manufacturer.to_lowercase().contains("sonos")
             || self.device_type.contains("ZonePlayer")
             || self.device_type.contains("MediaRenderer")
@@ -95,7 +90,7 @@ impl DeviceDescription {
 /// why this uses [`Url::host_str`] rather than [`Url::host`]: downstream code
 /// reassembles request URLs as `http://{ip}:1400/...`, and a bracketless `::1` would
 /// produce an unparseable URL.
-pub fn extract_ip_from_url(url: &str) -> Option<String> {
+pub(crate) fn extract_ip_from_url(url: &str) -> Option<String> {
     let parsed = Url::parse(url).ok()?;
     parsed.host_str().map(|host| host.to_string())
 }
@@ -133,46 +128,76 @@ mod tests {
         );
     }
 
+    /// Descriptions captured from real speakers, plus a hand-written minimal one:
+    /// `(xml, model, room, udn)`.
+    const SONOS_FIXTURES: &[(&str, &str, &str, &str)] = &[
+        (
+            include_str!("../tests/fixtures/sonos_one_device.xml"),
+            "Sonos One",
+            "Bedroom",
+            "uuid:RINCON_001122AABB0101400",
+        ),
+        (
+            include_str!("../tests/fixtures/sonos_play1_device.xml"),
+            "Sonos Play:1",
+            "Dining Room",
+            "uuid:RINCON_001122AABB0401400",
+        ),
+        (
+            include_str!("../tests/fixtures/sonos_playbar_device.xml"),
+            "Sonos Playbar",
+            "TV Room",
+            "uuid:RINCON_001122AABB0501400",
+        ),
+        (
+            include_str!("../tests/fixtures/sonos_amp_device.xml"),
+            "Sonos Amp",
+            "Living Room",
+            "uuid:RINCON_001122AABB0201400",
+        ),
+        (
+            include_str!("../tests/fixtures/sonos_roam_device.xml"),
+            "Sonos Roam 2",
+            "Roam / Office",
+            "uuid:RINCON_001122AABB0301400",
+        ),
+        (
+            include_str!("../tests/fixtures/minimal_sonos_device.xml"),
+            "Sonos One",
+            "Test Room",
+            "uuid:RINCON_TEST123456",
+        ),
+    ];
+
+    /// Real descriptions nest a `deviceList` of sub-devices with their own
+    /// `modelName` and `UDN`; the top-level device's fields must win.
     #[test]
-    fn test_device_from_xml() {
-        // Test with a minimal valid Sonos device XML
-        let xml = r#"<?xml version="1.0"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType>
-    <friendlyName>Living Room</friendlyName>
-    <manufacturer>Sonos, Inc.</manufacturer>
-    <modelName>Sonos One</modelName>
-    <UDN>uuid:RINCON_000E58A0123456</UDN>
-    <roomName>Living Room</roomName>
-  </device>
-</root>"#;
+    fn test_sonos_fixtures_parse_to_devices() {
+        for &(xml, model, room, udn) in SONOS_FIXTURES {
+            let desc = DeviceDescription::from_xml(xml).unwrap();
+            assert!(desc.is_sonos_device(), "{udn} should be a Sonos device");
 
-        let device = DeviceDescription::from_xml(xml).unwrap();
-
-        assert_eq!(device.friendly_name, "Living Room");
-        assert_eq!(device.manufacturer, "Sonos, Inc.");
-        assert_eq!(device.model_name, "Sonos One");
-        assert_eq!(device.udn, "uuid:RINCON_000E58A0123456");
-        assert_eq!(device.room_name, Some("Living Room".to_string()));
-        assert!(device.is_sonos_device());
+            let device = desc.to_device("192.168.1.50".to_string());
+            assert_eq!(device.id, udn);
+            assert_eq!(device.model_name, model);
+            assert_eq!(device.room_name, room);
+            assert_eq!(device.ip_address, "192.168.1.50");
+            assert_eq!(device.port, 1400);
+        }
     }
 
     #[test]
-    fn test_is_sonos_device_by_manufacturer() {
-        let xml = r#"<?xml version="1.0"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
-    <friendlyName>Test Device</friendlyName>
-    <manufacturer>Sonos, Inc.</manufacturer>
-    <modelName>Test Model</modelName>
-    <UDN>uuid:TEST123</UDN>
-  </device>
-</root>"#;
+    fn test_router_fixture_is_not_sonos() {
+        let xml = include_str!("../tests/fixtures/non_sonos_router_device.xml");
+        let desc = DeviceDescription::from_xml(xml).unwrap();
+        assert!(!desc.is_sonos_device());
+    }
 
-        let device = DeviceDescription::from_xml(xml).unwrap();
-        assert!(device.is_sonos_device());
+    #[test]
+    fn test_from_xml_rejects_non_descriptions() {
+        assert!(DeviceDescription::from_xml("not xml at all").is_err());
+        let wrong_root = r#"<?xml version="1.0"?><invalid>not a device</invalid>"#;
+        assert!(DeviceDescription::from_xml(wrong_root).is_err());
     }
 
     #[test]
@@ -190,48 +215,6 @@ mod tests {
 
         let device = DeviceDescription::from_xml(xml).unwrap();
         assert!(device.is_sonos_device());
-    }
-
-    #[test]
-    fn test_not_sonos_device() {
-        let xml = r#"<?xml version="1.0"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:Basic:1</deviceType>
-    <friendlyName>Router</friendlyName>
-    <manufacturer>Other Company</manufacturer>
-    <modelName>Router Model</modelName>
-    <UDN>uuid:ROUTER123</UDN>
-  </device>
-</root>"#;
-
-        let device = DeviceDescription::from_xml(xml).unwrap();
-        assert!(!device.is_sonos_device());
-    }
-
-    #[test]
-    fn test_to_device_conversion() {
-        let xml = r#"<?xml version="1.0"?>
-<root xmlns="urn:schemas-upnp-org:device-1-0">
-  <device>
-    <deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType>
-    <friendlyName>Kitchen</friendlyName>
-    <manufacturer>Sonos, Inc.</manufacturer>
-    <modelName>Sonos Play:1</modelName>
-    <UDN>uuid:RINCON_ABCDEF123456</UDN>
-    <roomName>Kitchen</roomName>
-  </device>
-</root>"#;
-
-        let device_desc = DeviceDescription::from_xml(xml).unwrap();
-        let device = device_desc.to_device("192.168.1.50".to_string());
-
-        assert_eq!(device.id, "uuid:RINCON_ABCDEF123456");
-        assert_eq!(device.name, "Kitchen");
-        assert_eq!(device.room_name, "Kitchen");
-        assert_eq!(device.ip_address, "192.168.1.50");
-        assert_eq!(device.port, 1400);
-        assert_eq!(device.model_name, "Sonos Play:1");
     }
 
     #[test]

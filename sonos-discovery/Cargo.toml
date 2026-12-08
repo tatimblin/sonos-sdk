@@ -22,11 +22,7 @@ thiserror = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-rstest = "0.18"
-mockito = "1.2"
 serde_json = { workspace = true }
-# Test-only HTTP client used by the fixture-based integration tests.
-reqwest = { workspace = true, features = ["blocking"] }
 
 [lints]
 workspace = true
