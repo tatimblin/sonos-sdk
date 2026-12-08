@@ -2066,8 +2066,10 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn test_mode_follows_delivery_source() {
-        // Loopback, so the event worker's SUBSCRIBE never leaves the machine.
-        let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        // TEST-NET-1: nothing answers there, so the worker's SUBSCRIBE and any
+        // fallback poll fail and no real update can race the recorded ones. Not
+        // loopback, where a sonos-events fake speaker might be listening on 1400.
+        let ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
         let state_manager = StateManager::new();
         state_manager
             .add_devices(vec![Device {

@@ -354,7 +354,7 @@ let subscription = client.subscribe(
 ## Key Dependencies
 
 ### External Libraries by Purpose
-- **Async Runtime**: `tokio` (`rt`, `sync`, `time`, `macros`; sonos-events adds `net`, and `rt-multi-thread`/`io-util` are dev-only) - Used only by sonos-events, inside its one background thread. sonos-state and sonos-sdk are sync
+- **Async Runtime**: `tokio` (`rt`, `sync`, `time`, `macros`; sonos-events adds `net`, and `io-util` is dev-only) - Used only by sonos-events, inside its one background thread. sonos-state and sonos-sdk are sync
 - **XML**: `quick-xml` + `serde` - the single XML parser across the workspace. Used for SOAP request/response bodies, UPnP event `LastChange` payloads, DIDL-Lite metadata, SSDP device descriptions and SOAP fault scanning. There is no hand-rolled XML anywhere
 - **HTTP**:
   - `ureq` (blocking) - SOAP transport in soap-client (pinned to 2.x) and device-description fetching in sonos-discovery (3.x)

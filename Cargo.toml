@@ -36,8 +36,8 @@ quick-xml = "0.31"
 # Async runtime. Only what the shipped code needs: sonos-events spawns tasks (`rt`),
 # uses channels/locks/`Notify` (`sync`), timers (`time`) and `select!` (`macros`).
 # The event worker builds a current-thread runtime, so `rt-multi-thread` is not
-# needed. sonos-events adds `net` for its callback server's listener; tests add
-# `rt-multi-thread`/`io-util` as dev-dependencies.
+# needed. sonos-events adds `net` for its callback server's listener; its tests add
+# `io-util` as a dev-dependency.
 tokio = { version = "1.0", features = ["rt", "sync", "time", "macros"] }
 
 # Errors, logging, networking primitives

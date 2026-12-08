@@ -1304,8 +1304,8 @@ means index order does not track insertion order.
 | `thiserror` | Error derives | §7.1 |
 | `tracing` | Logging | Lifecycle visibility (§11) |
 
-Dev-dependencies: `reqwest` (the HTTP client for the end-to-end tests), and `tokio`'s `io-util`
-and `rt-multi-thread`. `soap-client` is reached only through `sonos-api`. There is no
+Dev-dependencies: `reqwest` (the HTTP client for the end-to-end tests), and `tokio`'s `io-util`.
+`soap-client` is reached only through `sonos-api`. There is no
 concurrent-map dependency: every shared structure is a `std` collection behind a tokio `RwLock`
 or a `std::sync::Mutex` never held across an await.
 
