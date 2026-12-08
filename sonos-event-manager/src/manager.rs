@@ -42,6 +42,9 @@ type RegistrySlot = Arc<OnceLock<Arc<dyn WatchRegistry>>>;
 /// runs **inside the subscription pool's lock**, on the pool's timer thread,
 /// as part of tearing a subscription down. That is what orders it against a
 /// concurrent `acquire_watch` (see [`SonosEventManager::acquire_watch`]).
+/// The one exception is the pool's final teardown: once the manager and every
+/// [`WatchGuard`] are gone, it runs without the lock (nothing is left to race
+/// it) on whichever thread dropped the last of them.
 /// Implementations must therefore be:
 ///
 /// - short and non-blocking: no network or disk I/O, no sleeping, no waiting
@@ -69,8 +72,10 @@ pub trait WatchRegistry: Send + Sync + 'static {
 /// What the pool subscribes and unsubscribes: one GENA subscription per
 /// `(ip, service)`, driven through the worker's command queue.
 ///
-/// Both methods run under the pool's lock, so they only enqueue: an unbounded
-/// `send` never blocks, and the network call happens later on the worker.
+/// Both methods run under the pool's lock (except the final teardown, which
+/// runs on whichever thread drops the pool last), so they only enqueue: an
+/// unbounded `send` never blocks, and the network call happens later on the
+/// worker.
 pub(crate) struct SonosTransport {
     command_tx: tokio_mpsc::UnboundedSender<Command>,
     registry: RegistrySlot,

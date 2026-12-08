@@ -48,7 +48,7 @@ This crate has no examples of its own. The integrated behavior is demonstrated f
 API:
 
 ```bash
-cargo run -p sonos-sdk --example smart_dashboard
+cargo run -p sonos-sdk --example property_observer
 cargo run -p sonos-sdk --example watch_grace_period_demo
 ```
 

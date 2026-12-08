@@ -116,7 +116,7 @@ pub trait WatchRegistry: Send + Sync + 'static {
 }
 ```
 
-Contract: `unregister_watches_for_service` runs inside the pool's lock on the timer thread.
+Contract: `unregister_watches_for_service` runs inside the pool's lock on the timer thread. The exception is the final teardown, once the manager and every `WatchGuard` are gone: it runs without the lock, on whichever thread dropped the last of them.
 It must be short and non-blocking, must not re-enter the manager, and must never drop a
 `WatchGuard` (both take that lock). A panic is caught by `sublease`, reported to the error
 sink and costs one teardown; a hang blocks every later lease and teardown.
@@ -172,7 +172,9 @@ sender, so the channel closes exactly when the pool's state is freed: once the m
 every `WatchGuard` are gone (and any teardown in flight has returned). Freeing it first tears
 down every key still in its grace period, enqueuing an `Unsubscribe` each, and only then drops
 the sender. The worker receives buffered commands before it sees the channel close, so those
-teardowns reach the broker. If the event receiver is dropped first, the worker stops
+teardowns reach the broker, provided the process keeps running long enough. The worker thread
+is detached, not joined, so a process that exits right after the drop can lose them. The
+speaker then drops the subscription when its timeout expires. If the event receiver is dropped first, the worker stops
 forwarding events but keeps handling commands until the channel closes.
 
 ### 3.4 Error Flow
@@ -226,7 +228,7 @@ adds:
 | Test | Guards |
 |------|--------|
 | `test_shared_subscription_torn_down_after_grace` | One subscribe for two guards; teardown both unsubscribes and unregisters |
-| `test_expiry_racing_reacquire_keeps_the_watch_registered` | The ordering gate in §3.1 (fails if `register_watch` moves before `lease`) |
+| `test_expiry_racing_reacquire_keeps_the_watch_registered` | The ordering gate in §3.1 (catches `register_watch` moving before `lease` whenever the re-acquire thread reaches `lease()` within the test's 20 ms window) |
 | `test_manager_drop_during_teardown` | Dropping the manager mid-teardown neither blocks nor panics |
 | `test_drop_tears_down_keys_in_grace` | Drop enqueues `Unsubscribe` for keys in grace before the channel closes |
 | `test_registry_panic_costs_one_teardown` | A panicking registry costs one teardown, later ones still run |
