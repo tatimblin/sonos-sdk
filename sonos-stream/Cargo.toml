@@ -37,10 +37,7 @@ async-trait = "0.1"
 tracing = { workspace = true }
 
 [dev-dependencies]
-sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.11.3" }
-# Used by the `live_demo` example, which CI compiles via `--all-targets`.
-tracing-subscriber = { workspace = true }
-# `Runtime::new()` in tests, `#[tokio::main]` examples, and a raw-socket test.
+# `Runtime::new()` in tests and a raw-socket test.
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
 
 [lints]
