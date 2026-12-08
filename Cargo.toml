@@ -1,10 +1,8 @@
 [workspace]
 members = [
-    "callback-server",
     "sonos-discovery",
-    "sonos-event-manager",
     "sonos-state",
-    "sonos-stream",
+    "sonos-events",
     "soap-client",
     "sonos-api",
     "sonos-sdk",

@@ -10,7 +10,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use callback_server::{CallbackServer, EventRouter, FirewallDetectionCoordinator};
+use crate::callback::{CallbackServer, EventRouter};
+use crate::firewall::FirewallDetectionCoordinator;
 use sonos_api::Service;
 
 use crate::config::BrokerConfig;
@@ -722,8 +723,8 @@ impl EventBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::firewall::FirewallStatus;
     use crate::subscription::event_detector::PollingReason;
-    use callback_server::FirewallStatus;
 
     /// The port `broker`'s callback server listens on, read back from its URL.
     fn callback_port(broker: &EventBroker) -> u16 {
@@ -785,7 +786,7 @@ mod tests {
 
         // A router whose channel this test owns, standing in for the broker's.
         let (router_tx, mut router_rx) = mpsc::unbounded_channel();
-        let router = callback_server::EventRouter::new(router_tx);
+        let router = crate::callback::EventRouter::new(router_tx);
 
         let sid = "uuid:leak-check";
         router.register(sid.to_string()).await;

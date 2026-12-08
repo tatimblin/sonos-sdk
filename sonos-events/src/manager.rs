@@ -12,10 +12,10 @@ use std::time::Duration;
 use sublease::{Lease, Pool, TeardownError, Transport};
 use tokio::sync::mpsc as tokio_mpsc;
 
+use crate::events::EnrichedEvent;
 use sonos_api::{Service, SpeakerId};
-use sonos_stream::events::EnrichedEvent;
 
-use crate::error::{EventManagerError, Result};
+use crate::manager_error::{EventManagerError, Result};
 use crate::worker::{spawn_event_worker, Command};
 
 /// How long a `(ip, service)` subscription outlives its last [`WatchGuard`].
@@ -539,9 +539,12 @@ mod tests {
     }
 
     /// The real constructor: a worker and the default timer thread. The watch
-    /// is on loopback, so the worker's SUBSCRIBE never leaves the machine.
+    /// is on loopback, so the worker's SUBSCRIBE never leaves the machine. It goes
+    /// to port 1400, so it holds the lock the fake-speaker tests take: otherwise it
+    /// would consume a SID another test scripted.
     #[test]
     fn test_new_smoke() {
+        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
         let manager = SonosEventManager::new();
         let registry = Arc::new(OrderingRegistry::default());
         manager.set_watch_registry(registry.clone());

@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::{Notify, RwLock};
 use tokio::task::JoinSet;
 
-use callback_server::EventRouter;
+use crate::callback::EventRouter;
 use sonos_api::{ApiError, ManagedSubscription, SonosClient};
 
 use crate::error::{SubscriptionError, SubscriptionResult};
@@ -646,7 +646,7 @@ mod tests {
     ) -> (
         Arc<SubscriptionManager>,
         Arc<EventRouter>,
-        tokio::sync::mpsc::UnboundedReceiver<callback_server::NotificationPayload>,
+        tokio::sync::mpsc::UnboundedReceiver<crate::callback::NotificationPayload>,
     ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let router = Arc::new(EventRouter::new(tx));
@@ -679,7 +679,7 @@ mod tests {
     /// Whether `router` forwards a NOTIFY for `sid` (rather than buffering it as unknown).
     async fn routes(
         router: &EventRouter,
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<callback_server::NotificationPayload>,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::callback::NotificationPayload>,
         sid: &str,
     ) -> bool {
         router.route_event(sid.to_string(), String::new()).await;

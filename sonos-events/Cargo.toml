@@ -1,23 +1,30 @@
 [package]
-name = "sonos-sdk-callback-server"
+name = "sonos-sdk-events"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Internal HTTP callback server for sonos-sdk UPnP event reception"
+description = "Internal UPnP event subscriptions, callback server and polling fallback for sonos-sdk"
 readme = "README.md"
 
 [lib]
-name = "callback_server"
+name = "sonos_events"
 
 [dependencies]
-if-addrs = { workspace = true }
+sonos-api = { path = "../sonos-api", version = "0.12.1" }
+
+# Reference-counted subscriptions with a grace period.
+sublease = "0.2"
+
 tokio = { workspace = true, features = ["net"] }
 # `tokio` + `http1` is all one NOTIFY route over plain HTTP/1.1 needs. The defaults
 # add HTTP/2, JSON/form/query extractors, `matched-path`, `original-uri` and
 # `tower-log`, none of which this crate uses.
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+if-addrs = { workspace = true }
+
+thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

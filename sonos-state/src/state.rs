@@ -36,7 +36,7 @@ use parking_lot::RwLock;
 
 use sonos_api::{Service, ServiceScope};
 use sonos_discovery::Device;
-use sonos_event_manager::{SonosEventManager, WatchRegistry};
+use sonos_events::{SonosEventManager, WatchRegistry};
 use tracing::info;
 
 use crate::decoder::PropertyChange;

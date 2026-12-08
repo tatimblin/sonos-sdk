@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use sonos_api::SonosClient;
 use sonos_discovery::{self, Device};
-use sonos_event_manager::SonosEventManager;
+use sonos_events::SonosEventManager;
 
 #[cfg(feature = "test-support")]
 use sonos_state::GroupInfo;

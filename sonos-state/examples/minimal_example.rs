@@ -10,7 +10,7 @@
 //! `sonos-sdk` does internally. Applications should use the SDK's
 //! `Speaker`/`Group` handles instead.
 
-use sonos_event_manager::SonosEventManager;
+use sonos_events::SonosEventManager;
 use sonos_state::property::SonosProperty;
 use sonos_state::{
     GroupId, GroupInfo, GroupVolume, Property, PropertyChange, SpeakerId, StateManager, Topology,

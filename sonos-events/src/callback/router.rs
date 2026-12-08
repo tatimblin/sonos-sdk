@@ -138,7 +138,7 @@ impl EventRouter {
     ///
     /// ```
     /// use tokio::sync::mpsc;
-    /// use callback_server::{EventRouter, NotificationPayload};
+    /// use sonos_events::callback::{EventRouter, NotificationPayload};
     ///
     /// let (tx, mut rx) = mpsc::unbounded_channel::<NotificationPayload>();
     /// let router = EventRouter::new(tx);

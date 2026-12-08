@@ -8,8 +8,8 @@ use std::net::IpAddr;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
+use crate::{EnrichedEvent, EventBroker, EventIterator, RegistrationId};
 use sonos_api::Service;
-use sonos_stream::{EnrichedEvent, EventBroker, EventIterator, RegistrationId};
 use tokio::sync::mpsc as tokio_mpsc;
 
 /// Commands sent from the sync SonosEventManager to the background worker

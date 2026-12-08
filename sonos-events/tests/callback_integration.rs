@@ -3,7 +3,7 @@
 //! These tests start a real HTTP server, send actual HTTP requests,
 //! and verify end-to-end functionality.
 
-use callback_server::{CallbackServer, NotificationPayload};
+use sonos_events::callback::{CallbackServer, NotificationPayload};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;

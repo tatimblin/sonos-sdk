@@ -9,7 +9,8 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
-use callback_server::{FirewallDetectionCoordinator, NotificationPayload};
+use crate::callback::NotificationPayload;
+use crate::firewall::FirewallDetectionCoordinator;
 use sonos_api::events::EventProcessor as ApiEventProcessor;
 
 use crate::error::{EventProcessingError, EventProcessingResult};

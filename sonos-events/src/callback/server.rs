@@ -184,7 +184,7 @@ fn is_cgnat(addr: &Ipv4Addr) -> bool {
 ///
 /// ```no_run
 /// use tokio::sync::mpsc;
-/// use callback_server::{CallbackServer, NotificationPayload};
+/// use sonos_events::callback::{CallbackServer, NotificationPayload};
 ///
 /// #[tokio::main]
 /// async fn main() {
@@ -246,7 +246,7 @@ impl CallbackServer {
     ///
     /// ```no_run
     /// # use tokio::sync::mpsc;
-    /// # use callback_server::{CallbackServer, NotificationPayload};
+    /// # use sonos_events::callback::{CallbackServer, NotificationPayload};
     /// # #[tokio::main]
     /// # async fn main() {
     /// let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
@@ -308,7 +308,7 @@ impl CallbackServer {
     ///
     /// ```no_run
     /// # use tokio::sync::mpsc;
-    /// # use callback_server::{CallbackServer, NotificationPayload};
+    /// # use sonos_events::callback::{CallbackServer, NotificationPayload};
     /// # #[tokio::main]
     /// # async fn main() {
     /// # let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
@@ -330,7 +330,7 @@ impl CallbackServer {
     ///
     /// ```no_run
     /// # use tokio::sync::mpsc;
-    /// # use callback_server::{CallbackServer, NotificationPayload};
+    /// # use sonos_events::callback::{CallbackServer, NotificationPayload};
     /// # #[tokio::main]
     /// # async fn main() {
     /// # let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
