@@ -170,26 +170,31 @@ impl EventBroker {
             .map_err(BrokerError::CallbackServer)?;
         let event_router = Arc::clone(callback_server.router());
 
-        // Initialize subscription manager with the callback server's own URL. It holds the
-        // router too, so a resubscribe can swap the SID it routes.
-        let subscription_manager = Arc::new(
-            SubscriptionManager::new(subscription_callback_url(&callback_server))
-                .with_event_router(Arc::clone(&event_router)),
-        );
-
+        // One wait serves both first-NOTIFY checks: the coordinator's per device, cached
+        // so a known-firewalled device's later registrations poll at once, and the
+        // detector's per subscription, re-armed by every resubscribe.
         let firewall_coordinator = Arc::new(FirewallDetectionCoordinator::new(
-            config.firewall_event_wait_timeout,
+            config.first_event_timeout,
         ));
 
         // Polling request channel (sender kept alive by the EventDetector)
         let (polling_request_sender, polling_request_receiver) = mpsc::unbounded_channel();
 
-        // The detector must be built before the EventProcessor, which holds it to
-        // report UPnP event liveness.
-        let mut event_detector = EventDetector::new(config.event_timeout);
+        // The detector must be built before the EventProcessor, which reports event
+        // delivery to it, and the SubscriptionManager, which reports SID replacements and
+        // lost subscriptions to it.
+        let mut event_detector = EventDetector::new(config.first_event_timeout);
         event_detector.set_firewall_coordinator(Arc::clone(&firewall_coordinator));
         event_detector.set_polling_request_sender(polling_request_sender);
         let event_detector = Arc::new(event_detector);
+
+        // Initialize subscription manager with the callback server's own URL. It holds the
+        // router too, so a resubscribe can swap the SID it routes.
+        let subscription_manager = Arc::new(
+            SubscriptionManager::new(subscription_callback_url(&callback_server))
+                .with_event_router(Arc::clone(&event_router))
+                .with_event_detector(Arc::clone(&event_detector)),
+        );
 
         let event_processor = Arc::new(EventProcessor::new(
             Arc::clone(&subscription_manager),
@@ -215,7 +220,7 @@ impl EventBroker {
                 Arc::clone(&event_detector),
                 Arc::clone(&registry),
             ),
-            event_detector.start_monitoring().await,
+            event_detector.start_monitoring(),
             Self::spawn_subscription_renewal(
                 Arc::clone(&subscription_manager),
                 config.renewal_threshold / 2,
@@ -305,14 +310,6 @@ impl EventBroker {
                     return;
                 }
 
-                debug!(
-                    speaker_ip = %request.speaker_service_pair.speaker_ip,
-                    service = ?request.speaker_service_pair.service,
-                    reason = ?request.reason,
-                    registration_id = %request.registration_id,
-                    "Starting polling for speaker service"
-                );
-
                 if let Err(e) = polling_scheduler
                     .start_polling(
                         request.registration_id,
@@ -351,17 +348,19 @@ impl EventBroker {
                     event_detector
                         .polling_started(request.registration_id)
                         .await;
+                    // Info: this needs hard evidence that events cannot be delivered (no
+                    // first NOTIFY, or a lost subscription), so it does not cycle for a
+                    // healthy idle speaker.
+                    info!(
+                        registration_id = %request.registration_id,
+                        speaker_ip = %request.speaker_service_pair.speaker_ip,
+                        service = ?request.speaker_service_pair.service,
+                        reason = ?request.reason,
+                        "UPnP events unavailable; polling instead"
+                    );
                 }
             }
             PollingAction::Stop => {
-                debug!(
-                    speaker_ip = %request.speaker_service_pair.speaker_ip,
-                    service = ?request.speaker_service_pair.service,
-                    registration_id = %request.registration_id,
-                    reason = ?request.reason,
-                    "UPnP events resumed; stopping polling for speaker service"
-                );
-
                 // `stop_polling` removes the task from the scheduler map before
                 // awaiting its shutdown, so a failure here still means the task
                 // is gone from the scheduler's view.
@@ -378,14 +377,12 @@ impl EventBroker {
                     );
                 }
 
-                // Debug, not info: an idle service with no events for
-                // `event_timeout` starts polling and the next event stops it, so
-                // this cycles in normal operation.
-                debug!(
+                info!(
                     registration_id = %request.registration_id,
                     speaker_ip = %request.speaker_service_pair.speaker_ip,
                     service = ?request.speaker_service_pair.service,
-                    "polling stopped; back to UPnP events"
+                    reason = ?request.reason,
+                    "UPnP events resumed; polling stopped"
                 );
             }
         }
@@ -498,13 +495,16 @@ impl EventBroker {
                     "created UPnP subscription"
                 );
 
-                self.event_router
-                    .register(subscription.subscription_id().to_string())
-                    .await;
-
-                // Register with event detector for timeout monitoring
+                // Register with the event detector *before* routing the SID: the speaker
+                // sends its initial NOTIFY at once, and one routed first would find no
+                // detector entry, go unrecorded, and leave a healthy subscription
+                // waiting for a first NOTIFY that has already come and gone.
                 self.event_detector
                     .register_subscription(registration_id, pair.clone())
+                    .await;
+
+                self.event_router
+                    .register(subscription.subscription_id().to_string())
                     .await;
 
                 // Poll at once if the device is already known to be firewalled.
@@ -862,7 +862,7 @@ mod tests {
                 registration_id: stale_id,
                 speaker_service_pair: pair.clone(),
                 action: PollingAction::Start,
-                reason: PollingReason::EventTimeout,
+                reason: PollingReason::NoFirstEvent,
             },
             &scheduler,
             &detector,
@@ -886,7 +886,7 @@ mod tests {
                 registration_id: live_id,
                 speaker_service_pair: pair,
                 action: PollingAction::Start,
-                reason: PollingReason::EventTimeout,
+                reason: PollingReason::NoFirstEvent,
             },
             &scheduler,
             &detector,
@@ -975,9 +975,9 @@ mod tests {
         // exercises the failure branch with no network and no waiting.
         let scheduler =
             PollingScheduler::new(event_tx, Duration::from_secs(5), Duration::from_secs(30), 0);
-        // Short timeout plus a request sender, so the monitoring sweep can be used as
-        // the observable for whether the polling marker was cleared.
-        let mut detector = EventDetector::new(Duration::from_millis(50));
+        // A request sender, so the detector's check can be used as the observable for
+        // whether the polling marker was cleared.
+        let mut detector = EventDetector::new(Duration::from_secs(15));
         let (req_tx, mut req_rx) = mpsc::unbounded_channel();
         detector.set_polling_request_sender(req_tx);
         let registry = SpeakerServiceRegistry::new(100);
@@ -993,7 +993,7 @@ mod tests {
             .register_subscription(victim_id, victim_pair.clone())
             .await;
         detector
-            .mark_polling_active(victim_id, PollingReason::EventTimeout)
+            .mark_polling_active(victim_id, PollingReason::NoFirstEvent)
             .await;
 
         EventBroker::handle_polling_request(
@@ -1001,7 +1001,7 @@ mod tests {
                 registration_id: victim_id,
                 speaker_service_pair: victim_pair,
                 action: PollingAction::Start,
-                reason: PollingReason::EventTimeout,
+                reason: PollingReason::NoFirstEvent,
             },
             &scheduler,
             &detector,
@@ -1014,24 +1014,18 @@ mod tests {
             "precondition: the Start should have failed on the concurrency cap"
         );
 
-        // Marker cleared => the timeout sweep can request polling again. The sweep
-        // skips registrations whose `polling_reason` is set, so a fresh Start request
-        // arriving is the observable proof the marker was cleared.
-        detector.backdate_last_event_for_test(victim_id).await;
-        let detector = Arc::new(detector);
-        let sweep = detector.start_monitoring().await;
-
-        let request = tokio::time::timeout(Duration::from_secs(2), req_rx.recv())
-            .await
-            .expect(
-                "a failed Start must clear the polling marker, otherwise the sweep \
-                     skips this registration and timeout detection stays suppressed forever",
-            )
-            .expect("channel should deliver a request");
+        // Marker cleared => the check can request polling again once the backoff is
+        // over. The check skips registrations whose `polling_reason` is set, so a fresh
+        // Start request is the observable proof the marker was cleared.
+        detector
+            .check_after_for_test(Duration::from_secs(3600))
+            .await;
+        let request = req_rx.try_recv().expect(
+            "a failed Start must clear the polling marker, otherwise the check skips this \
+             registration and the fallback stays suppressed forever",
+        );
         assert_eq!(request.registration_id, victim_id);
         assert!(matches!(request.action, PollingAction::Start));
-
-        sweep.abort();
     }
 
     /// A port range the OS just told us is free.
@@ -1053,14 +1047,76 @@ mod tests {
     /// A broker whose callback port is OS-assigned and whose polling intervals are long
     /// enough that no fallback task actually polls during a test.
     async fn test_broker() -> EventBroker {
+        test_broker_with_first_event_timeout(BrokerConfig::default().first_event_timeout).await
+    }
+
+    /// [`test_broker`], with a given wait for a subscription's first NOTIFY.
+    async fn test_broker_with_first_event_timeout(first_event_timeout: Duration) -> EventBroker {
         EventBroker::with_config(BrokerConfig {
             callback_port_range: free_port_range(),
             base_polling_interval: Duration::from_secs(300),
             max_polling_interval: Duration::from_secs(600),
+            first_event_timeout,
             ..BrokerConfig::default()
         })
         .await
         .expect("broker should start on an OS-assigned callback port")
+    }
+
+    /// The fallback rule end to end, through a real broker and its monitor: a
+    /// subscription that has delivered a NOTIFY stays on events through any amount of
+    /// silence, and one that never delivers its first NOTIFY (a firewall) polls.
+    ///
+    /// Timing out on time since the last event sent every healthy idle speaker to
+    /// polling 30 s after startup. Here the wait is 300 ms and the monitor checks
+    /// every second, so 2.5 s of silence is several timeouts' worth.
+    #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    async fn test_idle_subscription_stays_on_events_and_silent_one_polls() {
+        use crate::fake_speaker::{FakeSpeaker, RenewReply};
+
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let Some(_speaker) =
+            FakeSpeaker::bind(&["uuid:idle", "uuid:silent"], 1800, RenewReply::Grant(1800))
+        else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
+        let broker = test_broker_with_first_event_timeout(Duration::from_millis(300)).await;
+        let speaker_ip: IpAddr = "127.0.0.1".parse().unwrap();
+
+        let idle = broker
+            .register_speaker_service(speaker_ip, Service::AVTransport)
+            .await
+            .expect("registration");
+        let silent = broker
+            .register_speaker_service(speaker_ip, Service::RenderingControl)
+            .await
+            .expect("registration");
+        // The initial NOTIFY a real speaker sends right after SUBSCRIBE; the fake
+        // speaker sends none. `uuid:silent` never gets one.
+        let status_line = send_notify(callback_port(&broker), "uuid:idle").await;
+        assert!(status_line.starts_with("HTTP/1.1 200"), "{status_line:?}");
+
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let idle_polling = broker.polling_scheduler.is_polling(idle).await;
+        let silent_polling = broker.polling_scheduler.is_polling(silent).await;
+
+        // Unsubscribe while the speaker and the port lock are still held.
+        for registration in [idle, silent] {
+            broker
+                .unregister_speaker_service(registration)
+                .await
+                .expect("unregister");
+        }
+        assert!(
+            !idle_polling,
+            "a subscription that delivered its first NOTIFY must not poll when idle"
+        );
+        assert!(
+            silent_polling,
+            "a subscription with no first NOTIFY must fall back to polling"
+        );
     }
 
     /// A duplicate registration must reuse the existing one instead of re-running the
@@ -1219,16 +1275,19 @@ mod tests {
         }
     }
 
-    /// Send a NOTIFY to the callback server and return the response's status line.
-    async fn send_notify(port: u16) -> String {
+    /// Send a NOTIFY for `sid` to the callback server and return the response's status
+    /// line.
+    async fn send_notify(port: u16, sid: &str) -> String {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("callback server should accept connections");
-        let request = "NOTIFY / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n\
-                       NT: upnp:event\r\nNTS: upnp:propchange\r\nSID: uuid:stall-test\r\n\
-                       SEQ: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let request = format!(
+            "NOTIFY / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n\
+             NT: upnp:event\r\nNTS: upnp:propchange\r\nSID: {sid}\r\n\
+             SEQ: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
         stream.write_all(request.as_bytes()).await.unwrap();
 
         let mut status_line = String::new();
@@ -1266,7 +1325,7 @@ mod tests {
             broker.register_speaker_service("127.0.0.1".parse().unwrap(), Service::AVTransport);
         let probe = async {
             speaker.wait_for_request().await;
-            let status_line = send_notify(callback_port).await;
+            let status_line = send_notify(callback_port, "uuid:stall-test").await;
             let answered_after = started.elapsed();
             speaker.release();
             (status_line, answered_after)

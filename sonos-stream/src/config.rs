@@ -11,10 +11,6 @@ pub(crate) struct BrokerConfig {
     /// Port range for the callback server. The first free port is used.
     pub(crate) callback_port_range: (u16, u16),
 
-    /// How long a registration may go without a UPnP event before it falls back to
-    /// polling.
-    pub(crate) event_timeout: Duration,
-
     /// Interval between polls. Fixed: it does not adapt to how often state changes.
     pub(crate) base_polling_interval: Duration,
 
@@ -24,8 +20,10 @@ pub(crate) struct BrokerConfig {
     /// Maximum number of concurrent polling tasks
     pub(crate) max_concurrent_polls: usize,
 
-    /// How long to wait for a device's first event before calling it firewalled
-    pub(crate) firewall_event_wait_timeout: Duration,
+    /// How long the first NOTIFY may take after a SUBSCRIBE (or resubscribe). Past it
+    /// the subscription falls back to polling, and a device's first subscription marks
+    /// the device firewalled. Silence after the first NOTIFY never triggers polling.
+    pub(crate) first_event_timeout: Duration,
 
     /// Maximum number of registrations allowed
     pub(crate) max_registrations: usize,
@@ -41,11 +39,10 @@ impl Default for BrokerConfig {
     fn default() -> Self {
         Self {
             callback_port_range: (3400, 3500),
-            event_timeout: Duration::from_secs(30),
             base_polling_interval: Duration::from_secs(5),
             max_polling_interval: Duration::from_secs(30),
             max_concurrent_polls: 50,
-            firewall_event_wait_timeout: Duration::from_secs(15),
+            first_event_timeout: Duration::from_secs(15),
             max_registrations: 1000,
             renewal_threshold: Duration::from_secs(300),
         }

@@ -1,7 +1,7 @@
 //! Turns UPnP NOTIFY payloads from the callback server into [`EnrichedEvent`]s.
 //!
 //! Parsing is delegated to sonos-api's event processor. This module adds the
-//! registration context, reports liveness to the event detector and the firewall
+//! registration context, reports delivery to the event detector and the firewall
 //! coordinator, and forwards the result to the broker's event channel.
 
 use std::sync::Arc;
@@ -35,9 +35,9 @@ pub(crate) struct EventProcessor {
     /// Event activity detector.
     ///
     /// The processor is the only place in the crate that knows a UPnP event
-    /// actually arrived, so it owns the job of reporting liveness to the detector.
-    /// Without this the detector's `last_event_time` never advances and every
-    /// registration is wrongly declared dead after `event_timeout`.
+    /// actually arrived, so it owns the job of reporting delivery to the detector.
+    /// Without this no subscription ever confirms its first NOTIFY, and every
+    /// registration is wrongly sent to polling after `first_event_timeout`.
     event_detector: Arc<EventDetector>,
 }
 
@@ -121,7 +121,7 @@ impl EventProcessor {
     ///
     /// Split out of [`Self::process_upnp_notification`] for testability: the SID
     /// lookup needs a subscription created by a real SUBSCRIBE. Everything that was
-    /// historically broken, notably the `EventDetector::record_event` liveness
+    /// historically broken, notably the `EventDetector::record_event` delivery
     /// report, is inside this function and is therefore reachable from unit tests.
     ///
     /// `received_at` is the callback server's arrival instant for this
@@ -137,9 +137,9 @@ impl EventProcessor {
         event_xml: &str,
         received_at: Instant,
     ) -> EventProcessingResult<()> {
-        // Report liveness to the event detector. This suppresses the false
-        // "UPnP is dead" timeout and, if polling fallback is currently active for
-        // this registration, triggers a request to stop polling.
+        // Report delivery to the event detector. This confirms the subscription
+        // works, so it is never sent to polling for want of a first NOTIFY, and, if
+        // polling fallback is active for this registration, stops it.
         self.event_detector.record_event(registration_id).await;
 
         self.firewall_coordinator
@@ -273,8 +273,8 @@ mod tests {
         </e:propertyset>"#;
 
     /// Regression test for the headline defect: `EventDetector::record_event` had no
-    /// production caller, so `last_event_time` never advanced and every registration
-    /// was declared timed out — activating polling on top of working UPnP events.
+    /// production caller, so no event was ever recorded and every registration was
+    /// declared timed out — activating polling on top of working UPnP events.
     ///
     /// This drives the real notification-handling path with a real UPnP event body,
     /// so deleting the `record_event` call from that path fails the test. The
@@ -293,7 +293,7 @@ mod tests {
             .register_subscription(registration_id, pair.clone())
             .await;
         detector
-            .mark_polling_active(registration_id, PollingReason::EventTimeout)
+            .mark_polling_active(registration_id, PollingReason::NoFirstEvent)
             .await;
 
         // A UPnP notification arrives and is processed for real.
