@@ -903,4 +903,47 @@ mod tests {
         );
         drop(manager);
     }
+
+    /// Dropping every holder and the manager together still unsubscribes, and the
+    /// worker then exits: the event receiver disconnects. The UNSUBSCRIBEs go out
+    /// together from the registrations' tasks, not one after another on the worker's
+    /// thread (which is what dropping a live subscription does), so two slow ones
+    /// take the time of one.
+    #[test]
+    fn test_drop_unsubscribes_and_exits() {
+        const SLOW: Duration = Duration::from_millis(400);
+        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let mut script = Script::new(&["uuid:av", "uuid:rc"], 1800, RenewReply::Grant(1800));
+        script.slow_unsubscribe = SLOW;
+        let speaker = speaker_or_skip!(script);
+        let (manager, events) = fast_manager(Arc::new(OrderingRegistry::default()));
+        let av = watch_on(&manager, Service::AVTransport);
+        let rc = watch_on(&manager, Service::RenderingControl);
+        assert!(eventually(|| speaker.requests().len() == 2));
+
+        let dropped = std::time::Instant::now();
+        drop((av, rc, manager));
+        let deadline = std::time::Instant::now() + PATIENCE;
+        loop {
+            match events.recv_timeout(Duration::from_millis(20)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the worker never exited"
+                ),
+            }
+        }
+        let mut unsubscribed: Vec<_> = speaker
+            .requests()
+            .into_iter()
+            .filter(|r| r.starts_with("UNSUBSCRIBE"))
+            .collect();
+        unsubscribed.sort();
+        assert_eq!(unsubscribed, ["UNSUBSCRIBE uuid:av", "UNSUBSCRIBE uuid:rc"]);
+        assert!(
+            dropped.elapsed() < SLOW * 2,
+            "shutdown took {:?}: the UNSUBSCRIBEs ran one after another",
+            dropped.elapsed()
+        );
+    }
 }
