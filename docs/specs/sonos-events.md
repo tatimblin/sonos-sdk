@@ -80,7 +80,13 @@ stream of `EnrichedEvent`s.
 - [x] Invalid NOTIFYs are rejected with the right status; oversized bodies before being buffered
 - [x] The pending-event buffer cannot grow without bound from unrecognised SIDs
 - [x] Non-ASCII event payloads never panic the request handler
-- [x] Dropping the broker stops every task it started and shuts the callback server down
+- [x] A registration whose SUBSCRIBE fails polls meanwhile, and retries the SUBSCRIBE with
+      backoff until it succeeds
+- [x] Until it is closed, a registration is always subscribing, subscribed or polling
+      (checked over every sequence of up to five inputs)
+- [x] A SUBSCRIBE that never answers holds up no other registration and no NOTIFY
+- [x] Dropping the manager and every guard unsubscribes every registration, stops the worker
+      and ends the receiver
 
 ---
 
@@ -94,30 +100,27 @@ stream of `EnrichedEvent`s.
         ▼                                                         ▲
  ┌──────────────────────────── SonosEventManager ─────────────────┼──────────┐
  │ sublease::Pool<SonosTransport>  key (IpAddr, Service), grace 50 ms,       │
- │   default timer thread, on_error -> tracing                    │          │
+ │   timer: Clock's ManualTimer (driven by the worker), on_error -> tracing  │
  │     │ subscribe / unsubscribe (under the pool lock: enqueue only)          │
  │     ▼                                                          │          │
- │ SonosTransport ── Command ──▶ tokio unbounded channel          │          │
- │   (+ WatchRegistry::unregister_watches_for_service on unsub)   │          │
+ │ SonosTransport ── Command ──▶ tokio unbounded channel ◀── Nudge from      │
+ │   (+ WatchRegistry::unregister_watches_for_service on unsub)   WatchGuard::drop
  └──────────────────────────────────┬─────────────────────────────┼──────────┘
                                     ▼                             │
- ┌──────────── worker thread: one current-thread Tokio runtime ───┼──────────┐
- │ run_event_loop: one command at a time                          │          │
- │   Subscribe   -> EventBroker::register_speaker_service         │          │
- │   Unsubscribe -> EventBroker::unregister_speaker_service       │          │
+ ┌──────── thread "sonos-events": one current-thread Tokio runtime ┼─────────┐
+ │ worker loop (src/worker.rs), one select! over:                 │          │
+ │   commands     Subscribe   -> spawn a registration task       │          │
+ │                Unsubscribe -> ToTask::Close                    │          │
+ │   task msgs    Bind / Unbind SID, Silent device, Finished      │          │
+ │   NOTIFYs      SID -> (ip, service) -> ToTask::Notify          │          │
+ │   lease timer  Clock::timer.fire_due(): grace-period teardowns │          │
  │                                                                │          │
- │ EventBroker                                                    │          │
- │  ├─ SpeakerServiceRegistry    (RegistrationId <-> (ip, service))          │
- │  ├─ SubscriptionManager       (SUBSCRIBE/RENEW/UNSUBSCRIBE, resubscribe)  │
- │  ├─ CallbackServer (axum) ─▶ EventRouter ─▶ NotificationPayload ─┐        │
- │  ├─ EventProcessor task  ◀──────────────────────────────────────┘        │
- │  │     record_event / on_event_received, parse, enrich ───────────┤       │
- │  ├─ FirewallDetectionCoordinator (per device, cached)              │       │
- │  ├─ EventDetector (per registration: first NOTIFY, lost, polling)  │       │
- │  │     PollingRequest ─▶ polling-request task ─▶ PollingScheduler   │       │
- │  ├─ PollingScheduler ─▶ PollingTask per registration ──────────────┤       │
- │  └─ renewal loop task                                              │       │
- │                                         std::sync::mpsc::Sender<EnrichedEvent>
+ │ CallbackServer (axum) ─▶ EventRouter ─▶ NotificationPayload ─▶ worker     │
+ │                                                                │          │
+ │ registration task, one per (ip, service)  src/registration/task.rs        │
+ │   Machine::handle(Input, now) -> Vec<Action>                   │          │
+ │   parse NOTIFY / diff poll ─▶ EnrichedEvent ───────────────────┘          │
+ │                              std::sync::mpsc::Sender<EnrichedEvent>       │
  │ tokio blocking pool: every GENA call and every poll (ureq is blocking)     │
  └────────────────────────────────────────────────────────────────────────────┘
         ▲ NOTIFY (HTTP, port 3400-3500)        │ SUBSCRIBE/RENEW/UNSUBSCRIBE, polls (port 1400)
@@ -125,28 +128,38 @@ stream of `EnrichedEvent`s.
                          Sonos speakers on the LAN
 ```
 
-**Threads.** The caller's threads take the pool lock and enqueue commands; nothing else.
-`sublease`'s timer thread runs grace-period teardowns, deliberately not on the worker runtime
-so teardown timing does not depend on the broker's health. The worker thread runs the runtime,
-whose tasks are the callback server, the UPnP processing task, the polling-request task, the
-event detector's monitor, the renewal loop, the firewall coordinator's monitor, one task per
-active poll, and the command loop itself. Tokio's blocking pool runs every blocking SOAP call.
-The consumer (`sonos-state`'s event worker, a `std::thread`) blocks on the receiver.
+**Threads.** The caller's threads take the pool lock and enqueue commands; a dropped
+`WatchGuard` also syncs the pool's clock and sends a `Nudge`. The worker thread, named
+`sonos-events`, runs the runtime: the callback server's serve task, the worker loop, one task
+per registration, and one short-lived task per poll. Grace-period teardowns run on the worker
+thread too, when its loop fires the pool's `ManualTimer`, so there is no timer thread. Tokio's
+blocking pool runs every blocking SOAP call. The consumer (`sonos-state`'s event worker, a
+`std::thread`) blocks on the receiver.
 
 **Design Rationale.** Everything that touches the network lives on one runtime owned by one
 thread, so the sync callers above never see a runtime, an `.await` or a runtime handle. The
 command channel is the only way in, and it is unbounded, so the sync side's `send` never blocks
-and can run under the pool's lock. Events go out on a `std::sync::mpsc` channel that the
-broker's tasks send to directly: `send` on it never blocks, so runtime tasks can call it, and
-the consumer is a plain thread. Events therefore never wait behind a command: the command loop
-awaits network I/O for one command at a time, while the broker's own tasks keep producing
-events.
+and can run under the pool's lock. The worker never awaits network I/O: it spawns and closes
+registration tasks, routes NOTIFYs to them by SID, and fires teardowns. Each registration's
+task owns its subscription, its renewals and its polling fallback, so nothing about a
+registration is shared or locked, and a slow speaker holds up only its own task. The decisions
+are made by a pure state machine (`src/registration/machine.rs`) that does no I/O and reads no
+clock, so every transition is tested as a table. Events go out on a `std::sync::mpsc` channel
+that each task sends to directly: `send` on it never blocks, so runtime tasks can call it, and
+the consumer is a plain thread.
 
 These were three crates (`callback-server`, `sonos-stream`, `sonos-event-manager`) until
-0.12.x. The split put a public API at each boundary that had exactly one caller, and a second
-event channel plus a forwarding task between the broker and the consumer. Merged, the boundary
-APIs are crate-private, the broker sends straight to the consumer's `Sender`, and the public
-surface is the eight types `sonos-state` names.
+0.13.0. The split put a public API at each boundary that had exactly one caller, and a second
+event channel plus a forwarding task between the producers and the consumer. Merged, the
+boundary APIs are crate-private, the producers send straight to the consumer's `Sender`, and
+the public surface is the eight types `sonos-state` names.
+
+After the merge, the runtime still held an `EventBroker` that wired together a registration
+registry, a subscription manager with a shared renewal loop, an event detector, a per-device
+firewall coordinator and a polling scheduler, each with its own lock and background task, while
+`sublease` ran a timer thread of its own and the worker awaited each command's SUBSCRIBE in
+turn. The state of one registration was spread over four of those structures. They are
+replaced by one state machine and one task per registration, and a worker that only routes.
 
 ### 2.2 Module Structure
 
@@ -155,13 +168,13 @@ src/
 ├── lib.rs                  # The eight public re-exports; EventSender; test helpers
 ├── manager.rs              # SonosEventManager, WatchGuard, WatchRegistry, SonosTransport
 ├── manager_error.rs        # EventManagerError
-├── worker.rs               # Worker thread, its runtime, Command, the command loop
-├── broker.rs               # EventBroker: wires the components, registration, teardown
-├── config.rs               # BrokerConfig: crate-private tunables (tests override them)
-├── error.rs                # Broker, registry, polling, subscription, processing errors
-├── registry.rs             # SpeakerServiceRegistry, RegistrationId, SpeakerServicePair
-├── firewall.rs             # FirewallDetectionCoordinator, FirewallStatus
+├── worker.rs               # Worker thread and loop, Command, Clock, Config
+├── error.rs                # PollingError
 ├── fake_speaker.rs         # #[cfg(test)] scripted speaker on 127.0.0.1:1400
+├── registration/
+│   ├── mod.rs              # RegistrationId
+│   ├── machine.rs          # Machine, Input, Action, Timing: one registration's state
+│   └── task.rs             # The task that runs a Machine and performs its Actions
 ├── callback/
 │   ├── mod.rs
 │   ├── server.rs           # CallbackServer: axum, NOTIFY extractor, address selection
@@ -170,14 +183,9 @@ src/
 ├── events/
 │   ├── mod.rs
 │   ├── types.rs            # EnrichedEvent, EventSource, EventData
-│   └── processor.rs        # EventProcessor: NOTIFY -> EnrichedEvent
-├── subscription/
-│   ├── mod.rs
-│   ├── manager.rs          # SubscriptionManager: GENA calls, renewal, resubscribe
-│   └── event_detector.rs   # EventDetector: when a registration must poll
+│   └── processor.rs        # convert_api_event_data: sonos-api event -> EventData
 └── polling/
     ├── mod.rs
-    ├── scheduler.rs        # PollingScheduler, PollingTask, ShutdownSignal
     └── strategies.rs       # DeviceStatePoller: one sonos-api state::poll per service
 ```
 
@@ -188,12 +196,12 @@ Every module is private. The crate root re-exports exactly the types `sonos-stat
 | `SonosEventManager`, `WatchGuard`, `WatchRegistry` | `manager.rs` |
 | `EventManagerError` | `manager_error.rs` |
 | `EnrichedEvent`, `EventData`, `EventSource` | `events/types.rs` |
-| `RegistrationId` | `registry.rs` |
+| `RegistrationId` | `registration/mod.rs` |
 
-The broker, callback server, router, firewall coordinator, detector, scheduler, poller and the
-broker-side error enums are `pub(crate)`. Keeping them private is what lets rustc's dead-code
-lint report anything only tests reach. `sonos-state` imports sonos-api's state types (for
-example `RenderingControlState`) from `sonos_api` directly; this crate does not re-export them.
+The worker, the registration task and machine, the callback server, router, poller and
+`PollingError` are `pub(crate)`. Keeping them private is what lets rustc's dead-code lint
+report anything only tests reach. `sonos-state` imports sonos-api's state types (for example
+`RenderingControlState`) from `sonos_api` directly; this crate does not re-export them.
 
 ### 2.3 Key Types
 
@@ -203,7 +211,9 @@ example `RenderingControlState`) from `sonos_api` directly; this crate does not 
 pub struct SonosEventManager {
     pool: Pool<SonosTransport>,
     registry: Arc<dyn WatchRegistry>,
-    _worker: JoinHandle<()>,                      // detached, never joined
+    clock: Arc<Clock>,                                  // the pool's timer, shared with the worker
+    commands: tokio_mpsc::UnboundedSender<Command>,     // cloned into each WatchGuard
+    _worker: JoinHandle<()>,                            // detached, never joined
 }
 
 impl SonosEventManager {
@@ -213,18 +223,23 @@ impl SonosEventManager {
 }
 ```
 
-- `new(registry)` is infallible. It creates the command channel and the event channel, spawns
-  the worker (`spawn_event_worker`, `src/worker.rs`), builds the pool, and returns the manager
-  with the event receiver. The worker builds its runtime and broker on its own thread; if either
+- `new(registry)` is infallible. It creates the command channel, the event channel and the
+  `Clock`, spawns the worker (`spawn_event_worker`, `src/worker.rs`) with `Config::default()`,
+  builds the pool on the clock's `ManualTimer`, and returns the manager with the event
+  receiver. The worker builds its runtime and callback server on its own thread; if either
   fails it logs at `error` and exits, its command receiver and event sender drop, every later
   `acquire_watch` that needs a subscribe returns `WorkerDisconnected`, and the receiver ends.
+- `with_config(registry, config)` is the crate-private constructor tests use to pass fast
+  `Timing`.
 - The registry is a constructor argument, so it is in place before any watch can be acquired.
   (It used to be installed afterwards through `set_watch_registry`, which left a window in which
   `acquire_watch` skipped `register_watch`.)
 - The receiver is the one consumer of events, by construction. Iterating it blocks until the
-  next event and ends once every sender is gone (the worker has dropped its broker).
+  next event and ends once every sender is gone (the worker has shut down and its registration
+  tasks have ended).
 
-The manager holds no command sender: the pool's transport owns the only one (§3.5).
+The command channel has three kinds of sender: the pool's transport, the manager, and every
+`WatchGuard`. It closes once all are gone (§3.5).
 
 **Ownership**: `sonos-state` creates it inside `StateManager::start_events`, within
 `OnceLock::get_or_init`, so a `StateManager` builds at most one however many first `watch()`
@@ -240,11 +255,10 @@ The `sublease::Transport` impl, keyed `(IpAddr, Service)`:
 
 Both run under the pool's lock (except the final teardown, below), so they only enqueue: an
 unbounded tokio `send`, never `ureq`, `block_on` or a bounded channel. The network call happens
-later on the worker, which handles commands in FIFO order, so a `Subscribe`/`Unsubscribe` pair
-for one key cannot invert.
-
-The registry slot is an `Arc<OnceLock<..>>` shared by the manager and the transport, because
-the transport is built with the pool and the registry is installed afterwards.
+later, in a registration task. The worker handles commands in FIFO order, so a
+`Subscribe`/`Unsubscribe` pair for one key cannot invert: an `Unsubscribe` closes the running
+task, and a later `Subscribe` for the key spawns a new one while the old one finishes its
+UNSUBSCRIBE.
 
 #### `WatchRegistry` (public trait, `src/manager.rs`)
 
@@ -258,64 +272,35 @@ pub trait WatchRegistry: Send + Sync + 'static {
 Implemented by `StateWatchRegistry` in `sonos-state`. It is a trait so this crate does not
 depend on `sonos-state`.
 
-**Contract**: `unregister_watches_for_service` runs inside the pool's lock, on the timer
-thread. The exception is the final teardown, once the manager and every `WatchGuard` are gone:
-it runs without the lock (nothing is left to race it) on whichever thread dropped the last of
-them. Implementations must be short and non-blocking, must not re-enter the manager, must never
-drop a `WatchGuard` (both take the pool's lock, which is not reentrant), and must tolerate a
-pair they know nothing about. A panic is caught by `sublease`, reported to the error sink and
-costs that one teardown; a hang blocks every later lease and teardown.
+**Contract**: `unregister_watches_for_service` runs inside the pool's lock, on the event
+worker's thread, which fires the pool's timer. The exception is the final teardown, once the
+manager and every `WatchGuard` are gone: it runs without the lock (nothing is left to race it)
+on whichever thread dropped the last of them. Implementations must be short and non-blocking,
+must not re-enter the manager, must never drop a `WatchGuard` (both take the pool's lock, which
+is not reentrant), and must tolerate a pair they know nothing about. A panic is caught by
+`sublease`, reported to the error sink and costs that one teardown; a hang blocks every later
+lease and teardown, and the event worker with them.
 
 #### `WatchGuard` (public, `src/manager.rs`)
 
 ```rust
 #[derive(Debug)]
 #[must_use = "dropping the guard immediately starts the grace period"]
-pub struct WatchGuard { _lease: Lease<SonosTransport> }
+pub struct WatchGuard {
+    lease: Option<Lease<SonosTransport>>,
+    clock: Arc<Clock>,
+    commands: tokio_mpsc::UnboundedSender<Command>,
+}
 ```
 
-One hold on one `(ip, service)` subscription. Dropping it drops its `sublease::Lease`; the last
-drop arms a 50 ms teardown that a re-acquire cancels. The lease keeps the pool's state, and so
-the transport's command sender, alive: the worker runs for as long as any guard does, even after
-the manager is dropped, and events keep reaching the receiver `new()` returned.
-`Debug` shows the lease's key. `Send` (asserted at compile time), not `Clone`. `sonos-state`
+One hold on one `(ip, service)` subscription. `Drop` syncs the clock to now, drops the lease,
+and sends `Command::Nudge`. The last drop for a key arms a 50 ms teardown on the pool's timer
+that a re-acquire cancels; syncing first makes the 50 ms count from the drop rather than from
+whenever the worker last woke, and the nudge wakes the worker, which may be sleeping towards a
+later deadline or none. The guard's command sender keeps the channel open, so the worker runs
+for as long as any guard does, even after the manager is dropped, and events keep reaching the
+receiver `new()` returned. `Send` (asserted at compile time), not `Clone`. `sonos-state`
 re-exports it as `sonos_state::WatchGuard`, which is how `sonos-sdk` names it.
-
-#### `EventBroker` (crate-private, `src/broker.rs`)
-
-```rust
-pub(crate) struct EventBroker {
-    registry: Arc<SpeakerServiceRegistry>,
-    subscription_manager: Arc<SubscriptionManager>,
-    callback_server: CallbackServer,
-    event_router: Arc<EventRouter>,
-    firewall_coordinator: Arc<FirewallDetectionCoordinator>,
-    event_detector: Arc<EventDetector>,
-    polling_scheduler: Arc<PollingScheduler>,
-    background_tasks: Vec<tokio::task::JoinHandle<()>>,
-}
-
-impl EventBroker {
-    pub(crate) async fn new(event_sender: EventSender) -> BrokerResult<Self>;
-    pub(crate) async fn register_speaker_service(&self, ip: IpAddr, service: Service)
-        -> BrokerResult<RegistrationId>;
-    pub(crate) async fn unregister_speaker_service(&self, id: RegistrationId) -> BrokerResult<()>;
-}
-```
-
-The central coordinator. `new` must run inside a Tokio runtime; it calls the private
-`with_config(BrokerConfig::default(), event_sender)`, which only tests call directly.
-`with_config` builds the components in dependency order (the detector before the processor and
-the subscription manager, which both report to it) and starts four background tasks: UPnP
-processing, polling-request processing, the detector's monitor, and the renewal loop.
-
-**Invariants**:
-- Every background task the broker spawns is in `background_tasks` and is aborted on drop (§3.6)
-- Registry, subscription manager, router, detector and scheduler agree about each registration
-  (§5.2)
-
-**Ownership**: created by the worker's command loop on the worker runtime and dropped when that
-loop ends. Nothing else constructs one.
 
 #### `EnrichedEvent` (public, `src/events/types.rs`)
 
@@ -369,19 +354,19 @@ pub enum EventData {
 
 Each `EventData` variant carries a sonos-api *state* struct, not a raw event, so a NOTIFY
 (`into_state()`) and a poll (`state::poll()`) converge on the same shape before they reach the
-consumer. `PartialEq` is what the polling loop's change detection compares (§4.6).
+consumer. `PartialEq` is what a registration's poll change detection compares (§4.6).
 `sonos-state` records `EventSource` per `(ip, service)` to report whether a watch is polling.
 
-#### `RegistrationId` (public, `src/registry.rs`)
+#### `RegistrationId` (public, `src/registration/mod.rs`)
 
 ```rust
 pub struct RegistrationId(u64);
 ```
 
-Identifies one `(speaker_ip, service)` registration in the broker. IDs start at 1 and increase
-monotonically for the broker's lifetime; zero is never issued. `RegistrationId::new` is public
-so `sonos-state` can build events in tests and in `record_test_delivery`; `Display` renders
-`reg-{n}`.
+Identifies one registration task. The worker numbers the tasks it spawns from 1 upward for its
+lifetime (`next_id`, `src/worker.rs`), so a key that is torn down and registered again gets a
+new ID; zero is never issued. `RegistrationId::new` is public so `sonos-state` can build events
+in tests and in `record_test_delivery`; `Display` renders `reg-{n}`.
 
 #### `EventManagerError` (public, `src/manager_error.rs`)
 
@@ -417,7 +402,7 @@ once shutdown completes.
 ```rust
 pub(crate) struct EventRouter {
     state: Arc<RwLock<RouterState>>,
-    event_sender: mpsc::UnboundedSender<NotificationPayload>,   // tokio, to the processor
+    event_sender: mpsc::UnboundedSender<NotificationPayload>,   // tokio, to the worker
 }
 
 struct RouterState {
@@ -449,57 +434,158 @@ channel to its one consumer, so a body is never copied after decoding. `received
 in `route_event` before the router's lock, so waiting on the lock is not counted as part of the
 observation.
 
-#### `FirewallDetectionCoordinator` (crate-private, `src/firewall.rs`)
+#### `Machine`, `Input`, `Action` and `Timing` (crate-private, `src/registration/machine.rs`)
 
 ```rust
-pub(crate) struct FirewallDetectionCoordinator {
-    device_states: Arc<RwLock<HashMap<IpAddr, DeviceFirewallState>>>,
-    event_wait_timeout: Duration,
-    timeout_task: tokio::task::JoinHandle<()>,   // aborted on drop
+pub(crate) struct Machine {
+    timing: Timing,
+    subscription: Subscription,   // None { retry_at } | Pending | Live { .. } | Closed (§5.1)
+    failures: u32,                // consecutive failed SUBSCRIBEs or RENEWs, for the backoff
+    polling: Polling,             // Off | On { next: Option<Instant>, errors }
+    gena_busy: bool,              // a SUBSCRIBE, RENEW or UNSUBSCRIBE is in flight
+    closing: bool,                // Close was handled
 }
 
-pub(crate) enum FirewallStatus { Unknown /* default */, Accessible, Blocked }
+impl Machine {
+    pub(crate) fn new(timing: Timing, now: Instant) -> Self;
+    pub(crate) fn handle(&mut self, input: Input, now: Instant) -> Vec<Action>;
+    pub(crate) fn next_deadline(&self) -> Option<Instant>;
+    pub(crate) fn is_finished(&self) -> bool;
+}
 ```
 
-Methods: `new(event_wait_timeout)` (spawns the timeout monitor, so needs a runtime),
-`on_first_subscription`, `on_event_received`, `is_tracking`, `cancel_detection`,
-`get_device_status`.
+One registration's state, as a pure state machine. `handle` takes an input and the current
+instant and returns the actions to carry out; it does no I/O and reads no clock.
+`next_deadline` is the earliest instant at which a `Tick` has something to do (a SUBSCRIBE
+retry, a RENEW, the first-NOTIFY deadline or a poll), or `None`.
+
+| `Input` | Meaning |
+|---------|---------|
+| `Start { blocked }` | The registration starts. `blocked` is the worker's hint that the device already missed a first NOTIFY (§4.3) |
+| `Subscribed { sid, renew_in }` | A SUBSCRIBE returned this SID; renew after `renew_in` |
+| `SubscribeFailed` | A SUBSCRIBE failed |
+| `Renewed { renew_in }` | A RENEW succeeded |
+| `RenewFailed { gone }` | A RENEW failed; `gone` means the speaker no longer knows the SID (412, or the subscription had expired) |
+| `Unsubscribed` | An UNSUBSCRIBE finished, whatever its result |
+| `Notified { sid }` | A NOTIFY arrived carrying this SID |
+| `Polled` / `PollFailed` | A poll returned the service's state, or failed |
+| `Tick` | The time `next_deadline` reported has come |
+| `Close` | The last holder let go |
+
+| `Action` | Meaning |
+|----------|---------|
+| `Subscribe`, `Renew(sid)`, `Unsubscribe(sid)` | Send that GENA request |
+| `Bind(sid)`, `Unbind(sid)` | Start or stop routing NOTIFYs for the SID to this registration |
+| `Deliver` | Deliver the NOTIFY just reported, as an event |
+| `StartPolling`, `StopPolling` | Polling turns on (forget the last polled state) or off |
+| `Poll` | Read the service's state |
+| `DeliverPolled` | Deliver the state just polled, if it changed |
+| `ReportSilent` | Tell the worker the device missed its first-NOTIFY deadline |
+
+`Timing` holds the tunables; production uses `Timing::default()`:
+
+| Field | Default | Use |
+|-------|---------|-----|
+| `first_notify` | 15 s | How long after a successful SUBSCRIBE the first NOTIFY may take |
+| `poll_interval` | 5 s | Polling interval while polls succeed |
+| `poll_max` | 30 s | Longest polling interval after repeated poll failures |
+| `retry_base` | 2 s | First retry delay after a failed SUBSCRIBE or RENEW |
+| `retry_max` | 150 s | Longest retry delay |
+
+`retry_backoff(n)` is `retry_base * 2^(n-1)`, capped at `retry_max` (2, 4, 8 … 150 s).
+`poll_delay(errors)` is `poll_interval * 2^errors`, capped at `poll_max` and never below
+`poll_interval` (5, 10, 20, then 30 s).
 
 **Invariants**:
-- Each device IP has at most one detection state
-- A detection finishes `Accessible` (an event arrived) or `Blocked` (the wait ran out); there is
-  no error outcome, because detection only waits
-- A finished status is cached for the coordinator's lifetime, unless evicted at the cap
-- At most `MAX_TRACKED_DEVICES` (100) devices are tracked
-- The timeout monitor runs until the coordinator is dropped; its `Drop` aborts it. The task holds
-  only the state map, so nothing else would stop it, and a dropped `JoinHandle` only detaches
+- Until `Close`, the registration is always subscribing (`Pending`), subscribed (`Live`) or
+  polling. `is_covered` (test-only) states it, and `never_held_with_nothing` checks it (§8.2)
+- At most one GENA request is in flight (`gena_busy`), so a RENEW can never race the
+  UNSUBSCRIBE of the same SID, and a SUBSCRIBE retry never overlaps a RENEW
+- After `Close` nothing new starts. A SUBSCRIBE that lands afterwards is UNSUBSCRIBEd at once
+  and never bound. The machine is finished once no GENA request and no poll is in flight
 
-The wait is the broker's `first_event_timeout` (15 s). Caching is unconditional and the cap is a
-constant: a household has at most 32 players.
+**Ownership**: one per registration task, never shared, so it has no lock.
 
-#### `EventDetector` (crate-private, `src/subscription/event_detector.rs`)
+#### Registration task (crate-private, `src/registration/task.rs`)
 
-Owns, per registration, a `MonitoredRegistration`: the current SID's `Delivery` state, the
-pair, `polling_reason: Option<PollingReason>` (`Some` means polling is active and a `Stop` is
-owed), and the polling-start retry state. It sends `PollingRequest { registration_id,
-speaker_service_pair, action: Start | Stop, reason }` on a tokio unbounded channel to the
-broker's polling-request task. §3.4 gives its rules.
+```rust
+pub(crate) async fn run(key: (IpAddr, Service), id: RegistrationId, blocked: bool,
+                        env: Env, inbox: mpsc::UnboundedReceiver<ToTask>);
 
-#### `SubscriptionManager` (crate-private, `src/subscription/manager.rs`)
+pub(crate) enum ToTask { Notify(NotificationPayload), Close }
+pub(crate) enum FromTask {
+    Bind { key: Key, sid: String },
+    Unbind { sid: String },
+    Silent { ip: IpAddr },
+    Finished { key: Key, id: RegistrationId },
+}
+```
 
-Holds the `SonosClient`, the callback URL, the active subscriptions
-(`RegistrationId -> Arc<ManagedSubscriptionWrapper>` behind a tokio `RwLock`), the router and
-the detector, and a `Notify` that wakes the renewal loop when a subscription is added. Each
-`ManagedSubscriptionWrapper` wraps sonos-api's `ManagedSubscription` in an `Arc` (so its
-blocking calls can move to the blocking pool) together with its registration, pair and a private
-`RetryState`. §3.3 gives renewal and resubscribe.
+One Tokio task per `(ip, service)`, spawned by the worker. It owns the `Machine`, the live
+`Arc<ManagedSubscription>`, the last polled `EventData`, a sonos-api `EventProcessor`, and at
+most one GENA request handle and one poll handle. Its loop performs the pending actions, ends
+if the machine is finished, and otherwise waits on whichever comes first: a message in its
+inbox (not read once closing; a closed inbox counts as `Close`), the GENA result, the poll
+result, or `next_deadline` (a `Tick`). It feeds the result to `Machine::handle` with
+`Instant::now()` and goes round again. On exit it sends `FromTask::Finished`.
 
-#### `PollingScheduler` and `PollingTask` (crate-private, `src/polling/scheduler.rs`)
+`Env` is what every task gets from the worker, cloned: the `SonosClient`, the callback URL,
+the shared `DeviceStatePoller`, the consumer's `EventSender`, a sender to the worker, and the
+`Timing`.
 
-`PollingScheduler` holds `active_tasks: RwLock<HashMap<RegistrationId, PollingTask>>`, the
-shared `DeviceStatePoller`, a clone of the `EventSender`, the interval, the backoff cap and the
-concurrency cap. A `PollingTask` is one spawned loop plus its `ShutdownSignal`; dropping it
-aborts the loop. §4.5–4.7.
+| `Action` | What the task does |
+|----------|--------------------|
+| `Subscribe` | `SonosClient::subscribe(ip, service, callback_url)` on `spawn_blocking` |
+| `Renew` | `ManagedSubscription::renew()` on `spawn_blocking`, also reporting whether `expires_at()` has passed |
+| `Unsubscribe` | Takes the subscription and calls `unsubscribe()` on `spawn_blocking`; always reports `Unsubscribed`, since the machine waits for it |
+| `Bind` / `Unbind` | `FromTask::Bind` / `FromTask::Unbind` to the worker |
+| `Deliver` | Parses the pending NOTIFY and sends the event (§3.2) |
+| `StartPolling` / `StopPolling` | Forgets the last polled state / logs |
+| `Poll` | Spawns a task that stamps `Instant::now()` and awaits `DeviceStatePoller::poll` |
+| `DeliverPolled` | Send the poll result `Task::polled` held back, if the state changed since the last one sent |
+| `ReportSilent` | `FromTask::Silent { ip }` to the worker |
+
+A GENA request that panics counts as a failed one (`gena_panicked`), and a poll task that
+panics as `PollFailed`, so the machine never waits on either forever.
+
+#### Worker, `Command`, `Clock` and `Config` (crate-private, `src/worker.rs`)
+
+```rust
+pub(crate) enum Command {
+    Subscribe { ip: IpAddr, service: Service },     // first lease on the key
+    Unsubscribe { ip: IpAddr, service: Service },   // last lease released, grace over
+    Nudge,                                          // a lease was released
+}
+
+pub(crate) struct Clock { pub(crate) timer: ManualTimer, synced: Mutex<Instant> }
+
+pub(crate) struct Config {
+    pub(crate) callback_port_range: (u16, u16),     // (3400, 3500)
+    pub(crate) timing: Timing,                      // Timing::default()
+}
+```
+
+`spawn_event_worker` starts a thread named `sonos-events` (`WORKER_THREAD`) that builds a
+current-thread runtime and runs the worker loop on it. Failing to spawn the thread panics, as
+`std::thread::spawn` does. The loop owns, with no lock:
+
+- the `CallbackServer` and its `EventRouter`;
+- `registrations: HashMap<(IpAddr, Service), Running>`, each holding the task's inbox and ID;
+- `sids: HashMap<String, (IpAddr, Service)>`, the SIDs tasks have bound;
+- `silent: HashSet<IpAddr>`, devices that missed a first-NOTIFY deadline (§4.3);
+- a `JoinSet` of the registration tasks, and the next `RegistrationId`.
+
+`Clock` is the lease pool's clock. The pool runs on a `sublease::ManualTimer` (0.2.1), which
+moves only when told to. `Clock::sync` advances it by the real time since the last sync
+(`advance_silently`, which runs nothing). The worker syncs at the top of every loop pass, reads
+`next_due()`, sleeps until then, syncs again and calls `fire_due()`, which runs the due
+teardowns on the worker thread.
+
+**Invariant**: the worker never awaits network I/O. It awaits only its channels, the timer
+sleep, task joins and, in `Bind`/`Unbind`, the router's lock.
+
+**Shutdown** (§3.6): when the command channel closes it sends `Close` to every registration,
+waits up to `SHUTDOWN_PATIENCE` (2 s) for their UNSUBSCRIBEs, then drops the callback server.
 
 ---
 
@@ -515,14 +601,23 @@ SonosEventManager::acquire_watch                        src/manager.rs
        lease racing a committing teardown -> blocks on the pool lock until
                                unsubscribe (send + unregister) has returned, then subscribes afresh
   2. registry.register_watch(speaker_id, key, service)
-  3. Ok(WatchGuard { _lease })
+  3. Ok(WatchGuard { lease, clock, commands })
         │
         ▼  (worker thread)
-run_event_loop                                          src/worker.rs
-  Command::Subscribe -> EventBroker::register_speaker_service
-                        Ok(id)  -> registration_ids[(ip, service)] = id
-                        Err(e)  -> warn "failed to register speaker service; no events or
-                                   polling for it"
+worker loop                                             src/worker.rs
+  Command::Subscribe -> key already running? debug "already registered", nothing more
+                        warn_if_speaker_unreachable(ip)            (§4.4)
+                        blocked = silent.contains(ip)              (§4.3)
+                        spawn task::run(key, id, blocked, env, inbox)
+        │
+        ▼  (registration task)
+task::run                                               src/registration/task.rs
+  Machine::handle(Start { blocked }) -> [Subscribe] (+ StartPolling if blocked)
+  SUBSCRIBE on spawn_blocking
+    Ok  -> Subscribed { sid, renew_in } -> Bind(sid) -> FromTask::Bind
+             worker: sids[sid] = key, then EventRouter::register(sid)
+           renewal due after renew_in; first-NOTIFY deadline 15 s from now
+    Err -> SubscribeFailed -> StartPolling; SUBSCRIBE retried after retry_backoff (§3.4)
 ```
 
 **The order of 1 and 2 is the one load-bearing rule of the facade.** A teardown unregisters the
@@ -533,60 +628,30 @@ Registering first would leave a live guard and a live subscription whose pair is
 `Subscribe` rolls back completely: nothing is held or registered
 (`test_acquire_with_worker_gone_registers_nothing`).
 
-A `Subscribe` the broker fails to register (the registry is full, or SUBSCRIBE and the polling
-fallback both failed) leaves the lease held with no registration behind it. The worker logs at
-`warn`; the matching `Unsubscribe` later finds no registration and logs at `debug`.
+**There is no failed registration.** Once the worker has the `Subscribe`, a task exists for
+the key until it is closed, and that task is always subscribing, subscribed or polling. A
+SUBSCRIBE that fails polls and is retried (§3.4).
 
-#### `register_speaker_service` (`src/broker.rs`)
+**The SID is mapped before the router learns it.** On `Bind` the worker inserts the SID into
+`sids` and only then calls `EventRouter::register`, which replays any NOTIFY the router
+buffered for that SID. The speaker sends its initial NOTIFY as soon as the subscription exists,
+often before the SUBSCRIBE response has been handled; the router's buffer holds it (§10.5), and
+the replay finds the SID already mapped.
 
-1. **Registry insert.** `SpeakerServiceRegistry::register` returns `(id, was_duplicate)`,
-   deciding the verdict inside the write lock that performs the insert. A duplicate returns the
-   existing ID at once and does nothing else.
-2. **First registration for the device?** `count_for_speaker(ip) <= 1`. If so,
-   `warn_if_speaker_unreachable` (§4.4).
-3. **Firewall detection** starts *before* the SUBSCRIBE, for the device's first registration or
-   for any registration whose device `is_tracking` reports untracked (an earlier detection was
-   cancelled after its SUBSCRIBE failed): the speaker sends its initial NOTIFY as soon as the
-   subscription exists, and detection started later would miss it.
-4. **SUBSCRIBE** via `SubscriptionManager::create_subscription`, on the blocking pool. The
-   wrapper is stored and the renewal loop woken.
-5. **On success**: register the registration with the `EventDetector`, *then* register the SID
-   with the `EventRouter`, then `activate_eager_polling` if the device is already known to be
-   `Blocked` (§4.3). The detector-before-router order matters: the speaker sends its initial
-   NOTIFY at once, and one routed before the detector knew the registration would go unrecorded,
-   leaving a healthy subscription waiting for a first NOTIFY that had already come and gone.
-6. **On a failed SUBSCRIBE**: log at `info` ("UPnP subscription failed; falling back to
-   polling"), cancel the detection this call started (no event can arrive without a
-   subscription, so the timer would blame a firewall that is not there), and start polling. If
-   polling cannot start either (the concurrency cap is full), remove the registration and return
-   `BrokerError::Polling`. Such a registration is never registered with the detector: no UPnP
-   event can arrive to stop its polling, so it polls until unregistered.
+**GENA calls never run on the worker's loop.** `SonosClient` is blocking `ureq`, so every
+SUBSCRIBE, RENEW and UNSUBSCRIBE runs on `tokio::task::spawn_blocking` from its registration
+task, as polls do. The worker only spawns the task and moves on. A request to an unreachable
+speaker therefore holds one blocking-pool thread and its own registration, nothing else; the
+worker used to await each SUBSCRIBE in turn, so one dead speaker delayed every later command.
+`test_stalled_subscribe_does_not_hold_up_another_service` (`src/manager.rs`) stalls the
+AVTransport SUBSCRIBE on the fake speaker and asserts that RenderingControl on the same speaker
+still subscribes, the callback server answers its NOTIFY, and the event arrives within 3 s.
 
-**Why the duplicate short-circuit is load-bearing.** Falling through would SUBSCRIBE again and
-get a **new** SID, and `create_subscription`'s insert would overwrite the wrapper holding the
-old one. The superseded SID would be unnameable by any code path yet stay in the router's active
-set for the process lifetime, and a later unregister would release only the newest. Deciding the
-verdict under the insert's own lock is what makes it race-free: a check-then-register pair in the
-caller would report two concurrent first registrations as both new, and a check after the insert
-would answer `true` for every registration. The facade's refcount means the worker never sends a
-duplicate `Subscribe` for a live key in practice; the broker does not rely on that.
-
-**GENA calls never run on the runtime thread.** `SonosClient` is blocking `ureq`, so every
-SUBSCRIBE, RENEW and UNSUBSCRIBE goes through `run_blocking` (`tokio::task::spawn_blocking`,
-`src/subscription/manager.rs`), as polling does. Run inline, one request to an unreachable
-speaker held the only runtime thread for the SOAP client's full connect or read timeout, and
-because the callback server runs on the same runtime, NOTIFY intake stopped for every speaker.
-For the same reason the subscription map's lock is released before any network call.
-`test_stalled_subscribe_does_not_block_notify_intake` holds a SUBSCRIBE open against a speaker
-on `127.0.0.1:1400` that never answers, and asserts the callback server still answers a NOTIFY
-within 3 s.
-
-**One callback URL.** `subscription_callback_url()` returns `CallbackServer::base_url()`
-verbatim, and the `SubscriptionManager` is built from it. The broker once ran a second
-route-to-8.8.8.8 probe and rebuilt `http://{ip}:{port}` by hand; two derivations can drift, and
-a wrong one hands speakers an address they cannot reach. That failure is silent (events never
-arrive) and misattributed (the detector reads the silence as a firewall).
-`test_base_url_is_reused_not_rebuilt` pins byte equality.
+**One callback URL.** The worker builds `Env::callback_url` from `CallbackServer::base_url()`
+verbatim, and every task's SUBSCRIBE carries it. The broker once ran a second route-to-8.8.8.8
+probe and rebuilt `http://{ip}:{port}` by hand; two derivations can drift, and a wrong one hands
+speakers an address they cannot reach. That failure is silent (events never arrive) and
+misattributed (it looks like a missing first NOTIFY).
 
 ### 3.2 Primary Flow: a NOTIFY becomes an event
 
@@ -597,13 +662,15 @@ Sonos speaker ── NOTIFY ──▶ axum, Router::new().fallback(handle_notify
                           ──▶ EventRouter::route_event                     src/callback/router.rs
                               registered SID -> NotificationPayload on the tokio channel
                               unknown SID    -> pending buffer (replayed by register())
-                          ──▶ EventProcessor::start_upnp_processing        src/events/processor.rs
-                              process_upnp_notification: SID -> subscription (get_subscription_by_sid)
-                              process_notification_for_registration:
-                                EventDetector::record_event(registration)
-                                FirewallDetectionCoordinator::on_event_received(ip)
-                                sonos-api EventProcessor::process_upnp_event + into_state()
-                                EnrichedEvent::observed_at(.., received_at)
+                          ──▶ worker: route_notify                         src/worker.rs
+                              sids[SID] -> key; clear the device's silent mark
+                              ToTask::Notify to the key's task
+                          ──▶ registration task                            src/registration/task.rs
+                              Machine: Notified { sid } -> Deliver if sid is the live SID
+                                                           (+ StopPolling if polling)
+                              sonos-api EventProcessor::process_upnp_event
+                              convert_api_event_data (downcast + into_state)  src/events/processor.rs
+                              EnrichedEvent::observed_at(.., received_at)
                           ──▶ EventSender::send  ──▶  consumer's Receiver (from new())
 ```
 
@@ -631,126 +698,92 @@ Sonos speaker ── NOTIFY ──▶ axum, Router::new().fallback(handle_notify
    sweep and the cap check. The handler answers **200 OK** either way: a 404 could make the
    speaker cancel the subscription, and a buffered event is accepted, not rejected. A send to a
    closed channel is ignored (shutdown).
-7. **Process.** The processor task looks the SID up across active subscriptions. An unknown SID
-   (a subscription just removed) is dropped at `debug`. Otherwise
-   `process_notification_for_registration` reports delivery to the detector — this is what
-   confirms a subscription works, so it is never sent to polling for want of a first NOTIFY —
-   reports the event to the firewall coordinator, parses with sonos-api, converts with
-   `into_state()` (one `downcast` per `Service`), stamps the event with `received_at`, and sends
-   it. A parse failure is logged at `warn` and the event dropped; a closed receiver at `debug`.
-
-**Why `record_event` is load-bearing.** Without it no registration ever leaves
-`AwaitingFirstEvent`, so *every* registration is sent to polling after `first_event_timeout` on
-top of working UPnP events, and with no `Stop` ever constructed it never stops. Any refactor
-that moves event handling must keep this call. `test_processor_records_event_with_detector`
-drives `process_notification_for_registration` — the real path — with a real event body; a
-test calling a thin delegator would not catch the call's deletion.
+7. **Route to the registration.** The worker looks the SID up in `sids`. A SID no task has
+   bound is dropped at `debug` ("NOTIFY for an unbound SID dropped"). Otherwise the worker
+   clears the device's silent mark (§4.3) and forwards the payload to the task for the key.
+   Between a `Close` and the task's `Unbind` the key is no longer in `registrations`, so a
+   NOTIFY in that window is dropped.
+8. **Process.** The task hands its machine `Notified { sid }`. Only a NOTIFY on the live SID
+   produces `Deliver`; one for any other SID (the old SID after a resubscribe, say) is ignored.
+   The first NOTIFY on a SID marks it heard, which is what keeps the registration off polling
+   however long the speaker is then idle, and stops polling if it was on. `Deliver` parses the
+   body with sonos-api's `EventProcessor`, converts it with `convert_api_event_data` (one
+   `downcast` per `Service`, then `into_state()`), stamps the event with `received_at`, and
+   sends it. A parse failure is logged at `warn` ("unparsable NOTIFY dropped") and the event
+   dropped; a closed receiver is ignored.
 
 ### 3.3 Secondary Flow: renewal and resubscribe
 
-**Renewal is scheduled from each subscription's grant.** A subscription is due once half the
-timeout the device granted has passed (sonos-api's `ManagedSubscription`; 900 s into the default
-1800 s grant). The renewal loop (`spawn_subscription_renewal`, `src/broker.rs`) does not tick on
-a fixed interval. Each pass calls `check_renewals`, then asks `next_renewal_due_in` for the
-earliest due time and sleeps that long, clamped by `renewal_check_wait`:
+**Renewal is scheduled from each subscription's grant.** After every SUBSCRIBE and RENEW the
+task reads `ManagedSubscription::renewal_due_in()` from sonos-api, which is due once half the
+granted timeout has passed (900 s into the default 1800 s grant), and hands it to the machine
+as `renew_in`. Each registration keeps its own `renew_at` and renews on a `Tick`; there is no
+shared renewal loop and so no floor or ceiling on its sleep. A short grant is renewed at half
+its length (`a_short_grant_renews_at_half_its_length`).
 
-- the **ceiling** is `renewal_threshold / 2` (150 s by default), also the wait when there are no
-  subscriptions;
-- the **floor** is `RENEWAL_CHECK_FLOOR`, 2 s, so the loop never spins. A grant shorter than
-  about twice the floor can expire before it is renewed; Sonos grants what was asked for;
-- a ceiling below the floor is raised to it rather than panicking in `clamp`.
+**Renewals are independent.** Each registration sends its own RENEW from its own task, so N
+unreachable speakers cost N blocking-pool threads waiting in parallel, not N timeouts in turn.
+Within one registration only one GENA request is in flight at a time.
 
-The sleep is also cut short when `create_subscription` adds a subscription (the manager's
-`subscription_added` `Notify`). Without that, a short grant created while the loop slept would
-not be seen until the ceiling, by which time it had expired. `notify_one` keeps a permit, so a
-subscription added while a check is running wakes the next sleep at once. A loop ticking every
-150 s against a fixed 300 s margin would let a device granting less than about 300 s see its
-subscription lapse between ticks, or renew it on every tick.
+**Failed renewals back off.** A RENEW that fails for any reason but a forgotten SID
+(`RenewFailed { gone: false }`) reschedules the RENEW `retry_backoff(failures)` later: 2 s,
+doubling, capped at 150 s. It does not poll: the subscription may well still be live
+(`a_failed_renewal_backs_off_without_polling`, in both the machine and the task tests). A
+successful RENEW or SUBSCRIBE resets the failure count.
 
-**Renewals run concurrently.** `check_renewals` collects the due wrappers under the read lock,
-releases it, and runs their RENEWs on a `JoinSet`: N unreachable subscriptions cost one timeout,
-not N.
+**A dead SID is replaced at once.** A speaker that has forgotten a SID (it rebooted, or the
+host slept past the grant) answers every RENEW with `412 Precondition Failed`, so retrying can
+never succeed. The task reports `gone` when the RENEW error matches `is_precondition_failed`,
+or when the subscription's `expires_at()` has passed. The 412 reaches this crate only as text
+inside `ApiError::NetworkError`, so `is_precondition_failed` matches `HTTP 412` not followed by
+another digit; a typed variant on either upstream enum would be a semver break. On `gone`:
 
-**Failed renewals back off.** A subscription whose RENEW failed stays due, so the loop would
-otherwise retry an unreachable speaker every 2 s. Each wrapper's `RetryState` records the
-failure and sets the earliest next attempt to `retry_backoff(failures)` from now: 2 s, doubling,
-capped at 150 s (`RETRY_BACKOFF_BASE`, `RETRY_BACKOFF_MAX`). `check_renewals` skips a wrapper
-inside its backoff (`ready_to_renew`), and `next_renewal_due_in` counts it from the end of the
-backoff (`next_attempt_in`), so the loop sleeps instead of waking at the floor. A successful
-RENEW resets the state; a replacement wrapper starts fresh. Polling covers the speaker while it
-is unreachable, so the slower retry costs only how soon events resume, at most 150 s.
+- the task logs at `warn` ("subscription lost; resubscribing") and sends a best-effort
+  UNSUBSCRIBE for the old subscription on the blocking pool. It is not tracked as the GENA
+  request; doing it also marks the old `ManagedSubscription` inactive, so dropping it later
+  sends nothing;
+- the machine emits `Unbind(old_sid)` and `Subscribe`, and the subscription becomes `Pending`;
+- the new SID is bound on `Subscribed` and re-arms the first-NOTIFY deadline, because a working
+  old SID says nothing about the new one (`resubscribing_rearms_the_first_notify_check`);
+- polling starts only if that SUBSCRIBE fails (`a_failed_resubscribe_polls`), and the
+  SUBSCRIBE is then retried with backoff like any failed one.
 
-**A dead SID is replaced, not retried forever.** A speaker that has forgotten a SID answers
-every RENEW with `412 Precondition Failed`, so retrying can never succeed. A RENEW that fails
-with 412, or fails after the subscription has expired, triggers a resubscribe
-(`renewal_failure_action`); any other failure is retried once its backoff ends. The 412 reaches
-this crate only as text inside `ApiError::NetworkError`, so `is_precondition_failed` matches
-`HTTP 412` not followed by another digit; a typed variant on either upstream enum would be a
-semver break. `replace_subscription`:
-
-- runs the fresh SUBSCRIBE through `run_blocking` with no lock held;
-- under the map's write lock, swaps the new wrapper in only if the registration still holds the
-  *old* one (`Arc::ptr_eq`). If it was removed or replaced while the SUBSCRIBE was in flight,
-  the new SID is UNSUBSCRIBEd on the blocking pool instead and the call reports
-  `ResubscribeOutcome::Gone`;
-- still under that lock, calls `EventDetector::resubscribed` (re-arming the first-NOTIFY check),
-  *then* registers the new SID with the router and unregisters the old one. Re-arming after
-  routing would race the new SID's initial NOTIFY, which arrives within about 100 ms, and
-  overwrite it. Swapping the router under the map lock means a concurrent `remove_subscription`
-  either runs first (no swap happens) or sees and releases the new SID; `remove_subscription`
-  therefore unregisters the SID it actually removed, as well as the one the broker read
-  beforehand;
-- UNSUBSCRIBEs the old wrapper, best effort. `ManagedSubscription::unsubscribe` marks it
-  inactive before any I/O, so its `Drop` never sends a blocking UNSUBSCRIBE from the runtime;
-- logs at `warn`, once per resubscribe, with ip, service, old and new SID.
-
-Resubscribes run concurrently on a second `JoinSet`, which is why `check_renewals` takes
-`self: &Arc<Self>`: each task holds its own `Arc<SubscriptionManager>`. The same registration is
-never resubscribed twice at once: each registration has one wrapper, and the renewal loop awaits
-each `check_renewals` before the next. A successful resubscribe counts as a renewal in the
-returned count.
-
-A failed resubscribe calls `EventDetector::subscription_lost` (polling starts on the detector's
-next check), is logged at `debug`, and is retried once its backoff ends, because the dead SID
-stays in place and its next RENEW fails the same way.
-
-The subscription manager holds the router (`with_event_router`) and the detector
-(`with_event_detector`) because only it knows when a SID changes or a subscription is lost;
-silence alone tells the detector nothing (§3.4).
+`a_forgotten_sid_is_resubscribed` drives this against the fake speaker: a 412 to the RENEW, a
+second SUBSCRIBE, the new SID bound in place of the old, and no polling.
 
 ### 3.4 Secondary Flow: polling fallback (start and stop)
 
 ```
- no first NOTIFY within first_event_timeout  ─┐
- subscription lost (resubscribe failed)       ├─▶ EventDetector::check ─▶ PollingRequest{Start}
- device known Blocked (at registration)  ─────┼─▶ activate_eager_polling ─▶ start + mark_polling_active
- SUBSCRIBE failed (at registration)  ─────────┴─▶ PollingScheduler::start_polling (irreversible)
+ Start { blocked: true }  (the worker's silent hint) ──┐
+ SUBSCRIBE failed (first, retry or resubscribe) ───────┼─▶ Action::StartPolling
+ no NOTIFY on the live SID by its first-NOTIFY deadline┘     (+ ReportSilent, for this one)
                                                         │
                                                         ▼
-                                         PollingTask::polling_loop ─▶ DeviceStatePoller::poll
-                                                        │  state differs from last poll?
+            Tick at the next poll ─▶ Action::Poll ─▶ DeviceStatePoller::poll (spawn_blocking)
+                                                        │  state differs from the last poll?
                                                         ▼
                                          EnrichedEvent { PollingDetection } ─▶ EventSender
- any NOTIFY for the registration ─▶ record_event ─▶ PollingRequest{Stop} ─▶ stop_polling
+ NOTIFY on the live SID ─▶ Notified ─▶ Deliver + StopPolling
 ```
 
 **The rule: poll only on hard evidence that events cannot be delivered.** A Sonos speaker sends a
 NOTIFY only when state changes, so a healthy idle speaker is silent for as long as nothing
-happens. The detector once switched a registration to polling after 30 s without a NOTIFY; in a
-live run against six speakers every one of them polled every 5 s from about 40 s after startup
-(some 72 extra SOAP calls a minute) and flapped back to events on each change. Each registration
-now carries a private `Delivery` state for its *current* SID:
+happens. An earlier detector switched a registration to polling after 30 s without a NOTIFY; in
+a live run against six speakers every one of them polled every 5 s from about 40 s after
+startup (some 72 extra SOAP calls a minute) and flapped back to events on each change. The
+machine tracks, per SID, whether its first NOTIFY has arrived (`Heard`):
 
-| `Delivery` | Set by | Polling due |
-|------------|--------|-------------|
-| `AwaitingFirstEvent(since)` | `register_subscription` (registration), `resubscribed` (new SID) | once `first_event_timeout` (15 s) has passed since `since` → `NoFirstEvent` |
-| `Confirmed` | `record_event` (any NOTIFY) | never: silence from here is idleness |
-| `Lost` | `subscription_lost` (resubscribe failed) | at once → `SubscriptionLost` |
+| State | Set by | Polling |
+|-------|--------|---------|
+| `Live`, `Heard::Waiting { deadline }` | `Subscribed` (every new SID) | At `deadline` (15 s after the SUBSCRIBE returned), if not already polling: `ReportSilent` and `StartPolling` |
+| `Live`, `Heard::Yes` | `Notified` on the live SID | Never for silence (`idle_after_the_first_notify_never_polls`) |
+| `None { retry_at }` | `SubscribeFailed` | At once; the SUBSCRIBE is retried at `retry_at` |
+| `Pending` | `Start`, a retry, or a `gone` RENEW | Unchanged |
 
 UPnP sends an initial NOTIFY with the full state right after every SUBSCRIBE; in the live run
 each arrived within about 100 ms. A SID with none after 15 s cannot deliver events: a firewall,
-or a callback URL the speaker cannot reach. A successful resubscribe issues a new SID and re-arms
-`AwaitingFirstEvent`, because a working old SID says nothing about the new one.
+or a callback URL the speaker cannot reach. Polling then starts, and the subscription is kept:
+renewals go on, and its first NOTIFY, however late, stops polling.
 
 The cost: a speaker that silently stops delivering after its first NOTIFY is not noticed until
 something else reveals it. For a reboot that is the next RENEW, due at half the grant (15 minutes
@@ -758,144 +791,103 @@ into the default 30): it is answered 412, and the resubscribe re-arms the check.
 server is never noticed (§14.1). Polling every idle speaker to cover those cases is what this
 rule removed.
 
-`PollingReason` is crate-private: `FirewallBlocked`, `NoFirstEvent`, `SubscriptionLost`.
+**Entering polling.** `start_polling` does nothing if polling is already on, so the three
+triggers never stack. The first poll goes out one `poll_interval` (5 s) after polling starts.
+`StartPolling` makes the task forget the last polled state, so the first poll of each run is
+delivered even if it matches what an earlier run last saw.
 
-**Entering polling.** `polling_reason` is set to `Some(..)` in exactly two places, and setting
-it is what suppresses duplicate `Start`s:
-- `EventDetector::check`, run by `start_monitoring`'s task every `first_event_timeout / 3` (at
-  least 1 s), for each registration whose `Delivery` makes polling due. It decides and marks
-  under one write lock, so a request is never sent twice;
-- `mark_polling_active`, called by `activate_eager_polling` after a firewall-driven start
-  (`FirewallBlocked`).
+**A failed SUBSCRIBE is retried until it succeeds (L7).** `SubscribeFailed` turns polling on
+and schedules the next SUBSCRIBE `retry_backoff(failures)` later: 2, 4, 8 … 150 s, for as long
+as the registration lives. A SUBSCRIBE that then succeeds leaves polling on until its first
+NOTIFY proves events work. A speaker that was unreachable when first watched therefore moves
+back to events once it answers (`a_failed_subscribe_polls_and_is_retried_until_events_flow`,
+`a_refused_subscribe_polls_then_retries_into_events`). Before, a failed first SUBSCRIBE polled
+for the life of the registration with no way back to events.
 
-It is deliberately *not* set when the SUBSCRIBE failed: that registration has no detector entry
-at all (§3.1 step 6).
+**Leaving polling.** Only a NOTIFY on the live SID stops polling (`a_notify_stops_polling`);
+one on another SID does not (`a_notify_on_another_sid_is_ignored`). A poll result that
+lands after polling stopped is dropped: the task holds each result until the machine answers
+`Polled` with `DeliverPolled`, which it does only while polling is on
+(`a_poll_that_lands_after_events_resume_is_dropped`).
 
-**Leaving polling.** `record_event`, called for every NOTIFY:
-1. sets `Delivery::Confirmed`, which is the only thing that keeps the check from sending a
-   healthy subscription to polling once its first-NOTIFY wait is over;
-2. clears any polling-start backoff;
-3. if `polling_reason` is `Some`, takes it and sends `PollingRequest{Stop}` carrying the original
-   reason. The request is built under the lock and sent after releasing it.
+**Polling never gives up (L2).** A failed poll (`debug`, "poll failed; backing off") schedules
+the next one `poll_delay(errors)` later: 10, 20, then 30 s. A successful poll resets it to 5 s.
+There is no cap on how many registrations poll at once: each polls from its own task.
 
-The polling-request task handles `Stop` with `PollingScheduler::stop_polling` and logs at `info`
-("UPnP events resumed; polling stopped").
+### 3.5 Secondary Flow: release, close and teardown
 
-**Requests are handled in order on one task** (`spawn_polling_request_processing`): concurrent
-handling could apply a `Start` and a `Stop` for one registration out of order.
+**Release.** `WatchGuard::drop` syncs the clock, drops the lease and sends `Nudge`. On the last
+lease for a key `sublease` schedules a teardown 50 ms out on the `ManualTimer`. The nudge wakes
+the worker, which reads `next_due()`, sleeps until then, syncs the clock and calls `fire_due()`.
+On the worker thread, under the pool's lock, `SonosTransport::unsubscribe` enqueues
+`Command::Unsubscribe` and clears the watched set for the service. A lease taken within the
+50 ms cancels the teardown. `test_grace_teardown_runs_on_the_worker_thread` asserts the
+registry's unregister runs on the `sonos-events` thread and not before the grace period.
 
-**Stopping is prompt, and does not block unrelated callers.**
+**Close.** On `Command::Unsubscribe` the worker removes the key from `registrations` and sends
+the task `ToTask::Close`. The machine:
 
-1. *Shutdown is signalled, not just flagged.* `ShutdownSignal` is an `AtomicBool` plus a
-   `tokio::sync::Notify`, and every sleep in the loop goes through `sleep_or_shutdown`, a biased
-   `select!` over the notify and the sleep. Reading a flag only at the top of the loop made a
-   stop wait out the interval (5 s), a full poll (several sequential SOAP calls, each with a 5 s
-   connect / 10 s read timeout) and the error backoff (up to 30 s): over a minute against an
-   unreachable speaker. Now only the in-flight poll delays shutdown. `notify_one` rather than
-   `notify_waiters` is deliberate: the latter is lost when no task is parked at that instant, so
-   a stop issued mid-poll would let the *next* sleep run to completion.
-2. *`stop_polling` does not hold `active_tasks` across the await.* `remove` takes the task out
-   of the map first, so the write guard would protect nothing during `shutdown().await` while
-   blocking every other accessor — `start_polling` for unrelated registrations included — and,
-   since requests are handled by one task, every queued `Start`/`Stop` behind it. Releasing the
-   guard is safe because the map no longer references the task; a racing `start_polling` for the
-   same registration sees "not polling" and spawns a fresh task.
+1. emits `StopPolling` if polling, and schedules no further poll;
+2. if no GENA request is in flight, emits `Unbind` and `Unsubscribe` for the live SID, if any;
+3. otherwise waits for the request: a SUBSCRIBE that lands is UNSUBSCRIBEd at once and never
+   bound; a RENEW, or a SUBSCRIBE that failed, triggers step 2 when it returns
+   (`close_during_subscribe_unsubscribes_what_lands`, `close_during_renewal_waits_for_it`,
+   `close_waits_out_a_stalled_subscribe`);
+4. waits for a poll in flight and drops its result
+   (`close_waits_for_a_poll_in_flight_and_drops_it`).
 
-**Staleness rule for queued `Start`s.** A `Stop` must still await the in-flight poll, which
-against an unreachable speaker is seconds, so the queue can fall behind. A `Start` queued behind
-it can drain after its registration was unregistered. `start_polling` validates only "already
-polling" and the cap, so it would spawn a task for a registration that exists nowhere, and
-nothing could stop it: no subscription means no NOTIFY, the detector has no entry, and
-`unregister_speaker_service` returns `NotFound` before reaching the scheduler. Only dropping the
-broker would reap it. `handle_polling_request` therefore re-checks `registry.get_pair(..)`
-immediately before starting and drops stale requests at `debug`.
+The task stops reading its inbox once closing, so later NOTIFYs are dropped. It ends once
+nothing is in flight and sends `Finished`. A failed UNSUBSCRIBE is logged at `debug` and
+forgotten: the speaker drops the subscription when it expires. A new `Subscribe` for the same
+key while the old task is still closing spawns a new task with a new `RegistrationId`; the two
+do not share anything. `test_closed_registration_falls_silent` asserts that a closed
+registration sends no more SUBSCRIBE retries or polls.
 
-**Failure handling.** If a requested `Start` fails (in practice, the cap is full), the handler
-calls `EventDetector::polling_start_failed`. It clears `polling_reason`; left set, it would
-suppress the check for the registration forever. It also backs the next attempt off:
-`polling_retry_backoff` is one `first_event_timeout`, doubling, capped at
-`MAX_POLLING_RETRY_BACKOFF` (600 s), because without the delay a full cap was re-requested on
-every check for every registration over it. The first failure of a run logs at `error` and the
-retries at `debug`. A successful start (`polling_started`) or any NOTIFY ends the run. A
-successful start logs at `info` ("UPnP events unavailable; polling instead", with the reason).
+**Dropping the manager.** There is no `Drop` impl and no shutdown command. The command channel
+closes when its last sender goes: the manager's, every guard's, and the pool transport's, which
+is freed with the pool's state once the manager and every guard are gone. Freeing it first
+tears down every key still in its grace period, enqueuing an `Unsubscribe` and calling the
+registry for each, on whichever thread dropped last, and only then drops the sender. The worker
+receives buffered commands before it sees the channel close, so those teardowns close their
+registrations (`test_drop_tears_down_keys_in_grace`).
 
-### 3.5 Secondary Flow: release, unregister and teardown of the facade
+If the consumer drops its receiver first, the tasks' sends fail and are ignored. Registrations
+keep running until they are closed.
 
-**Release.** `WatchGuard::drop` drops the lease. On the last one `sublease` arms a 50 ms
-deadline; its timer thread then calls `SonosTransport::unsubscribe` under the pool lock, which
-enqueues `Unsubscribe` and clears the watched set for the service.
+### 3.6 Secondary Flow: worker shutdown
 
-**Unregister** (`EventBroker::unregister_speaker_service`). The worker looks the registration ID
-up in its `(ip, service)` map and calls the broker, which reads the subscription's SID *before*
-anything removes it (it is needed to release the router) and passes it to
-`teardown_registration`, which:
+When the command channel closes the worker loop ends, and the worker:
 
-1. stops polling (`stop_polling`);
-2. removes the subscription (`remove_subscription`: drops it from the map, unregisters the SID it
-   removed from the router, UNSUBSCRIBEs on the blocking pool). A failure here is `debug`:
-   normal when the speaker is gone or the registration only ever polled;
-3. releases the SID it was given from the router, unconditionally — even if the UNSUBSCRIBE
-   failed, routing that SID serves no purpose, and skipping it leaks the SID in the router's set
-   for the process lifetime;
-4. drops the detector entry;
-5. drops the registry entry, returning the pair (`RegistryError::NotFound` for an unknown ID).
+1. sends `Close` to every registration still in `registrations`;
+2. for up to `SHUTDOWN_PATIENCE` (2 s), keeps handling task messages and joining tasks. The
+   UNSUBSCRIBEs go out concurrently from the tasks, so two slow ones take the time of one
+   (`test_drop_unsubscribes_and_exits`, with the fake speaker's `slow_unsubscribe`);
+3. abandons any task still running, with a `warn` ("registrations still unsubscribing at
+   shutdown; abandoned");
+4. drops the callback server: the listener closes at once and in-flight requests finish;
+5. logs "event worker shut down" and returns. The runtime is dropped with the thread, and with
+   it the last `EventSender`, so the consumer's receiver ends once the queued events are read.
 
-**Dropping the manager.** There is no `Drop` impl and no shutdown command. The transport holds
-the only command sender, so the channel closes exactly when the pool's state is freed: once the
-manager and every `WatchGuard` are gone, and any teardown in flight has returned. Freeing it
-first tears down every key still in its grace period — enqueuing an `Unsubscribe` and calling
-the registry for each — and only then drops the sender. The worker receives buffered commands
-before it sees the channel close, so those teardowns reach the broker, provided the process
-keeps running long enough: the worker thread is detached, not joined, so a process that exits
-right after the drop can lose them, and the speaker then drops the subscription when its
-timeout expires. When the channel closes the command loop ends and drops the broker (§3.6),
-which drops the last event senders, so the consumer's receiver ends.
-
-If the consumer drops its receiver first, the broker's sends start failing: the processor drops
-each NOTIFY at `debug`, and each polling task exits at its next change. Commands are still
-handled until the channel closes.
-
-### 3.6 Secondary Flow: broker teardown by drop
-
-There is no shutdown method. Dropping the `EventBroker` stops it:
-
-1. **`Drop` aborts its four background tasks**: UPnP processing, polling-request processing, the
-   detector's monitor and the renewal loop. Each holds `Arc`s to the components and waits on a
-   channel or timer that never closes by itself, so a dropped `JoinHandle`, which only detaches,
-   would leave them running for the life of the runtime. Aborting them is what releases the
-   subscription manager and the polling scheduler.
-2. **Polling tasks stop with the scheduler.** Dropping it drops each `PollingTask`, whose `Drop`
-   aborts its loop. The loop notices a closed channel only when it has a change to send, so
-   without the abort it would keep polling.
-3. **The firewall coordinator's `Drop` aborts its timeout monitor.**
-4. **The callback server shuts down gracefully**: listener closed, in-flight requests finished.
-5. **Live subscriptions are released as the runtime reaps the aborted tasks.** When the last
-   `Arc<SubscriptionManager>` goes, each `ManagedSubscription` still held is dropped, and its
-   own `Drop` sends a blocking UNSUBSCRIBE on whichever runtime thread performs the drop.
-6. **The consumer's receiver ends** once the queued events are delivered: the processor, the
-   scheduler and every polling task held the senders, and all are gone.
-
-In production step 5 almost never has anything to do: the worker drops the broker only after
-the command channel closes, which happens after the pool's final teardowns have arrived, and
-each teardown's `unregister_speaker_service` UNSUBSCRIBEs on the blocking pool.
-
-Dropping is the only teardown because the broker has a single owner that drops it, and a
-separate shutdown method would be a second path that production never takes.
+The worker thread is detached, not joined, so a process that exits right after dropping the
+last guard can lose the UNSUBSCRIBEs; the speaker then drops each subscription when its timeout
+expires.
 
 ### 3.7 Error Flow
 
 ```
-[worker gone]           ──▶ Transport::subscribe Err       ──▶ EventManagerError::WorkerDisconnected ──▶ acquire_watch caller
-[teardown send fails]   ──▶ sublease on_error              ──▶ debug "teardown not sent"
-[registry panics]       ──▶ sublease on_error (no error)   ──▶ error "teardown panicked"
-[runtime/broker init]   ──▶ worker logs error, exits       ──▶ later acquires: WorkerDisconnected; receiver ends
-[registry full]         ──▶ RegistryError::RegistryFull    ──▶ BrokerError::Registry ──▶ worker warn
-[SUBSCRIBE fails]       ──▶ SubscriptionError              ──▶ polling started       ──▶ continues
-[… and polling fails]   ──▶ PollingError::TooManyTasks     ──▶ BrokerError::Polling  ──▶ worker warn
-[NOTIFY malformed]      ──▶ NotifyRejection                ──▶ 404/400/411/413       ──▶ speaker
-[XML parse]             ──▶ EventProcessingError::Parsing  ──▶ warn, event dropped    ──▶ continues
-[poll fails]            ──▶ PollingError::Network          ──▶ backoff ≤ 30 s         ──▶ retried forever
-[RENEW fails]           ──▶ SubscriptionError::RenewalFailed ─▶ backoff, or resubscribe on 412/expiry
+[worker gone]           ──▶ Transport::subscribe Err        ──▶ EventManagerError::WorkerDisconnected ──▶ acquire_watch caller
+[teardown send fails]   ──▶ sublease on_error               ──▶ debug "teardown not sent"
+[registry panics]       ──▶ sublease on_error (no error)    ──▶ error "teardown panicked"
+[runtime/server init]   ──▶ worker logs error, exits        ──▶ later acquires: WorkerDisconnected; receiver ends
+[SUBSCRIBE fails]       ──▶ Input::SubscribeFailed          ──▶ poll, and retry the SUBSCRIBE (2 s to 150 s)
+[RENEW fails, 412/exp.] ──▶ Input::RenewFailed{gone: true}  ──▶ resubscribe at once
+[RENEW fails, other]    ──▶ Input::RenewFailed{gone: false} ──▶ retry the RENEW (2 s to 150 s), no polling
+[GENA task panics]      ──▶ counted as that request failing ──▶ as above
+[UNSUBSCRIBE fails]     ──▶ debug                           ──▶ forgotten; expires on the speaker
+[NOTIFY malformed]      ──▶ NotifyRejection                 ──▶ 404/400/411/413 ──▶ speaker
+[NOTIFY, unbound SID]   ──▶ worker drops it                 ──▶ debug
+[XML parse]             ──▶ warn "unparsable NOTIFY dropped" ──▶ continues
+[poll fails]            ──▶ PollingError ──▶ Input::PollFailed ──▶ backoff ≤ 30 s, retried forever
 ```
 
 **Error handling philosophy**: only `acquire_watch` can fail back to a caller, and only when the
@@ -903,15 +895,11 @@ worker is gone. Everything after the command is enqueued is logged and recovered
 background, because the caller is a sync UI that cannot do anything better with a network error
 than the fallback already does.
 
-A polling task never gives up. After a failed poll it waits `next_poll_delay`:
-`interval * 2^errors`, capped at `max_polling_interval` (30 s) and never below `interval`. The
-first failure of a run logs at `warn`, the retries at `debug`, and the first success after a run
-logs "polling recovered" at `info` with the number of failed polls. It used to stop for good
-after five failures in a row, which left the registration with no event source (and a dead task
-in the scheduler map) until the process restarted. Stopping polling for a speaker the
-subscription layer knows is unreachable, and leaving recovery to the resubscribe, was considered
-and rejected: a registration whose *initial* SUBSCRIBE failed has no subscription to resubscribe,
-so polling is its only route back.
+Nothing in a registration gives up. SUBSCRIBE, RENEW and poll each retry with a capped backoff
+until the registration is closed. The previous design stopped in three places: a polling task
+once quit after five failures in a row, a failed first SUBSCRIBE polled with no way back to
+events, and a polling start refused by the 50-task cap left the registration with no source.
+Each left a registration silent or stuck until the process restarted.
 
 ---
 
@@ -935,14 +923,16 @@ Delegated to `sublease` (one `HashMap` plus a deadline `BTreeMap` behind one mut
 called inside it). The manager owns none of: the refcount map, the pending-teardown map, a
 cancellation token, or a timer. `sublease` guarantees strict subscribe/unsubscribe alternation
 per key, that a cancel and an expiry cannot both win, and that a panicking `unsubscribe` is
-contained. What this crate adds is the mapping onto commands and the ordering rule in §3.1.
+contained. What this crate adds is the mapping onto commands, the ordering rule in §3.1, and the clock:
+the pool runs on a `sublease::ManualTimer` that the worker advances and fires from its loop
+(§3.5), so grace-period teardowns run on the worker thread.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | `sublease` pool | Hand-rolled refcount map, cancellation tokens and timer | The races (cancel vs. expiry, churn, exactly one winner) are tested once, in the crate that owns them |
-| Timer on `sublease`'s own thread | Timer on the worker runtime | Teardown timing must not depend on the broker's health |
+| Timer driven by the worker's loop (`ManualTimer`) | `sublease`'s own timer thread | One thread fewer. The worker never awaits network I/O, so it is free to fire a teardown on time |
 | Teardown is per service | Per property | It only runs once no guard holds the service, so clearing every watched pair for it is exact |
 
 ### 4.2 Feature: One callback endpoint
@@ -984,51 +974,53 @@ caller may subscribe knowing events have somewhere to land.
 | Keep the listener that bound | Probe, then rebind | A probe's answer is stale the moment its listener drops |
 | 100-port range | Ephemeral port | Keeps the port in an expected range for firewall rules |
 
-### 4.3 Feature: Per-device firewall detection
+### 4.3 Feature: First-NOTIFY deadline and the silent-device hint
 
 #### What
 
-For each device, whether NOTIFYs from it reach the host at all, decided from its first
-subscription and cached for later registrations.
+Each subscription must deliver its first NOTIFY within 15 s of the SUBSCRIBE returning, or its
+registration polls, keeping the subscription. The worker remembers a device that missed the
+deadline, so the device's next registration polls from the start while it subscribes.
 
 #### Why
 
-Each subscription's own first-NOTIFY check (§3.4) already catches a firewall after 15 s. The
-per-device cache lets every *later* registration for a device known to be blocked poll at once
-instead of waiting out its own 15 s.
+UPnP sends an initial full-state NOTIFY right after every SUBSCRIBE, so a SID with none after
+15 s cannot deliver events: a firewall, or a callback URL the speaker cannot reach. Waiting
+for silence after that point would poll every idle speaker (§3.4). Remembering the device
+saves its later registrations, for other services, their own 15 s of stale state.
 
 #### How
 
-1. `register_speaker_service` calls `on_first_subscription(ip)` before the SUBSCRIBE. A finished
-   status is returned as is. Otherwise it inserts (or restarts) `DeviceFirewallState { status:
-   Unknown, started_at: now }`, first evicting an arbitrary entry if 100 are tracked.
-2. The monitor checks every 1 s; an `Unknown` entry whose `started_at` is `event_wait_timeout`
-   or more ago becomes `Blocked`, with a `warn` naming the device. The status change is the
-   whole result: callers read it with `get_device_status`, nothing is pushed.
-3. The processor calls `on_event_received(ip)` for every NOTIFY; an `Unknown` entry becomes
-   `Accessible`. A finished status is left alone.
-4. A failed SUBSCRIBE calls `cancel_detection(ip)`, which removes an `Unknown` entry and keeps a
-   finished one. `is_tracking` lets the next registration for the device start detection again.
-5. After a successful SUBSCRIBE, `EventDetector::evaluate_firewall_status` reads the cached
-   status: `Blocked` starts polling at once and records `FirewallBlocked` with the detector, so
-   the first event that does arrive stops it. `Accessible` and `Unknown` leave it to the
-   per-subscription check, which uses the same 15 s wait.
+1. `Subscribed` sets `Heard::Waiting { deadline: now + first_notify }` for the new SID
+   (`src/registration/machine.rs`).
+2. A NOTIFY on that SID sets `Heard::Yes`, and stops polling if it was on.
+3. A `Tick` at the deadline with polling off emits `ReportSilent` and `StartPolling`
+   (`no_first_notify_polls_and_reports_the_device`). While polling is already on the deadline
+   is not scheduled at all.
+4. The task sends `FromTask::Silent { ip }`, and the worker adds the IP to `silent`
+   (`src/worker.rs`).
+5. A later `Command::Subscribe` for that IP, for any service, starts its task with
+   `Start { blocked: true }`: it subscribes and polls at once, first poll one interval later
+   (`start_on_a_blocked_device_polls_at_once`). Its own first NOTIFY stops the polling.
+6. `route_notify` removes the IP from `silent` for every NOTIFY it routes from the device
+   (`a_notify_clears_the_silent_hint`).
 
-A device that later sends events stays `Blocked` in the cache; the detector stops its polling
-when they arrive. The cached verdict only decides whether a device's later registrations poll
-at once. It is per device and cannot be re-armed for the new SID a resubscribe issues, which is
-why the per-subscription check exists.
+This replaces the per-device `FirewallDetectionCoordinator` (an
+`Unknown`/`Accessible`/`Blocked` cache with its own monitor task and a 100-device cap) and the
+`EventDetector`'s per-registration check task. The deadline is one field of the machine,
+reached through `next_deadline` like any other; the hint is one set on the worker.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| Event-based detection | Active probing of the callback port | Non-intrusive; uses the UPnP flow that has to happen anyway |
-| Per-device tracking | Global status | Networks can be asymmetric |
+| Deadline per SID, in the machine | A monitor task scanning every registration | No task and no lock; the deadline is one more `next_deadline` |
+| Silent hint cleared by any NOTIFY from the device | A verdict cached for the process lifetime | A device that starts delivering is believed at once |
+| Keep the subscription while polling | Drop it | Its first NOTIFY, if late, returns the registration to events |
 | 15 s wait | 5 s | The initial NOTIFY normally takes ~100 ms; 15 s leaves margin for a slow device |
-| Caller reads status | Push results over a channel | The only reader checks at registration; a push channel would cost a task |
-| Fixed cap of 100, arbitrary eviction | Configurable LRU | A household has at most 32 players; the cap bounds only pathological input |
-| Always on | A flag to disable it | Nothing ever disabled it |
+| Event-based detection | Active probing of the callback port | Uses the UPnP flow that has to happen anyway |
+| Per-device hint | Global status | Networks can be asymmetric |
+| No cap on the silent set | A fixed cap with eviction | One entry per device the consumer watched that missed a deadline; a household has at most 32 players |
 
 ### 4.4 Feature: Per-interface callback address selection
 
@@ -1050,8 +1042,8 @@ interface's real netmask.
 The callback URL has to name an address the *speaker* can reach. The usual "connect a UDP socket
 to a public address and read back the local end" trick names the default-route interface, which
 with a VPN up is the tunnel, unreachable from any speaker. The failure is silent and
-misattributed: the speaker accepts the SUBSCRIBE, has nowhere to deliver, and the detector
-reads the silence as a firewall.
+misattributed: the speaker accepts the SUBSCRIBE, has nowhere to deliver, and the registration
+reads the silence as a missing first NOTIFY and polls.
 
 `sonos-discovery` binds SSDP per interface for the same reason, so discovery and event delivery
 agree about which interface reaches a speaker.
@@ -1068,11 +1060,11 @@ Speakers sit on both `192.168.4.x` and `192.168.5.x` and are all reachable from 
 interface. A /24 comparison would call the `192.168.5.x` speakers off-net.
 `test_selects_interface_across_22_subnet` fails under a /24 implementation.
 
-`warn_if_speaker_unreachable` (`src/broker.rs`) runs on a device's first registration and warns
-when `local_ip_for_speaker` finds no interface on the speaker's subnet: such a speaker cannot
-reach `base_url` and will fall back to polling. It warns at most once per speaker per process
-(a static set), because a device's first registration recurs every time all of its
-registrations are torn down and re-made; repeats log at `debug`. IPv6 speakers are skipped.
+`warn_if_speaker_unreachable` (`src/worker.rs`) runs for every registration the worker spawns
+and warns when `local_ip_for_speaker` finds no interface on the speaker's subnet: such a speaker
+cannot reach `base_url` and will fall back to polling. It warns at most once per speaker per
+process (a static set), because a device's registrations are torn down and re-made as watches
+come and go; repeats log nothing. IPv6 speakers are skipped.
 
 #### Trade-offs
 
@@ -1097,15 +1089,16 @@ Applications should not need a code path per source. That belongs in this layer.
 
 #### How
 
-The worker passes the consumer's `std::sync::mpsc::Sender<EnrichedEvent>` (`crate::EventSender`)
-to `EventBroker::new`. The `EventProcessor` and the `PollingScheduler` each hold a clone, and
-each `PollingTask` holds one. Both sources send straight to the consumer's receiver.
+The worker puts the consumer's `std::sync::mpsc::Sender<EnrichedEvent>` (`crate::EventSender`)
+in the `Env` every registration task gets. A task sends NOTIFY events and polled events alike
+straight to it, with `EventSource::UPnPNotification { subscription_id }` or
+`EventSource::PollingDetection { poll_interval }`.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| Broker sends to the consumer's std `Sender` | A tokio channel drained into a std channel by a forwarding task | Two channels and a task for one hop existed only because the broker and the facade were separate crates. std `send` never blocks, so runtime tasks can call it |
+| Tasks send to the consumer's std `Sender` | A tokio channel drained into a std channel by a forwarding task | Two channels and a task for one hop existed only because the producers and the facade were separate crates. std `send` never blocks, so runtime tasks can call it |
 | Unbounded channel | Bounded with backpressure | Events must not be dropped, and a bounded `send` could block a runtime task |
 | Source attribution | Hide the source | `sonos-state` reports `WatchMode::Polling` from it, and debugging needs it |
 | One consumer | Multi-consumer fan-out | `sonos-state` fans out to its own subscribers ([sonos-state.md](sonos-state.md) §4.1b) |
@@ -1119,7 +1112,8 @@ polled and evented updates are interchangeable downstream.
 
 #### How
 
-`DeviceStatePoller` (`src/polling/strategies.rs`) is a crate-private enum:
+`DeviceStatePoller` (`src/polling/strategies.rs`) is a crate-private enum, one shared by every
+task through `Env`:
 
 ```rust
 pub(crate) enum DeviceStatePoller {
@@ -1135,47 +1129,45 @@ variant, then runs it on `spawn_blocking`. A panicked blocking task becomes
 `PollingError::TaskFailed`; an `ApiError` becomes `PollingError::Network`.
 
 `GroupManagement` is action-only, with no Get operations, so it returns a constant all-`None`
-`GroupManagementState` without touching the network: the first poll emits one event and no
-change is detected after it. `sonos-state` ignores GroupManagement events.
+`GroupManagementState` without touching the network: the first poll of a run emits one event
+and no change is detected after it. `sonos-state` ignores GroupManagement events.
 
 One `match` rather than a trait object per service because the service set is the closed
 `Service` enum: a missing arm is a compile error.
 
-**Change detection is `PartialEq` on `EventData`.** The loop keeps the last polled state and
-emits only when the new one differs. Comparing serialized JSON made a `RenderingControlState`
-with several `other_channels` look changed on every poll, because a `HashMap` serializes in
-arbitrary order.
+**Change detection is `PartialEq` on `EventData`.** The task keeps the last polled state
+(`Task::last_polled`, cleared at each `StartPolling`) and sends an event only when the new one
+differs. Comparing serialized JSON made a `RenderingControlState` with several
+`other_channels` look changed on every poll, because a `HashMap` serializes in arbitrary order.
 
-**Observation stamping.** The loop captures `Instant::now()` immediately before
-`DeviceStatePoller::poll` and passes it to `EnrichedEvent::observed_at`, so the event is ordered
-by when the device was *read*. Stamping on return made a poll look one round trip newer than
-the state it described — seconds against a slow speaker, enough to wrongly supersede a fresher
-NOTIFY or local write. The capture stays below the interval sleep: hoisting it above would
-backdate a legitimately newer poll into being dropped as stale.
+**Observation stamping.** The `Poll` action's task captures `Instant::now()` immediately before
+awaiting `DeviceStatePoller::poll` and passes it to `EnrichedEvent::observed_at`, so the event
+is ordered by when the device was *read*. Stamping on return made a poll look one round trip
+newer than the state it described, which against a slow speaker is seconds: enough to wrongly
+supersede a fresher NOTIFY or local write (`polled_events_are_stamped_before_their_request`).
 
 ### 4.7 Feature: Fixed polling interval
 
 #### What
 
-A polling task polls every `base_polling_interval` (5 s) for as long as it runs. After a failed
-poll it backs off as in §3.7. `EventSource::PollingDetection { poll_interval }` always carries
-the configured interval.
+A polling registration polls every `poll_interval` (5 s) for as long as polling is on. After a
+failed poll it backs off as in §3.4. `EventSource::PollingDetection { poll_interval }` always
+carries the configured interval.
 
 #### Why
 
-An adaptive interval needs real per-task change tracking for a path that exists only while
-events are blocked. An earlier adaptive scheme only ever sped up: it recomputed the interval only
-when a poll saw a change, always passing "now" as the last-change time, so every change halved
-the interval toward a 2 s floor and the "back off when idle" branch never ran.
-`test_interval_stays_fixed_across_changes` pins the fixed interval.
+An adaptive interval needs real per-registration change tracking for a path that exists only
+while events are not arriving. An earlier adaptive scheme only ever sped up: it recomputed the
+interval only when a poll saw a change, always passing "now" as the last-change time, so every
+change halved the interval toward a 2 s floor and the "back off when idle" branch never ran.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | Fixed interval | Adaptive with real last-change tracking | Simpler and predictable for a fallback |
-| `max_polling_interval` caps the error backoff | Uncapped exponential backoff | Recovery is noticed within 30 s once a speaker answers |
-| Retry failed polls forever | Give up after N failures | A task that gave up left its registration with no event source until restart |
+| `poll_max` caps the error backoff | Uncapped exponential backoff | Recovery is noticed within 30 s once a speaker answers |
+| Retry failed polls forever | Give up after N failures | A poller that gave up left its registration with no event source until restart |
 
 ---
 
@@ -1183,45 +1175,50 @@ the interval toward a 2 s floor and the "back off when idle" branch never ran.
 
 ### 5.1 Core Data Structures
 
-#### `BrokerConfig` (crate-private, `src/config.rs`)
-
-Production always runs on `Default`; the struct exists so tests can pick an OS-assigned callback
-port and polling intervals that never fire.
+#### Machine state (private, `src/registration/machine.rs`)
 
 ```rust
-pub(crate) struct BrokerConfig {
-    pub(crate) callback_port_range: (u16, u16),   // (3400, 3500)
-    pub(crate) base_polling_interval: Duration,   // 5 s, fixed
-    pub(crate) max_polling_interval: Duration,    // 30 s, cap on the error backoff
-    pub(crate) max_concurrent_polls: usize,       // 50
-    pub(crate) first_event_timeout: Duration,     // 15 s: first-NOTIFY wait and firewall wait
-    pub(crate) max_registrations: usize,          // 1000
-    pub(crate) renewal_threshold: Duration,       // 300 s: renewal loop sleeps at most half
+enum Subscription {
+    None { retry_at: Instant },   // no subscription; a SUBSCRIBE is due at retry_at
+    Pending,                      // a SUBSCRIBE is in flight
+    Closed,                       // torn down after Close; never subscribes again
+    Live {
+        sid: String,
+        renew_at: Instant,
+        renewing: bool,           // a RENEW is in flight
+        heard: Heard,
+    },
+}
+
+enum Heard {
+    Waiting { deadline: Instant }, // no NOTIFY yet on this SID; poll from deadline
+    Yes,                           // a NOTIFY has arrived on this SID
+}
+
+enum Polling {
+    Off,
+    On {
+        next: Option<Instant>,    // when the next poll goes out; None while one is in flight
+        errors: u32,              // consecutive poll failures, for the backoff
+    },
 }
 ```
 
-Consumed by `EventBroker::with_config`, which hands each value to the component that uses it;
-it is not stored on the broker.
+`Machine::new` starts at `None { retry_at: now }` with polling off; `Start` moves it to
+`Pending` at once. The `Machine` struct (§2.3) adds `failures`, `gena_busy` and `closing`.
 
-#### `SpeakerServiceRegistry` (crate-private, `src/registry.rs`)
+#### `Timing` and `Config` (crate-private)
 
-`by_id: HashMap<RegistrationId, SpeakerServicePair>` and `by_pair` in the other direction, both
-inside one `Registrations` struct behind one `tokio::sync::RwLock`, so the two directions never
-disagree. IDs come from an `AtomicU64` starting at 1. `register` enforces `max_registrations`
-(`RegistryFull`); `count_for_speaker` scans `by_id`.
+`Timing` (`src/registration/machine.rs`) and `Config` (`src/worker.rs`) are in §2.3 and §12.
+Production always runs on their defaults; they exist so tests can use an OS-assigned callback
+port and fallbacks, retries and polls that happen within milliseconds.
 
-#### `DeviceFirewallState` (private, `src/firewall.rs`)
+#### Worker maps (private, `src/worker.rs`)
 
-```rust
-struct DeviceFirewallState {
-    status: FirewallStatus,
-    started_at: Instant,
-}
-```
-
-Detection is finished once `status` is not `Unknown`; there is no separate flag. Created by
-`on_first_subscription`; `status` set by `on_event_received` or the monitor; removed by
-`cancel_detection` while `Unknown`, or evicted at the cap.
+`registrations: HashMap<(IpAddr, Service), Running>` (the task's inbox and `RegistrationId`),
+`sids: HashMap<String, (IpAddr, Service)>` and `silent: HashSet<IpAddr>`, all local to the
+worker loop. A key is in `registrations` from its `Subscribe` to its `Unsubscribe`; a SID is in
+`sids` from its task's `Bind` to its `Unbind`.
 
 #### Pending buffer entry (private, `src/callback/router.rs`)
 
@@ -1231,61 +1228,73 @@ means index order does not track insertion order.
 
 ### 5.2 State Transitions
 
-#### Registration
+A registration's state is the product of two parts, the subscription and polling, kept in
+one `Machine` (`src/registration/machine.rs`).
+
+#### Subscription
 
 ```
-┌──────────────┐ register_speaker_service ┌──────────────────────────────────────┐
-│ Unregistered │─────────────────────────▶│ Registered                           │
-└──────────────┘                          │  SUBSCRIBE ok  -> UPnP (detector entry)
-        ▲                                 │  SUBSCRIBE failed -> Polling, irreversible
-        │                                 │                  (no detector entry)  │
-        │ unregister_speaker_service      └──────────────────────────────────────┘
-        └──────────────────────────────── (stop polling, UNSUBSCRIBE, release SID,
-                                           drop detector and registry entries)
+                    Start
+ ┌──────────────────┐   ┌─────────────────────────────┐   SubscribeFailed   ┌──────────────────┐
+ │ None (new)       │──▶│ Pending                     │────────────────────▶│ None { retry_at }│
+ └──────────────────┘   │ (SUBSCRIBE in flight)       │◀────────────────────│ (backing off;    │
+                        └─────────────────────────────┘  Tick at retry_at   │  polling is on)  │
+                          │                    ▲                            └──────────────────┘
+          Subscribed      │                    │ RenewFailed { gone: true }
+          (Bind sid)      ▼                    │ (Unbind old sid, SUBSCRIBE at once)
+                        ┌─────────────────────────────┐
+                        │ Live { sid, renew_at,       │──┐ Tick at renew_at: Renew(sid)
+                        │        renewing, heard }    │◀─┘ Renewed / RenewFailed { gone: false }
+                        └─────────────────────────────┘    (renew_at = renew_in / backoff)
 
- UPnP  ── no first NOTIFY / lost / device Blocked ──▶  Polling (reversible)
- Polling (reversible) ── any NOTIFY ──▶ UPnP
+ Close, from any state ─▶ Closed   (once no GENA request is in flight: Unbind + Unsubscribe the
+                                    live SID, if any; a SUBSCRIBE landing later is UNSUBSCRIBEd)
 ```
 
-**Invariants per state**:
-- **Unregistered**: no registry entry, no subscription, no polling task, SID not in the router
-- **UPnP**: an active subscription, no polling task, detector `polling_reason == None`.
-  **Exactly one SID per registration is in the router.** A resubscribe keeps this by registering
-  the new SID and unregistering the old one in the same critical section that swaps the
-  subscription; a repeat registration of the pair returns the existing ID without subscribing
-- **Polling, reversible**: a subscription exists but its SID had no first NOTIFY, was lost, or its
-  device is `Blocked`. The detector entry has `polling_reason == Some(reason)`, and a NOTIFY stops
-  polling
-- **Polling, irreversible**: the SUBSCRIBE failed. There is no detector entry, so nothing can
-  stop polling but unregistration
-- **No source**: registered, but a polling start failed on a full cap and is backing off
-
-#### `FirewallStatus`
+#### Polling
 
 ```
-               on_first_subscription()
-                        │
-                        ▼
-                ┌─────────────┐  cancel_detection()  ┌──────────────┐
-                │   Unknown   │─────────────────────▶│ Not tracked  │
-                └─────────────┘                      └──────────────┘
-                 │           │
- on_event_received()       timeout
-                 ▼           ▼
-          ┌──────────┐  ┌──────────┐
-          │Accessible│  │ Blocked  │   (cached; evicted only at MAX_TRACKED_DEVICES)
-          └──────────┘  └──────────┘
+            SubscribeFailed, or Start { blocked: true },
+            or first-NOTIFY deadline passed (+ ReportSilent)
+ ┌─────┐ ──────────────────────────────────────────────▶ ┌─────────────────────────┐
+ │ Off │                                                  │ On { next, errors }     │──┐ Tick at next: Poll
+ └─────┘ ◀────────────────────────────────────────────── └─────────────────────────┘◀─┘ Polled: errors = 0, next = +5 s
+            Notified on the live SID, or Close                                         PollFailed: errors += 1,
+            (Close waits for a poll in flight)                                           next = +poll_delay(errors)
 ```
 
-- **Not tracked**: `get_device_status` is `Unknown`, `is_tracking` is `false`
-- **Unknown**: `started_at` less than the wait ago (or the monitor has not run since)
-- **Accessible / Blocked**: final for the entry's lifetime
+#### Subscription × Polling
+
+| Subscription | Polling off | Polling on |
+|--------------|-------------|------------|
+| `Pending` | Subscribing: the first attempt, or a resubscribe after a `gone` RENEW | Subscribing while polling: a blocked start, or a retry after a failure |
+| `None { retry_at }` | Unreachable: a failed SUBSCRIBE always turns polling on | Polling; the SUBSCRIBE is retried at `retry_at` |
+| `Live`, `Heard::Waiting` | Subscribed, first-NOTIFY deadline armed | Polling until this SID's first NOTIFY (blocked start, retried SUBSCRIBE, or deadline passed) |
+| `Live`, `Heard::Yes` | On events, idle or not | Unreachable: the NOTIFY that set `Yes` also stopped polling |
+| `Closed` | Finished once no GENA request is in flight | Waiting for the poll in flight, whose result is dropped |
+
+**Invariant** (`Machine::is_covered`): until `Close`, the registration is never in
+`None` with polling off, so it is always subscribing, subscribed or polling.
+`never_held_with_nothing` checks it after every input of every sequence of up to five inputs
+drawn from a ten-input alphabet (every input but `Start` and `Close`, including results
+nothing asked for), each
+20 s after the last and followed by a `Tick`, starting both blocked and not: over 200,000
+sequences.
+
+**Other invariants**:
+- **Exactly one SID per registration is bound.** `Bind` happens only on `Subscribed`, and the
+  task reports that only for the one SUBSCRIBE it has in flight, which is never sent while live;
+  the old SID is unbound before a resubscribe and at `Close`
+- **One GENA request at a time.** `gena_busy` is set by every `Subscribe`, `Renew` and
+  `Unsubscribe` and cleared by its result
+- **Nothing after `Close`.** `handle` routes every input through `handle_closing`, which starts
+  no SUBSCRIBE, RENEW or poll
 
 ### 5.3 Serialization
 
 | Format | Use Case | Library | Notes |
 |--------|----------|---------|-------|
-| UPnP propertyset XML | NOTIFY bodies | sonos-api's `EventProcessor` (`quick-xml`) | Passed through as a `String` until the processor |
+| UPnP propertyset XML | NOTIFY bodies | sonos-api's `EventProcessor` (`quick-xml`) | Passed through as a `String` until the registration task parses it |
 | SOAP | Polls, GENA | `sonos-api` → `soap-client` | Never touched directly here |
 
 ---
@@ -1297,8 +1306,8 @@ means index order does not track insertion order.
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
 | `sonos-api` | `SonosClient::subscribe`, `ManagedSubscription`, `EventProcessor`, per-service `state::poll` and state types, `Service`, `SpeakerId`, `ApiError` | Type-safe GENA and SOAP, shared with consumers |
-| `sublease` 0.2 | `Pool`, `Lease`, `Transport`, `TeardownError`; `ManualTimer` in tests | The refcount, grace period and teardown race |
-| `tokio` | Runtime, channels, `RwLock`/`Notify`, `JoinSet`, `spawn_blocking`, timers | Workspace features (`rt`, `sync`, `time`, `macros`) plus `net` for the listener |
+| `sublease` 0.2.1 | `Pool`, `Lease`, `Transport`, `TeardownError`, `ManualTimer` (with `next_due()`, new in 0.2.1, which the worker sleeps towards) | The refcount, grace period and teardown race, on a timer the worker drives |
+| `tokio` | Runtime, channels, `RwLock` (the router), `JoinSet`, `spawn_blocking`, timers | Workspace features (`rt`, `sync`, `time`, `macros`) plus `net` for the listener |
 | `axum` | The NOTIFY route | One route, so composition hardly matters; what does is a small tree, first-party `tower`/`hyper` alignment, and a `FromRequest` extractor that runs every gate before the handler with its own status. `default-features = false, features = ["tokio", "http1"]`: the defaults add HTTP/2 and extractors this route never uses. It also keeps `openssl-sys` out of the tree |
 | `if-addrs` | IPv4 interfaces with netmasks | Address selection needs real netmasks (§4.4) |
 | `thiserror` | Error derives | §7.1 |
@@ -1306,8 +1315,9 @@ means index order does not track insertion order.
 
 Dev-dependencies: `reqwest` (the HTTP client for the end-to-end tests), and `tokio`'s `io-util`.
 `soap-client` is reached only through `sonos-api`. There is no
-concurrent-map dependency: every shared structure is a `std` collection behind a tokio `RwLock`
-or a `std::sync::Mutex` never held across an await.
+concurrent-map dependency: the worker's maps and each registration's state are owned by one
+task and unlocked; the router's state is behind one tokio `RwLock`, and the clock's last sync
+behind a `std::sync::Mutex` never held across an await.
 
 ### 6.2 Dependents (Downstream)
 
@@ -1337,8 +1347,9 @@ present), `Content-Length` (required). Body: propertyset XML up to 64 KiB.
 400 for bad headers, 411 for no `Content-Length`, 413 for oversized bodies, 404 for anything that
 is not NOTIFY.
 
-**Retry strategy**: subscriptions renew at half their grant; a forgotten SID is resubscribed;
-failed renewals back off to 150 s; polls back off to 30 s and never give up. The callback server
+**Retry strategy**: subscriptions renew at half their grant; a forgotten SID is resubscribed at
+once; failed SUBSCRIBEs and RENEWs back off from 2 s to 150 s and never give up; polls back off
+to 30 s and never give up. The callback server
 does not retry anything: speakers do not expect it.
 
 ---
@@ -1357,36 +1368,21 @@ pub enum EventManagerError {
 }
 ```
 
-Crate-private, in `src/error.rs` (none `#[non_exhaustive]`, none crossing the public API):
+The one crate-private error enum, in `src/error.rs`:
 
 ```rust
-pub(crate) enum BrokerError {
-    Registry(#[from] RegistryError),
-    Polling(#[from] PollingError),
-    CallbackServer(String),       // no port in range could be bound, or no local IP found
-}
-pub(crate) enum RegistryError {
-    NotFound(RegistrationId),     // unregister of an unknown ID
-    RegistryFull { max_registrations: usize },
-}
 pub(crate) enum PollingError {
     Network(String),              // the poll's SOAP call failed
-    TaskFailed(String),           // the blocking poll panicked, or the loop did not exit cleanly
-    TooManyTasks { max_concurrent_tasks: usize },
+    TaskFailed(String),           // the blocking poll panicked
 }
-pub(crate) enum SubscriptionError {
-    CreationFailed(String), RenewalFailed(String), UnsubscribeFailed(String), NotFound,
-}
-pub(crate) enum EventProcessingError {
-    Parsing(String), UnknownSubscription(String), ChannelClosed,
-}
+pub(crate) type PollingResult<T> = Result<T, PollingError>;
 ```
 
-`BrokerError` reaches only the worker, which logs it. `SubscriptionError` and
-`EventProcessingError` never leave their modules' callers: a failed SUBSCRIBE becomes a polling
-fallback, and a failed event is logged and dropped. Every variant is constructed somewhere; a
-variant nothing builds is deleted. `CallbackServer::new` returns `Result<Self, String>` with
-"No available port found in range {start}-{end}" or "Failed to detect local IP address".
+It never leaves the registration task, which turns it into `Input::PollFailed`. GENA results
+are carried inside the task as `Result<_, String>` (`Gena` in `src/registration/task.rs`) and
+turned straight into machine inputs; a RENEW error's text is what `is_precondition_failed`
+reads. `CallbackServer::new` returns `Result<Self, String>` with "No available port found in
+range {start}-{end}" or "Failed to detect local IP address"; the worker logs it and exits.
 
 HTTP rejections are one private enum, `NotifyRejection`, the `FromRequest::Rejection` of the
 `NotifyRequest` extractor. Each variant implements its own status, so there is no central
@@ -1408,23 +1404,24 @@ malformed request, not a server fault.
 | Principle | Implementation | Rationale |
 |-----------|---------------|-----------|
 | Graceful degradation | Polling on any evidence that events cannot arrive | Continuous operation over failure |
+| Never give up | SUBSCRIBE, RENEW and poll retry with capped backoff until `Close` | A registration that stops retrying has no event source until restart |
 | One caller-visible error | `WorkerDisconnected` from `acquire_watch` | The sync caller cannot act on network errors better than the fallback does |
-| Fail fast at startup | No port or no local IP fails `EventBroker::new`; the worker logs and exits | A broker that cannot receive events should not pretend to |
+| Fail fast at startup | No port or no local IP fails `CallbackServer::new`; the worker logs and exits | A worker that cannot receive events should not pretend to |
 | Always 200 for a valid NOTIFY | Buffer unknown SIDs instead of 404 | A 404 can make a speaker cancel the subscription |
-| Log first failures loudly, retries quietly | `warn`/`error` once per run, `debug` after | A long outage must not flood the log |
+| Quiet retries | Failed RENEWs, polls and UNSUBSCRIBEs log at `debug` | A long outage must not flood the log |
 
 ### 7.3 Error Recovery
 
 | Error | Recoverable | Recovery Strategy |
 |-------|-------------|-------------------|
 | `EventManagerError::WorkerDisconnected` | No | The worker is gone. The SDK registers the watch directly with `sonos-state` and reports `WatchMode::Polling` with no subscription |
-| `BrokerError::CallbackServer` | No | `EventBroker::new` fails; the worker logs and delivers no events |
-| `SubscriptionError::CreationFailed` | Yes | Polling fallback |
-| `SubscriptionError::RenewalFailed` | Yes | 412 or expired: resubscribe. Otherwise retried after a 2 s–150 s backoff |
-| `PollingError::Network` | Yes | Backoff capped at 30 s, retried for as long as the registration exists |
-| `PollingError::TooManyTasks` | Yes | At registration: `BrokerError::Polling`, registration removed. On a fallback start: retried after `polling_retry_backoff` |
-| `EventProcessingError::Parsing` | Yes | `warn`, drop the event, continue |
-| `EventProcessingError::UnknownSubscription` | Yes | `debug`, drop the event (a subscription just removed) |
+| `CallbackServer::new` fails | No | The worker logs at `error` and exits; no events are delivered |
+| SUBSCRIBE failure | Yes | Poll, and retry the SUBSCRIBE after 2 s doubling to 150 s |
+| RENEW failure | Yes | 412 or expired: resubscribe at once. Otherwise retried after 2 s doubling to 150 s |
+| `PollingError::Network` / `TaskFailed` | Yes | Backoff capped at 30 s, retried for as long as the registration exists |
+| UNSUBSCRIBE failure | No | `debug`; the speaker drops the subscription when it expires |
+| NOTIFY parse failure | Yes | `warn`, drop the event, continue |
+| NOTIFY for an unbound SID | Yes | `debug`, drop the event (a registration just closed or resubscribed) |
 | Pending-buffer eviction | Partial | The dropped event's state returns with the next NOTIFY or poll for that SID |
 | Serve task error | No | Logged at `error`; the server stops. A subscription that had delivered its first NOTIFY goes silent rather than polling (§14.1) |
 | Registry panic in teardown | Yes | Caught by `sublease`; one teardown lost, logged at `error` |
@@ -1440,120 +1437,110 @@ malformed request, not a server fault.
                     │  Integration/E2E  │  Through sonos-sdk and sonos-cli with real devices
                     └─────────┬─────────┘
               ┌───────────────┴───────────────┐
-              │       Component Tests         │  Real worker / broker / callback server, and a
-              │                               │  scripted speaker on 127.0.0.1:1400
+              │       Component Tests         │  Real worker, registration tasks and callback
+              │                               │  server, and a scripted speaker on 127.0.0.1:1400
               └───────────────┬───────────────┘
     ┌─────────────────────────┴─────────────────────────┐
-    │                   Unit Tests                       │  Inline #[cfg(test)] modules
-    └────────────────────────────────────────────────────┘
+    │                   Unit Tests                       │  Inline #[cfg(test)] modules; the
+    └────────────────────────────────────────────────────┘  state machine as tables
 ```
 
 Every test is inline: the API they drive is crate-private, so there is no `tests/` directory and
-there are no examples. 94 tests: `src/callback/server.rs` (14), `src/callback/router.rs` (12),
-`src/broker.rs` (11), `src/polling/scheduler.rs` (11), `src/manager.rs` (8),
-`src/subscription/event_detector.rs` (9), `src/callback/end_to_end_tests.rs` (9),
-`src/firewall.rs` (6), `src/subscription/manager.rs` (6), `src/registry.rs` (4),
-`src/events/processor.rs` (2), `src/polling/strategies.rs` (1), `src/error.rs` (1).
+there are no examples. 80 tests: `src/registration/machine.rs` (20),
+`src/callback/server.rs` (14), `src/manager.rs` (12), `src/callback/router.rs` (12),
+`src/registration/task.rs` (11), `src/callback/end_to_end_tests.rs` (9),
+`src/polling/strategies.rs` (1), `src/worker.rs` (1).
+
+The rules live in the machine, so most behaviour is pinned there, without a speaker, a runtime
+or a sleep. The task tests then check that the task carries the machine's actions out against a
+real (fake) speaker, and the manager tests that the pieces are wired together through the real
+worker.
 
 **Mutation-testing note.** These guards are only meaningful because they drive the real call
 sites. A test that exercises a thin extracted helper can pass with the production call to that
-helper deleted. When adding coverage, delete the call site and confirm the test fails. Every
-test named below as "verified" was checked that way.
+helper deleted. When adding coverage, delete the call site and confirm the test fails.
 
-### 8.2 Facade tests (`src/manager.rs`)
+### 8.2 State machine tests (`src/registration/machine.rs`)
 
-Built with `SonosEventManager::assemble` and no worker: the test holds the command receiver and
-asserts exactly what was sent, and injects `sublease::ManualTimer`, so nothing sleeps on the
-grace period. Races are held open by a `ParkingRegistry` that parks inside `unregister` until the
-test releases it, and every wait is bounded (`PATIENCE`, 5 s) so a regression fails rather than
-hangs. Races `sublease` tests itself are not repeated.
+Pure: each test builds a `Machine` with `Timing::default()`, feeds it inputs at chosen instants
+(`t0 + secs(n)`) and asserts the returned actions and `next_deadline`. No runtime, no clock.
+
+| Test | Guards |
+|------|--------|
+| `start_subscribes_without_polling` | `Start` sends one SUBSCRIBE; nothing is due while it is out |
+| `start_on_a_blocked_device_polls_at_once` | The silent hint polls from the start, first poll 5 s later, while subscribing |
+| `subscribe_binds_the_sid_and_arms_renewal_and_first_notify` | `Subscribed` binds the SID and arms both deadlines |
+| `idle_after_the_first_notify_never_polls` | L1: after a first NOTIFY, silence never means polling |
+| `no_first_notify_polls_and_reports_the_device` | The 15 s deadline polls and emits `ReportSilent` |
+| `a_notify_stops_polling` / `a_notify_on_another_sid_is_ignored` | Only the live SID's NOTIFY counts |
+| `a_failed_subscribe_polls_and_is_retried_until_events_flow` | L7: poll, retry with backoff, back to events on the new SID's first NOTIFY |
+| `retry_backoff_doubles_up_to_the_cap` / `poll_delay_backs_off_to_the_cap` | The two backoff curves |
+| `renewal_goes_out_when_due_and_is_rescheduled` | RENEW at `renew_at`, rescheduled from `renew_in` |
+| `a_failed_renewal_backs_off_without_polling` | A non-412 RENEW failure retries and does not poll |
+| `a_forgotten_sid_resubscribes_and_polls_only_if_that_fails` | 412/expiry resubscribes at once; polls only if that fails; a NOTIFY stops it |
+| `resubscribing_rearms_the_first_notify_check` | A new SID must prove itself |
+| `polling_backs_off_on_errors_and_never_stops` | L2 |
+| `close_unbinds_and_unsubscribes_then_finishes` | Teardown order and `is_finished` |
+| `close_during_subscribe_unsubscribes_what_lands` | A late SUBSCRIBE is undone, never bound |
+| `close_during_renewal_waits_for_it` | No UNSUBSCRIBE races a RENEW |
+| `close_waits_for_a_poll_in_flight_and_drops_it` | The task waits for the poll and drops its result |
+| `never_held_with_nothing` | The invariant, exhaustively: every sequence of up to five inputs from a ten-input alphabet, each followed by a `Tick`, blocked and not; asserts more than 200,000 sequences were checked (§5.2) |
+
+### 8.3 Registration task tests (`src/registration/task.rs`)
+
+A `Harness` spawns `task::run` on a Tokio test runtime with fast `Timing` (first NOTIFY 400 ms,
+polls every 50 ms, caps at 200 ms, retries from 50 ms), holds the worker's side of both
+channels, and reads events from the consumer's side. Tests that need a speaker run against
+`FakeSpeaker` on `127.0.0.1:1400` under `SPEAKER_PORT_LOCK`; tests that only poll target
+`127.0.0.2` (`NOWHERE`), where SUBSCRIBEs fail fast, and poll a `DeviceStatePoller::Fake`.
+Each test closes the task and waits for it to end, so no UNSUBSCRIBE reaches the next test's
+speaker.
+
+| Test | Guards |
+|------|--------|
+| `precondition_failed_is_matched_exactly` | `HTTP 412` matches; `HTTP 4120` does not |
+| `a_refused_subscribe_polls_then_retries_into_events` | L7 end to end: `refuse_subscribes = 2`, polled meanwhile, then events once a retry succeeds and its first NOTIFY arrives |
+| `a_forgotten_sid_is_resubscribed` | 412 on RENEW: a second SUBSCRIBE, the new SID bound in place of the old, no polling |
+| `a_failed_resubscribe_polls` | If the resubscribe fails too, the registration polls |
+| `a_short_grant_renews_at_half_its_length` | Renewal timing comes from the grant |
+| `silence_polls_only_before_the_first_notify` | L1 end to end; the device is reported `Silent` |
+| `a_failed_renewal_backs_off_without_polling` | A 500 to RENEW is retried with growing gaps, not hammered, and does not poll |
+| `close_unbinds_and_unsubscribes` | `Close` sends `Unbind`, UNSUBSCRIBE and `Finished` |
+| `close_waits_out_a_stalled_subscribe` | `stall = Some("")`: the task stays open until the SUBSCRIBE returns, and a failed one leaves nothing to undo |
+| `polled_events_are_stamped_before_their_request` | Each poll's `observed_at` is taken before its request |
+| `polling_survives_a_long_run_of_failures` | L2 end to end |
+
+### 8.4 Facade and worker tests (`src/manager.rs`, `src/worker.rs`)
+
+The first group is built with `SonosEventManager::assemble` and no worker: the test holds the
+command receiver and asserts exactly what was sent, and injects a `sublease::ManualTimer`, so
+nothing sleeps on the grace period. Races are held open by a `ParkingRegistry` that parks
+inside `unregister` until the test releases it, and every wait is bounded (`PATIENCE`, 5 s) so a
+regression fails rather than hangs. Races `sublease` tests itself are not repeated.
 
 | Test | Guards |
 |------|--------|
 | `test_shared_subscription_torn_down_after_grace` | One subscribe for two guards; teardown after the grace both unsubscribes and unregisters |
-| `test_expiry_racing_reacquire_keeps_the_watch_registered` | The ordering rule in §3.1 (catches `register_watch` moving before `lease` whenever the re-acquire reaches `lease()` within the test's 20 ms window) |
+| `test_expiry_racing_reacquire_keeps_the_watch_registered` | The ordering rule in §3.1 |
 | `test_manager_drop_during_teardown` | Dropping the manager mid-teardown neither blocks nor panics |
 | `test_drop_tears_down_keys_in_grace` | Drop enqueues `Unsubscribe` for keys in grace before the channel closes |
 | `test_registry_panic_costs_one_teardown` | A panicking registry costs one teardown; later ones still run |
 | `test_acquire_with_worker_gone_registers_nothing` | A failed acquire rolls back |
-| `test_new_smoke` | The real constructor, worker and default timer, watching on loopback (binds a callback port from 3400–3500). Holds `SPEAKER_PORT_LOCK`, because its SUBSCRIBE goes to `127.0.0.1:1400` and would otherwise consume a SID a fake-speaker test scripted |
-| `test_notify_reaches_the_event_receiver` | End to end through the real worker: subscribe to a fake speaker, send a NOTIFY to the callback URL from its SUBSCRIBE, and read the event from the receiver `new()` returned as a `UPnPNotification`. Fails if the broker is handed a sender other than the one behind that receiver |
 
-### 8.3 Broker, detector, subscription and polling tests
+The second group runs the real worker, most through `fast_manager` (`with_config` with the
+same fast `Timing` as the task tests), against `FakeSpeaker` under `SPEAKER_PORT_LOCK`:
 
-- [x] Registration duplicate verdict and capacity (`src/registry.rs`,
-      `test_register_reports_duplicate_only_for_repeats`, `test_registration_limit`)
-- [x] Polling interval stays fixed (`test_interval_stays_fixed_across_changes`); GroupManagement
-      polling is stable and offline (`test_group_management_poll_is_stable_and_offline`)
-- [x] Observation stamping: a NOTIFY carries its arrival instant
-      (`test_enriched_event_carries_arrival_instant_not_processing_instant`); a poll carries the
-      instant its request was issued (`test_polling_event_observed_before_its_request`,
-      `test_polling_event_does_not_supersede_a_fresher_observation`,
-      `test_newer_polling_event_still_supersedes`)
-- [x] Polling fallback lifecycle, offline, one test per production call site, each verified:
-  - `events::processor::tests::test_processor_records_event_with_detector` — the processor
-    reports delivery, so a healthy registration never polls
-  - `subscription::event_detector::tests::test_stop_emitted_when_events_resume_during_polling`
-    — `Stop` is emitted exactly once when events resume
-  - `broker::tests::test_unregister_releases_router_sid` — unregistration releases the SID
-  - `broker::tests::test_eager_polling_is_recorded_with_detector` — firewall-driven polling is
-    recorded, so a later event can stop it
-  - `broker::tests::test_stale_start_does_not_spawn_polling_task` — a `Start` for an
-    unregistered registration is dropped
-  - `broker::tests::test_failed_start_clears_polling_marker` — a failed `Start` clears the marker
-  - `test_failed_polling_start_backs_off_before_asking_again` and
-    `test_polling_retry_backoff_doubles_up_to_the_cap` — a failed start is not re-requested on
-    the next check
-- [x] The fallback rule (§3.4). `check` takes the current time, so `check_after_for_test` shows
-      what the monitor would do later without a real sleep. Each verified:
-  - `test_idle_after_first_event_never_polls` — an hour of silence after a NOTIFY starts no
-    polling. Fails if `record_event` restarts a clock instead of confirming delivery
-  - `test_no_first_event_starts_polling` — polls once the wait is over, not before, and once
-  - `test_resubscribe_rearms_first_event_check` — the new SID must prove itself; its first NOTIFY
-    stops polling
-  - `test_lost_subscription_polls_until_events_resume`
-  - `test_monitor_runs_the_check`
-  - `subscription::manager::tests::test_renewal_412_resubscribes_and_swaps_sid` also asserts the
-    resubscribe re-arms the detector, and `test_failed_resubscribe_reports_subscription_lost`
-    that a resubscribe answered 500 reports the subscription lost
-  - `broker::tests::test_idle_subscription_stays_on_events_and_silent_one_polls` — through a
-    real broker, its monitor and the callback server with a 300 ms wait: of two subscriptions on
-    the fake speaker, the one sent a NOTIFY stays on events through 2.5 s of silence and the one
-    sent none polls. The detector-before-router order in `register_speaker_service` is not
-    covered: the race it closes cannot be forced from a test
-- [x] Shutdown promptness (RFC 5737 TEST-NET-3 addresses; each verified):
-  - `test_stop_polling_does_not_hold_lock_across_shutdown` — a concurrent
-    `start_polling`/`is_polling` completes while a slow shutdown is in flight; asserts the
-    stopper is not finished first, so it cannot pass vacuously
-  - `test_shutdown_interrupts_pending_sleep` — a stop cuts short a 60 s sleep
-  - `test_shutdown_signal_wakes_a_later_sleep` — pins `notify_one` over `notify_waiters`
-- [x] Polling never gives up: `test_polling_survives_a_long_run_of_failures` (eight failures,
-      then an answer), `test_next_poll_delay_backs_off_to_the_cap` (5, 10, 20, then 30 s)
-- [x] Teardown by drop: `test_dropped_task_stops_polling`;
-      `broker::tests::test_drop_unsubscribes_and_stops_tasks` (the receiver ends and the
-      UNSUBSCRIBE is sent); `firewall::tests::test_drop_stops_timeout_monitor` (observed through
-      a `Weak` to the state map, which only the monitor otherwise holds);
-      `server::tests::test_drop_shuts_the_server_down`
-- [x] Against the scripted speaker (each verified):
-  - `test_duplicate_registration_does_not_resubscribe` — a duplicate returns the existing ID and
-    the speaker sees one SUBSCRIBE; a second service on the same speaker is a new registration
-  - `test_stalled_subscribe_does_not_block_notify_intake` (§3.1)
-  - `test_renewal_failure_action` — 412 and expiry resubscribe; other failures, and `HTTP 4120`,
-    retry
-  - `test_renewal_412_resubscribes_and_swaps_sid` — the registration maps to the new SID, the
-    old one is no longer found or routed, and is UNSUBSCRIBEd. The speaker grants 2 s and the
-    test waits 1.1 s, past half the grant but short of expiry, so the resubscribe is due to the
-    412
-  - `test_resubscribe_after_removal_cancels_new_subscription` — the compare-and-swap; also pins
-    that `remove_subscription` releases its SID from the router
-- [x] Renewal scheduling (each verified): `test_renewal_check_wait` (floor, ceiling, no panic
-      below the floor), `test_retry_backoff`, `test_failed_renewal_backs_off_before_retrying`
-      (fails if `check_renewals` or `next_renewal_due_in` ignores the backoff, or the failure is
-      not recorded), `test_renewal_loop_renews_short_grant_before_expiry` (a 6 s grant is renewed
-      between 2.5 s and 6 s after the SUBSCRIBE)
-- [x] Callback URL from one source: `test_base_url_is_reused_not_rebuilt`
+| Test | Guards |
+|------|--------|
+| `test_new_smoke` | The real constructor and worker, watching on loopback; the receiver disconnects once the manager is dropped |
+| `test_notify_reaches_the_event_receiver` | A NOTIFY sent to the callback URL from the SUBSCRIBE comes out of the receiver `new()` returned as a `UPnPNotification` |
+| `test_grace_teardown_runs_on_the_worker_thread` | The teardown runs on the `sonos-events` thread, after the grace period and not before: there is no timer thread |
+| `test_stalled_subscribe_does_not_hold_up_another_service` | A stalled SUBSCRIBE holds up neither another service on the same speaker nor the callback server |
+| `test_closed_registration_falls_silent` | With `refuse_subscribes = usize::MAX`, a closed registration sends no more SUBSCRIBE retries or polls |
+| `test_drop_unsubscribes_and_exits` | Dropping every holder and the manager unsubscribes both registrations concurrently (`slow_unsubscribe`) and the receiver disconnects |
+| `worker::tests::a_notify_clears_the_silent_hint` | A NOTIFY on a bound SID clears the device's silent mark and reaches the task; one on an unknown SID changes nothing |
 
-### 8.4 Callback server tests
+### 8.5 Callback server tests
 
 `src/callback/server.rs` and `src/callback/router.rs` (unit), `src/callback/end_to_end_tests.rs`
 (real HTTP with a `reqwest` client and raw sockets):
@@ -1575,31 +1562,29 @@ hangs. Races `sublease` tests itself are not repeated.
       cap and drop-oldest (`test_pending_buffer_is_bounded`,
       `test_pending_buffer_evicts_oldest_first`), replay keeps the arrival instant
       (`test_replayed_event_keeps_original_arrival_instant`)
-- [x] Firewall coordinator transitions (`test_first_subscription_starts_monitoring`,
-      `test_event_received_marks_accessible`, `test_timeout_marks_blocked`,
-      `test_cached_status_reused`, `test_cancel_detection_drops_only_unfinished_detections`)
 - [x] End to end: event flow, concurrent subscriptions, dynamic registration, URL and port,
       malformed requests, NOTIFY-before-register replay, 413 for an oversized body, 400 for an
       invalid NT with no NTS, 411 for no `Content-Length`
 
-### 8.5 Test Fixtures & Mocks
+### 8.6 Test Fixtures & Mocks
 
 | Dependency | Strategy | Location |
 |------------|----------|----------|
-| Speaker GENA endpoint | `FakeSpeaker`: scripted HTTP responder on `127.0.0.1:1400`; per test, its SIDs, first grant and RENEW reply (`412`, `500`, or a grant). Records each request and the last `CALLBACK` URL | `src/fake_speaker.rs` |
-| Speaker that never answers | `StallingSpeaker`: accepts and holds the connection | `src/broker.rs` tests |
+| Speaker GENA endpoint | `FakeSpeaker`: a scripted HTTP responder on `127.0.0.1:1400`, configured by a `Script`: the SIDs successive SUBSCRIBEs hand out (a 500 once they run out), the first grant, the RENEW reply (`RenewReply::PreconditionFailed`, `ServerError` or `Grant(secs)`), `refuse_subscribes` (the first n SUBSCRIBEs get a 500), `stall` (requests whose path contains it are held unanswered until `release()` or drop; `""` stalls everything) and `slow_unsubscribe` (a delay before an UNSUBSCRIBE is answered). Records each request, with its time, and the last `CALLBACK` URL | `src/fake_speaker.rs` |
 | Polling | `DeviceStatePoller::Fake`, a closure returning scripted `EventData` | `src/polling/strategies.rs` |
+| Time, in the machine | Every input takes `now`; tests pass `t0 + secs(n)` | `src/registration/machine.rs` tests |
+| Time, in tasks and the worker | Fast `Timing` through `Env` or `Config` | task and manager tests |
 | Grace-period clock | `sublease::ManualTimer` | `src/manager.rs` tests |
-| Watch registry | `OrderingRegistry`, `ParkingRegistry`, `PanickingRegistry` | `src/manager.rs` tests |
+| Watch registry | `OrderingRegistry`, `ParkingRegistry`, `PanickingRegistry`, `ThreadRegistry` (records each call's thread and time) | `src/manager.rs` tests |
 | Network interfaces | Synthetic `(addr, netmask)` pairs into the pure selectors | `src/callback/server.rs` tests |
-| Unreachable speaker | RFC 5737 TEST-NET-3 (`203.0.113.x`) | Throughout |
-| `ManagedSubscription` | Only `FakeSpeaker` can produce one | Logic that would otherwise need one is extracted into functions taking collaborators explicitly — `teardown_registration`, `handle_polling_request`, `activate_eager_polling`, `process_notification_for_registration` |
+| Unreachable speaker | `127.0.0.2` for poll-only task tests; RFC 5737 TEST-NET-3 (`203.0.113.x`) in the poller test | `src/registration/task.rs`, `src/polling/strategies.rs` |
 
 **Port 1400.** The SOAP client always targets port 1400, so tests that bind a fake speaker there
 cannot pick their own port. They hold `SPEAKER_PORT_LOCK` (`src/lib.rs`), and skip with a message
-when the port is taken by something outside the test binary. They unregister (or drop their
-guard and wait for the UNSUBSCRIBE) before releasing the lock: a dropped broker sends its
-UNSUBSCRIBEs only as the runtime reaps its tasks, possibly to the next test's speaker.
+when the port is taken by something outside the test binary. They close their registrations
+(task tests wait for the task to end; manager tests drop their guards and the manager and wait
+for the UNSUBSCRIBE or the receiver to disconnect) before releasing the lock, so no request
+reaches the next test's speaker.
 
 **Callback ports.** Tests must not hardcode a range. `free_port_range()` binds `0.0.0.0:0`, records
 the OS-assigned port and releases it. Hardcoded ranges were disjoint only within one test binary;
@@ -1611,7 +1596,7 @@ out ephemeral ports sequentially, so neighbouring tests' `bind(0)` calls landed 
 taken from that range), keeps blocks disjoint within a process with an atomic offset, starts at a
 PID-derived base, and checks the block free by holding all of it at once.
 
-### 8.6 Integration Tests
+### 8.7 Integration Tests
 
 None in this crate. Behaviour against real speakers is exercised through `sonos-sdk` and the
 `sonos-cli` application.
@@ -1627,7 +1612,7 @@ None in this crate. Behaviour against real speakers is exercised through `sonos-
 | NOTIFY to consumer | < 100 ms | Real-time feel |
 | Polling latency | interval + one poll | Fallback only |
 | Memory per in-flight request | ≤ ~128 KiB | 64 KiB body plus one lossy-decode copy, under hostile input |
-| Concurrent polling tasks | 50 | Bound load on speakers |
+| GENA requests in flight per registration | 1 | A RENEW never races its own UNSUBSCRIBE |
 
 ### 9.2 Critical Paths
 
@@ -1635,29 +1620,27 @@ None in this crate. Behaviour against real speakers is exercised through `sonos-
    `route_event` takes the router's *write* lock, because the registered check and the buffering
    must be one critical section; at UPnP event rates that costs nothing. The body is copied once
    by `from_utf8_lossy`, bounded by the cap, and only after header validation.
-2. **Processing** (`EventProcessor::process_upnp_notification`). The SID lookup scans every
-   active subscription (O(subscriptions)); XML parsing is O(body).
-3. **Registry**. O(1) lookups in either direction under one lock; `count_for_speaker` is a scan,
-   run once per registration.
+2. **Routing** (`route_notify`, `src/worker.rs`). One `HashMap` lookup by SID and one channel
+   send to the task; no lock.
+3. **Processing** (`Task::deliver_notify`). `Machine::handle` is O(1); XML parsing is O(body)
+   and runs on the runtime thread, in the task.
 
 ### 9.3 Resource Management
 
 | Resource | Acquisition | Release |
 |----------|-------------|---------|
 | Worker thread and runtime | `SonosEventManager::new` | Command channel closes (manager and every guard gone); the thread is detached |
-| `sublease` timer thread | Pool build | With the pool |
-| GENA subscription | First lease for an `(ip, service)` | 50 ms after the last guard; on broker drop via `ManagedSubscription`'s `Drop` |
-| Router SID | Subscription creation or resubscribe | Unregistration, resubscribe swap, `remove_subscription` |
-| Polling task | Fallback trigger | `Stop` (events resumed), unregistration, or drop |
-| Broker background tasks | Broker creation (four) | Aborted on drop |
-| Callback port | Server creation | Server drop (graceful shutdown) |
-| Firewall states | A device's first subscription | `cancel_detection`, eviction at 100, or coordinator drop |
+| Grace-period timer | `ManualTimer`, no thread | With the pool |
+| Registration task | `Command::Subscribe` (first lease on a key) | After `Close`, once no GENA request or poll is in flight; abandoned after 2 s at shutdown |
+| GENA subscription | The task's SUBSCRIBE | UNSUBSCRIBE at `Close`; replaced after a 412 or expiry |
+| Router SID and `sids` entry | `Bind` after each successful SUBSCRIBE | `Unbind` at `Close` or before a resubscribe |
+| Silent mark | A missed first-NOTIFY deadline | Any NOTIFY routed from the device, or worker exit |
+| Blocking-pool thread | Each GENA request and each poll | When the call returns |
+| Callback port | Server creation | Server drop at worker shutdown (graceful) |
 | NOTIFY body buffer | Per request, ≤ 64 KiB | End of request |
 | Pending buffer | Unknown SID, ≤ 256 entries | TTL, cap eviction, replay, or `unregister` |
-| Event channel | `SonosEventManager::new` | Every sender gone: broker dropped and its tasks reaped |
+| Event channel | `SonosEventManager::new` | Every sender gone: the worker has returned and its tasks have ended |
 | HTTP connections | `SonosClient` singleton | Pooled in `soap-client` |
-
----
 
 ## 10. Security Considerations
 
@@ -1673,10 +1656,10 @@ speaker from a hostile sender. Every unbounded buffer would be a memory-exhausti
 | Memory exhaustion via large body | Medium | High | 413 on declared or read size over 64 KiB; 411 without `Content-Length` (§10.4) |
 | Memory exhaustion via pending buffer | Medium | High | 256-entry cap, drop-oldest, TTL sweep on every `route_event` (§10.5) |
 | Panic via non-ASCII payload | Medium | Medium | `preview()` snaps to a char boundary (§10.6) |
-| Spoofed SID | Low | Medium | Only registered SIDs are forwarded; the processor drops SIDs with no live subscription |
+| Spoofed SID | Low | Medium | Only SIDs the router has registered are forwarded; the worker drops a SID no task has bound, and a task ignores every SID but its live one |
 | Unbounded internal channels | Low | Medium | Gated by the size and buffer caps above |
 | XML entity expansion | Low | Medium | Parsing is sonos-api's (`quick-xml`) |
-| Resource exhaustion by registration | Low | Medium | `max_registrations` (1000), `max_concurrent_polls` (50) |
+| Resource exhaustion by registration | Low | Low | A registration exists only for an `(ip, service)` the consumer leases; nothing a NOTIFY sender controls creates one |
 
 ### 10.2 Sensitive Data
 
@@ -1695,8 +1678,8 @@ speaker from a hostile sender. Every unbounded buffer would be a memory-exhausti
 | `SID` | Present, UTF-8 | `validate_upnp_headers`, `upnp_header` |
 | `NT` / `NTS` | If present, `upnp:event` / `upnp:propchange`, each checked independently | `validate_upnp_headers` |
 | Event body | Size-capped; parsed by sonos-api | `EventProcessor` |
-| SID routing | Must be registered (router) and live (processor) | `EventRouter::route_event`, `get_subscription_by_sid` |
-| Registrations | Capacity, duplicates | `SpeakerServiceRegistry::register` |
+| SID routing | Must be registered (router), bound (worker) and live (machine) | `EventRouter::route_event`, `route_notify`, `Machine::handle` |
+| Registrations | One per key | The worker's `registrations` map; `sublease` subscribes a key once until it is torn down |
 
 Header validation must precede `String::from_utf8_lossy`: the decode allocates a second full copy,
 so validating first means an invalid request costs only the capped buffered bytes.
@@ -1756,19 +1739,20 @@ walks the cut back to the nearest char boundary; it is a free function so it can
 
 | Level | What's Logged |
 |-------|--------------|
-| `error` | Worker could not build its runtime or broker ("no events will be delivered"); first failure of a run to start polling ("events for this service are lost until it recovers"); eager polling failed for a blocked device; callback serve task stopped with an error; a teardown panicked (`WatchRegistry`) |
-| `warn` | Worker failed to register a pair; "speaker dropped its event subscription; resubscribed" (ip, service, old and new SID); "speaker is not on any local subnet", once per speaker; a device marked `Blocked`; "failed to process UPnP event; update dropped"; "polling failed; retrying with backoff", once per run; oversized NOTIFY body |
-| `info` | Callback server listening (port); event worker started / shut down; "UPnP subscription failed; falling back to polling"; "UPnP events unavailable; polling instead" (with reason); "UPnP events resumed; polling stopped"; "polling recovered" |
-| `debug` | Registration and unregistration steps; renewals and failed renewals; failed resubscribes; retries of failing polls and starts; stale polling starts dropped; teardown not sent; rejected NOTIFYs (bad headers, unreadable body); accepted events; buffering, eviction and replay; firewall detection steps; dropped events for unknown SIDs |
-| `trace` | Each port that failed to bind; each NOTIFY's method, path, sizes and headers; event bodies (truncated by `preview()` past 200 bytes); event routing; polled state changes |
+| `error` | Worker could not build its runtime or start the callback server ("no events will be delivered"); callback serve task stopped with an error; a teardown panicked (`WatchRegistry`) |
+| `warn` | "subscription lost; resubscribing" (412 or expiry); "speaker is not on any local subnet", once per speaker; "unparsable NOTIFY dropped"; "registrations still unsubscribing at shutdown; abandoned"; oversized NOTIFY body |
+| `info` | Callback server listening (port); event worker started / shut down; "SUBSCRIBE failed; polling and retrying"; "events are not arriving; polling"; "events are arriving; polling stopped" |
+| `debug` | Registering, closing and ending registrations; a `Subscribe` for a key already running; "subscribed" (SID, `renew_in`); RENEW, UNSUBSCRIBE and poll failures; teardown not sent; NOTIFY for an unbound SID dropped; rejected NOTIFYs (bad headers, unreadable body); accepted events; buffering and replay; interface enumeration failure |
+| `trace` | Each port that failed to bind; each NOTIFY's method, path, sizes and headers; event bodies (truncated by `preview()` past 200 bytes); "renewed"; each registration step |
 
-An ordinary failed renewal and a failed resubscribe stay at `debug`: both are retried after a
-backoff and polling covers the gap. Fallbacks and recoveries are at `info` because neither cycles
-for an idle speaker any more, so each is worth seeing.
+A failed SUBSCRIBE logs at `info` on every attempt, retries included: at the 150 s cap that is
+one line every 2.5 minutes per registration on an unreachable speaker. Failed RENEWs, polls and
+UNSUBSCRIBEs stay at `debug`: they are retried or harmless, and polling covers the gap. The
+fallback and the recovery are at `info` because neither cycles for an idle speaker.
 
 ### 11.2 Metrics
 
-None. Every lifecycle transition is logged with its registration ID, speaker IP and service.
+None. Every lifecycle transition is logged with its speaker IP and service.
 Counters nobody read cost locks on the hot path, and were removed.
 
 ### 11.3 Tracing
@@ -1782,35 +1766,33 @@ request-scoped spans would be one attribute.
 
 ### 12.1 Configuration Options
 
-None public. `EventBroker::new` always uses `BrokerConfig::default()` (§5.1):
+None public. `SonosEventManager::new` always uses `Config::default()` (`src/worker.rs`), whose
+`timing` is `Timing::default()` (`src/registration/machine.rs`):
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `callback_port_range` | `(u16, u16)` | `(3400, 3500)` | Ports tried for the callback server |
-| `base_polling_interval` | `Duration` | 5 s | Polling interval (fixed) |
-| `max_polling_interval` | `Duration` | 30 s | Cap on the poll error backoff |
-| `max_concurrent_polls` | `usize` | 50 | Simultaneous polling tasks |
-| `first_event_timeout` | `Duration` | 15 s | First-NOTIFY wait per subscription, and firewall wait per device |
-| `max_registrations` | `usize` | 1000 | Registered `(ip, service)` pairs |
-| `renewal_threshold` | `Duration` | 300 s | Twice the renewal loop's longest sleep |
+| `Config::callback_port_range` | `(u16, u16)` | `(3400, 3500)` | Ports tried for the callback server |
+| `Timing::first_notify` | `Duration` | 15 s | First-NOTIFY wait per SID |
+| `Timing::poll_interval` | `Duration` | 5 s | Polling interval (fixed) |
+| `Timing::poll_max` | `Duration` | 30 s | Cap on the poll error backoff |
+| `Timing::retry_base` | `Duration` | 2 s | First SUBSCRIBE/RENEW retry delay, doubling |
+| `Timing::retry_max` | `Duration` | 150 s | Cap on the SUBSCRIBE/RENEW retry delay |
 
-The struct stays because tests need an OS-assigned callback port and polling intervals long
-enough that a fallback task never polls.
+Both structs stay because tests need fallbacks, retries and polls within milliseconds; they
+reach a real worker through the crate-private `SonosEventManager::with_config`.
 
 Constants:
 
 | Constant | Value | Where |
 |----------|-------|-------|
 | `GRACE_PERIOD` | 50 ms | `src/manager.rs` |
-| `RENEWAL_CHECK_FLOOR` | 2 s | `src/broker.rs` |
-| `RETRY_BACKOFF_BASE` / `RETRY_BACKOFF_MAX` | 2 s / 150 s | `src/subscription/manager.rs` |
-| `MAX_POLLING_RETRY_BACKOFF` | 600 s | `src/subscription/event_detector.rs` |
+| `SHUTDOWN_PATIENCE` | 2 s | `src/worker.rs` |
 | `MAX_NOTIFY_BODY_BYTES` | 64 KiB | `src/callback/server.rs` |
 | `TRACE_PREVIEW_BYTES` | 200 | `src/callback/server.rs` |
 | `MAX_PENDING_EVENTS` / `BUFFER_TTL` | 256 / 5 s | `src/callback/router.rs` |
-| `MAX_TRACKED_DEVICES` | 100 | `src/firewall.rs` |
 
-Firewall monitor tick: 1 s. Detector check: `first_event_timeout / 3`, at least 1 s.
+The renewal delay is not configured here: it is half the grant, from sonos-api's
+`ManagedSubscription::renewal_due_in`.
 
 ### 12.2 Environment Variables
 
@@ -1841,7 +1823,8 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 
 | Version | Changes |
 |---------|---------|
-| next | `callback-server`, `sonos-stream` and `sonos-event-manager` merged into this crate; public surface cut to eight types; `EventIterator` and the worker's forwarding task removed; the broker sends to the consumer's `Sender` |
+| 0.13.0 | `callback-server`, `sonos-stream` and `sonos-event-manager` merged into this crate; public surface cut to eight types; `EventIterator` and the worker's forwarding task removed; the producers send to the consumer's `Sender` |
+| next | `EventBroker`, `SpeakerServiceRegistry`, `SubscriptionManager`, `EventDetector`, `FirewallDetectionCoordinator`, `PollingScheduler` and `BrokerConfig` replaced by one state machine and task per registration and a worker that never awaits network I/O. `sublease` 0.2.1's `ManualTimer` is driven by the worker, so there is no timer thread. A failed SUBSCRIBE is retried while polling. The registration and polling caps are gone. Public API unchanged |
 
 ---
 
@@ -1851,14 +1834,12 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 
 | Limitation | Impact | Workaround | Planned Fix |
 |------------|--------|------------|-------------|
-| **One callback URL for all subscriptions** | A household spanning genuinely different subnets gets a URL only one half can reach; the rest logs a warning and polls | Polling still delivers state, less promptly | **Named follow-up**: per-subscription callback URLs. `SubscriptionManager::callback_url` is one `String`, so this needs a signature change from `create_subscription` down; `select_interface` / `local_ip_for_speaker` are the pieces to consume. Moot on the dev network (one flat /22), but multi-subnet households are **not** supported today |
+| **One callback URL for all subscriptions** | A household spanning genuinely different subnets gets a URL only one half can reach; the rest logs a warning and polls | Polling still delivers state, less promptly | **Named follow-up**: per-subscription callback URLs. `Env::callback_url` is one `String` shared by every task; `select_interface` / `local_ip_for_speaker` are the pieces to consume. Moot on the dev network (one flat /22), but multi-subnet households are **not** supported today |
 | Interface selection is address-based, not route-based | A speaker reachable only through a gateway is reported unreachable | Polling | Consult the routing table |
 | A subscription that stops delivering after its first NOTIFY is not noticed by silence | A rebooted speaker is not updated until its next RENEW (half the grant, 15 min by default) is answered 412; a dead callback server is never noticed | None | Re-arm on a signal that a speaker restarted (e.g. topology change), not on silence |
-| Commands are handled one at a time | A SUBSCRIBE to an unreachable speaker delays every later Subscribe/Unsubscribe by up to the SOAP client's timeout. Events and renewals are not delayed | None | Handle commands for different keys concurrently, keeping per-key order |
-| A failed registration still holds the lease | The guard exists but nothing subscribes or polls for that pair until it is released and re-acquired | None | Report registration failure back to the facade |
-| Registry callback runs under the pool lock | A slow registry stalls every lease and teardown | Contract on `WatchRegistry` | None |
+| Registry callback runs under the pool lock, on the worker thread | A slow registry stalls every lease and teardown, and the worker with them | Contract on `WatchRegistry` | None |
 | A failed `Unsubscribe` is forgotten | The speaker may hold the subscription until it expires | GENA subscriptions expire on their own | None |
-| Dropping the broker with live subscriptions | Each `ManagedSubscription::drop` sends a blocking UNSUBSCRIBE on the runtime thread | Unregister first, as the worker does | None; the drop path is a backstop |
+| Shutdown waits at most 2 s | Registrations still unsubscribing then are abandoned; the worker thread is detached, so a process that exits at once can lose UNSUBSCRIBEs | The speaker drops each subscription when it expires | None |
 | Blocking SOAP client | A blocking-pool thread per poll and per GENA call | `spawn_blocking` everywhere | An async SOAP client |
 | GroupManagement polling returns a constant empty state | Polling never surfaces GroupManagement state | None needed: action-only, ignored by `sonos-state` | Get operations upstream, if Sonos adds any |
 | Chunked NOTIFY bodies rejected (411) | A device omitting `Content-Length` could not deliver events | None needed for Sonos | Revisit if such a device appears |
@@ -1867,10 +1848,9 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| SID lookup scans every subscription | `SubscriptionManager::get_subscription_by_sid` | Low | Index by SID if households ever hold hundreds of subscriptions |
-| String errors from `CallbackServer::new` | `src/callback/server.rs` | Low | Typed variants inside `BrokerError` |
+| String errors from `CallbackServer::new` | `src/callback/server.rs` | Low | A typed error |
+| A RENEW's 412 is found by matching error text | `is_precondition_failed`, `src/registration/task.rs` | Low | A typed variant upstream, at the next semver break of `sonos-api` |
 | No request-scoped spans | `handle_notify` | Low | `#[tracing::instrument]` |
-| Per-module error enums | `src/error.rs` | Low | Each is raised and handled inside its module; revisit when those modules are rewritten |
 
 ---
 
@@ -1899,7 +1879,9 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 
 | Term | Definition |
 |------|------------|
-| Registration | One `(speaker_ip, service)` pair tracked by the broker, named by a `RegistrationId` |
+| Registration | One `(speaker_ip, service)` pair with a running task, named by a `RegistrationId` |
+| Machine | A registration's pure state machine: `Machine::handle(Input, now) -> Vec<Action>` |
+| Silent device | A device whose subscription missed its first-NOTIFY deadline; its next registration polls at once |
 | Lease / guard | One `WatchGuard` holding a `sublease::Lease` on an `(ip, service)` key |
 | Grace period | The 50 ms after the last guard drops during which a re-acquire cancels the teardown |
 | SID | Subscription identifier from the SUBSCRIBE response, carried in every NOTIFY's `SID` header |
@@ -1908,6 +1890,7 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 | First NOTIFY | The full-state NOTIFY a speaker sends right after each SUBSCRIBE |
 | Enriched event | Service state plus registration, speaker, service, source and observation instant |
 | Polling fallback | Reading a registration's state every 5 s when its NOTIFYs cannot arrive |
+| GENA | UPnP's eventing protocol: SUBSCRIBE (with a SID, a RENEW), UNSUBSCRIBE and NOTIFY |
 
 ### B. References
 

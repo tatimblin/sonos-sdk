@@ -24,9 +24,9 @@ If a firewall blocks incoming connections to your machine, step 3 fails silently
 
 The SDK detects this and falls back to polling. You don't need to change your code — `watch()` and `sonos.iter()` work the same way regardless of whether values arrive via push or poll.
 
-**How detection works:** detection is per device and needs no probe traffic. After the first subscription to a device, the SDK waits up to **15 seconds** for a real UPnP event from it. If one arrives, that device is marked accessible. If none does, the device is marked blocked and switched to polling. The verdict is cached per device, so later subscriptions to the same speaker skip the wait.
+**How detection works:** detection needs no probe traffic. A Sonos speaker sends a full-state event right after every subscription, so after each one the SDK waits up to **15 seconds** for it. If none arrives, that subscription switches to polling (the subscription is kept), and the speaker is remembered as silent, so later subscriptions to it poll from the start instead of waiting again. Any event that does arrive from the speaker clears that mark and stops polling for its subscription.
 
-A speaker sends events only when something changes, so a speaker that goes quiet after its first event is idle, not blocked, and stays on push events. The SDK also polls a speaker whose subscription was lost and could not be renewed, and goes back to push events as soon as one arrives.
+A speaker sends events only when something changes, so a speaker that goes quiet after its first event is idle, not blocked, and stays on push events. The SDK also polls a speaker whose subscription request failed, keeps retrying the subscription (backing off up to 2.5 minutes), and goes back to push events once one succeeds and its first event arrives.
 
 **Polling interval:** 5 seconds. After a failed poll the SDK backs off, up to 30 seconds between retries.
 
@@ -84,8 +84,9 @@ For more detail, turn on tracing:
 tracing_subscriber::fmt::init();
 
 // Run with RUST_LOG=sonos_events=debug
-// Look for "UPnP events unavailable; polling instead", whose `reason` field is
-// FirewallBlocked, NoFirstEvent or SubscriptionLost
+// Look for "events are not arriving; polling" (preceded by "SUBSCRIBE failed;
+// polling and retrying" when the subscription itself failed), and later
+// "events are arriving; polling stopped"
 ```
 
 ## Performance comparison

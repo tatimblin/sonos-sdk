@@ -10,7 +10,7 @@ description: Add event streaming support for a Sonos service in sonos-events. Im
 This skill adds event streaming support for a UPnP service to the sonos-events crate. It handles:
 1. **State Type** - Define the canonical `{Service}State` in sonos-api
 2. **Event Processing** - Convert sonos-api events into `EventData` variants
-3. **Polling Fallback** - Implement a polling strategy for firewall scenarios
+3. **Polling Fallback** - Implement a polling strategy for when UPnP events do not arrive
 
 ## Prerequisites
 
@@ -149,11 +149,11 @@ a compile error rather than a silent drop.
 Add an arm to the `match` in `poll_sonos()` in `sonos-events/src/polling/strategies.rs`.
 Each arm is a non-capturing closure that calls the service's blocking sonos-api `poll()` and
 wraps the result in its `EventData` variant; `poll_sonos` runs it on `spawn_blocking`.
-Change detection is the scheduler's job: it compares consecutive `EventData` values with
-`PartialEq`, so a poll never compares fields itself.
+Change detection is the registration task's job: it compares consecutive `EventData` values
+with `PartialEq`, so a poll never compares fields itself.
 
 ```rust
-let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match pair.service {
+let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match service {
     // ... existing arms ...
     Service::NewService => |client, ip| {
         new_service::state::poll(client, ip).map(EventData::NewService)
@@ -163,7 +163,7 @@ let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match pair.ser
 
 The match is exhaustive over `Service`, so a new variant without an arm is a compile error.
 An action-only service (one with no Get operations, like GroupManagement) returns a constant
-state from its arm without a request, so the scheduler sees no change after the first poll.
+state from its arm without a request, so no change is seen after the first poll.
 
 ### Step 5: Add Tests
 
@@ -199,8 +199,9 @@ If the sonos-api event has different field names than expected, check:
 - The getter methods on the sonos-api event struct
 
 ### Polling Not Detecting Changes
-- Ensure state serialization is deterministic — the scheduler diffs JSON strings, so a
-  non-deterministic field order looks like a change on every poll
+- Ensure the State type's `PartialEq` is stable across polls of an unchanged device — the
+  registration task compares consecutive polls with it, so a field that differs every time
+  (a timestamp, say) looks like a change on every poll
 - Check that `poll()` reads all relevant state
 - A field with no Get operation is always `None` when polled and can only change via events
 

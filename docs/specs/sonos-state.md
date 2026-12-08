@@ -219,8 +219,8 @@ reference to `StateManager`. Every `iter()` registers a **new subscriber with it
 receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManager>`.
 
 **Why `polled`**: `sonos-events` falls back to polling a subscription whose NOTIFYs cannot
-arrive (no first NOTIFY, a lost subscription, a firewalled device, or a failed SUBSCRIBE), and
-returns to events when one arrives, without telling anyone. The event worker records each
+arrive (no first NOTIFY within 15 s, a failed SUBSCRIBE, or a device that already missed a
+first NOTIFY), and returns to events when one arrives, without telling anyone. The event worker records each
 event's `EventSource` against its `(ip, service)` — inserted for `PollingDetection`, removed for
 `UPnPNotification` — before any filtering, since a polled update nobody watches is still
 evidence of the fallback. `StateWatchRegistry::unregister_watches_for_service` removes the pair
@@ -712,21 +712,20 @@ For a **UPnP NOTIFY**:
 1. `EventRouter::route_event` stamps `NotificationPayload::received_at` when the HTTP NOTIFY
    lands, before taking its own lock. An event buffered during the SUBSCRIBE/NOTIFY race keeps
    its *original* arrival instant when replayed, not the replay instant.
-2. `EventProcessor::process_notification_for_registration` threads that instant into
-   `EnrichedEvent::observed_at`, so the SID lookup, the XML parse, and the channel hop are not
-   counted as part of the observation.
+2. The registration task's `deliver_notify` (`sonos-events/src/registration/task.rs`) threads
+   that instant into `EnrichedEvent::observed_at`, so the routing by SID, the XML parse, and the
+   channel hops are not counted as part of the observation.
 3. The worker stamps from it rather than from `Instant::now()`.
 
-For a **poll**, the polling loop in `sonos-events/src/polling/scheduler.rs` captures the instant
-immediately before the poll and threads it into `EnrichedEvent::observed_at`. A poll response
-describes the device as of the request, exactly like `fetch()`, so the SOAP round trip and the
-change comparison fall *after* the observation. The capture
-sits inside the loop iteration and below the interval sleep, not above it: backdating past the
-sleep would make a legitimately newer poll look older than it is and get dropped as stale —
-the inverse failure, and the more damaging one.
+For a **poll**, the registration task in `sonos-events/src/registration/task.rs` captures the
+instant immediately before the poll request (in the task its `Poll` action spawns) and threads
+it into `EnrichedEvent::observed_at`. A poll response describes the device as of the request,
+exactly like `fetch()`, so the SOAP round trip and the change comparison fall *after* the
+observation. The capture is taken when the poll is sent, not when it was scheduled: backdating
+past the wait between polls would make a legitimately newer poll look older than it is and get
+dropped as stale — the inverse failure, and the more damaging one.
 
-`EnrichedEvent` carries both clocks on purpose. `timestamp: SystemTime` remains for display and
-logging; `observed_at: Instant` is what ordering uses. The wall clock is unusable for ordering
+`EnrichedEvent` carries only the monotonic clock: `observed_at: Instant` is what ordering uses. The wall clock is unusable for ordering
 because an NTP correction can step it backwards, which would invert the comparison. Deriving an
 `Instant` from the existing `SystemTime` was rejected for the same reason: it needs a captured
 (`SystemTime`, `Instant`) reference pair, and any backwards wall-clock jump between capture and

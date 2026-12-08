@@ -15,11 +15,11 @@ The crate contains:
   any `WatchGuard` is and torn down 50 ms after the last one drops unless re-acquired. The
   counting, grace period and race handling are the
   [`sublease`](https://crates.io/crates/sublease) pool's; this crate supplies the transport.
-- The event broker, which registers speaker/service pairs, subscribes, renews, and switches
-  each registration between UPnP events and polling.
-- The HTTP callback server that receives NOTIFY requests and routes each one to its
-  subscription by SID.
-- Firewall detection and the polling scheduler.
+- One task per `(ip, service)` registration, running a pure state machine that subscribes,
+  renews, resubscribes, and switches the registration between UPnP events and polling.
+- The HTTP callback server that receives NOTIFY requests; the worker routes each one to its
+  registration by SID.
+- The per-service poller used by the polling fallback.
 
 ## Architecture Role
 
@@ -75,23 +75,23 @@ list what an implementation may and may not do inside that call.
 
 ## Threads and Runtime
 
-`SonosEventManager::new(registry)` spawns one background thread running one current-thread Tokio
-runtime. That runtime owns the broker, the callback server, the subscriptions and the polling
-tasks. The manager sends `Subscribe`/`Unsubscribe` commands to it over an unbounded channel,
-and the worker handles them one at a time, in order.
+`SonosEventManager::new(registry)` spawns one background thread, `sonos-events`, running one
+current-thread Tokio runtime. The worker loop on it owns the callback server and one task per
+`(ip, service)` registration. The manager sends `Subscribe`/`Unsubscribe` commands to it over
+an unbounded channel; the worker spawns a registration task for a `Subscribe` and closes it on
+the `Unsubscribe`. It also drives the `sublease` pool's timer, so the 50 ms grace-period
+teardowns run on the worker thread and there is no timer thread.
 
-The broker's tasks send each event straight to the `std::sync::mpsc::Sender` whose receiver
-`new()` returns; no task forwards events in between, and `send` never blocks. Events do
-not wait on a command: a SUBSCRIBE to an unreachable speaker delays later commands, not events.
-
-Blocking SOAP and GENA calls run on Tokio's blocking pool, so an unreachable speaker does not
-hold the runtime thread. If the runtime or the broker cannot be created, the worker logs and
-exits, and every later `acquire_watch` that needs a subscription returns
-`EventManagerError::WorkerDisconnected`.
+The worker never waits on the network. Each registration task sends its own SUBSCRIBE, RENEW,
+UNSUBSCRIBE and polls on Tokio's blocking pool, one GENA request at a time, so an unreachable
+speaker holds up only its own registration. Tasks send each event straight to the
+`std::sync::mpsc::Sender` whose receiver `new()` returns; `send` never blocks. If the runtime
+or the callback server cannot be created, the worker logs and exits, and every later
+`acquire_watch` that needs a subscription returns `EventManagerError::WorkerDisconnected`.
 
 The worker keeps running while the manager or any `WatchGuard` is alive. Once all are gone,
-it handles the final teardowns and then drops the broker, which stops its tasks and shuts the
-callback server down. The event receiver ends once the queued events have been delivered.
+it closes every registration, waits up to 2 s for their UNSUBSCRIBEs, and shuts the callback
+server down. The event receiver ends once the queued events have been delivered.
 
 ## Events
 
@@ -115,33 +115,37 @@ SUBSCRIBE, the changed ones after that.
 
 ## Polling Fallback
 
-A registration polls instead of waiting for events when:
+A registration polls (every 5 s, backing off to 30 s on errors, never giving up) instead of
+waiting for events when:
 
-- **SUBSCRIBE fails**
-- **No first NOTIFY** arrives within 15 s of a SUBSCRIBE. A device's first subscription that
-  times out marks the device firewalled, and its later registrations poll from the start.
-  Silence after the first NOTIFY is an idle speaker, which stays on events
-- **The subscription is lost**: the speaker forgot it and resubscribing failed
+- **SUBSCRIBE fails**. The SUBSCRIBE is retried meanwhile, from 2 s doubling to 150 s, until
+  it succeeds
+- **No first NOTIFY** arrives within 15 s of a SUBSCRIBE. The subscription is kept, and the
+  worker marks the device silent, so its next registration polls from the start until a
+  NOTIFY from the device arrives. Silence after the first NOTIFY is an idle speaker, which
+  stays on events
 
-Polling stops when a NOTIFY arrives for the registration. Subscriptions are renewed at half
-their granted timeout, and resubscribed when a speaker has forgotten them.
+Polling stops when a NOTIFY arrives on the registration's live subscription. Subscriptions are
+renewed at half their granted timeout; a RENEW answered 412, or one for a subscription that has
+expired, resubscribes at once, and polls only if that SUBSCRIBE fails. Until it is closed, a
+registration is always subscribing, subscribed or polling.
 
 ## Configuration
 
-None. The broker always runs on the crate-private `BrokerConfig::default()`:
+None. The worker always runs on the crate-private `worker::Config::default()`, whose timings
+are `registration::machine::Timing::default()`:
 
 | Setting | Default | Meaning |
 |-------|---------|---------|
 | `callback_port_range` | `(3400, 3500)` | Port range the callback server binds within |
-| `base_polling_interval` | 5s | Poll interval (fixed) |
-| `max_polling_interval` | 30s | Cap on the backoff after a failed poll |
-| `max_concurrent_polls` | 50 | Cap on simultaneous polling tasks |
-| `first_event_timeout` | 15s | How long a subscription's first NOTIFY may take before it polls, and before its device is called firewalled |
-| `max_registrations` | 1000 | Cap on speaker/service registrations |
-| `renewal_threshold` | 5min | The renewal loop checks at least every half of this. Renewal itself falls due at half each subscription's granted timeout |
+| `first_notify` | 15s | How long a subscription's first NOTIFY may take before the registration polls |
+| `poll_interval` | 5s | Poll interval (fixed) |
+| `poll_max` | 30s | Cap on the backoff after a failed poll |
+| `retry_base` | 2s | First retry delay after a failed SUBSCRIBE or RENEW; doubles per failure |
+| `retry_max` | 150s | Cap on the SUBSCRIBE/RENEW retry delay |
 
-Tests override the fields directly to get an OS-assigned callback port and polling that never
-fires.
+Renewal falls due at half each subscription's granted timeout. Tests pass fast timings to get
+fallbacks, retries and polls within milliseconds.
 
 ## Callback Server
 
@@ -149,7 +153,7 @@ One `axum` route accepts any path, serves only `NOTIFY`, caps bodies at 64 KiB, 
 `SID`, `NT` and `NTS` headers independently. It binds the first free port in
 `callback_port_range` on `0.0.0.0`. The callback URL every SUBSCRIBE sends uses one local
 address, chosen before any speaker is known: RFC 1918 private first, CGNAT (where VPN tunnels
-such as Tailscale live) last. The broker warns once per speaker that is on no subnet the host
+such as Tailscale live) last. The worker warns once per speaker that is on no subnet the host
 has an address on.
 
 ## Source Layout
@@ -157,14 +161,12 @@ has an address on.
 | Path | Contents |
 |------|----------|
 | `src/manager.rs` | `SonosEventManager`, `WatchGuard`, `WatchRegistry`, the `sublease` transport |
-| `src/worker.rs` | The background thread and its command loop |
-| `src/broker.rs` | `EventBroker`: registration, subscription upkeep, polling switches |
+| `src/worker.rs` | The background thread: its loop, command handling, SID routing and the lease pool's clock |
+| `src/registration/machine.rs` | The per-registration state machine and its timings |
+| `src/registration/task.rs` | The task that runs a machine: GENA requests, polls, NOTIFY parsing |
 | `src/callback/` | Callback server (`server.rs`) and SID router (`router.rs`) |
-| `src/events/` | `EnrichedEvent`, `EventData`, `EventSource`, and NOTIFY processing |
-| `src/subscription/` | Subscription lifecycle and the first-event detector |
-| `src/polling/` | Polling scheduler and per-service `poll_sonos` (one `match` over `Service`) |
-| `src/firewall.rs` | Per-device firewall detection |
-| `src/registry.rs` | Speaker/service registrations |
+| `src/events/` | `EnrichedEvent`, `EventData`, `EventSource`, and NOTIFY conversion |
+| `src/polling/` | Per-service `poll_sonos` (one `match` over `Service`) |
 
 There are no examples in this crate. The integrated behaviour is demonstrated from the public
 API:
