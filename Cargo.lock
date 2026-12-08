@@ -1233,7 +1233,6 @@ dependencies = [
  "sonos-sdk-discovery",
  "sonos-sdk-soap-client",
  "thiserror",
- "tokio",
  "tracing",
  "ureq 2.12.1",
 ]
@@ -1633,8 +1632,6 @@ dependencies = [
  "once_cell",
  "rustls",
  "rustls-pki-types",
- "serde",
- "serde_json",
  "url",
  "webpki-roots 0.26.11",
 ]

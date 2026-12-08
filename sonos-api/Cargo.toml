@@ -15,7 +15,7 @@ soap-client = { package = "sonos-sdk-soap-client", path = "../soap-client", vers
 serde = { workspace = true }
 thiserror = { workspace = true }
 paste = "1.0"
-quick-xml = { workspace = true }
+quick-xml = { workspace = true, features = ["serialize"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -23,7 +23,6 @@ tracing = { workspace = true }
 # compiles via `cargo clippy --all-targets`.
 sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.11.3" }
 proptest = { workspace = true }
-tokio = { workspace = true }
 ureq = "2.9"
 
 [lints]

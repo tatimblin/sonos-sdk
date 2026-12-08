@@ -27,15 +27,3 @@ pub enum SoapError {
         description: Option<String>,
     },
 }
-
-impl SoapError {
-    /// Construct a fault with no device-supplied description.
-    ///
-    /// Convenience for tests and for callers that only have a code.
-    pub fn fault(code: u16) -> Self {
-        Self::Fault {
-            code,
-            description: None,
-        }
-    }
-}

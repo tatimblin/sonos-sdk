@@ -270,12 +270,6 @@ impl SoapClient {
     }
 }
 
-impl Default for SoapClient {
-    fn default() -> Self {
-        Self::get().clone()
-    }
-}
-
 /// Whether an HTTP status should be treated as success.
 ///
 /// `ureq` already converts any status >= 400 into `Error::Status`, so the only
@@ -625,21 +619,6 @@ fn scan_envelope(xml: &str, action: &str) -> EnvelopeScan {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_soap_client_creation() {
-        // Test singleton pattern
-        let _client = SoapClient::get();
-
-        // Test that the client can be created without panicking
-        // and that it has the expected timeout configuration
-        // We can't easily test the timeout values directly, but we can verify
-        // the client was created successfully
-        let _default_client = SoapClient::default();
-
-        // Test that cloning works efficiently
-        let _cloned_client = SoapClient::get().clone();
-    }
 
     #[test]
     fn test_singleton_pattern_consistency() {
