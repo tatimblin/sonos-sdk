@@ -170,26 +170,7 @@ impl SonosSystem {
             }
         };
 
-        Self::from_discovered_devices(devices)
-    }
-
-    /// Create a new SonosSystem from pre-discovered devices (sync)
-    ///
-    /// Internal constructor used by `new()` and SDK unit tests.
-    /// Also available publicly when the `test-support` feature is enabled
-    /// (for integration tests and downstream test code).
-    #[cfg(not(feature = "test-support"))]
-    pub(crate) fn from_discovered_devices(devices: Vec<Device>) -> Result<Self, SdkError> {
-        Self::from_devices_inner(devices)
-    }
-
-    /// Create a new SonosSystem from pre-discovered devices (sync)
-    ///
-    /// Available publicly for integration tests when `test-support` is enabled.
-    /// Normal consumers should use [`SonosSystem::new()`] instead.
-    #[cfg(feature = "test-support")]
-    pub fn from_discovered_devices(devices: Vec<Device>) -> Result<Self, SdkError> {
-        Self::from_devices_inner(devices)
+        Self::construct(devices, false, |_| {})
     }
 
     /// Create a SonosSystem from pre-discovered devices WITHOUT any network I/O.
@@ -200,7 +181,8 @@ impl SonosSystem {
     /// steps still execute; with no topology they simply have nothing to do
     /// (the satellite set is empty, and no IPs have changed).
     ///
-    /// Use [`Self::from_devices_offline_with_topology`] to supply the topology
+    /// Use [`Self::from_devices_offline_with_groups`] or
+    /// [`Self::from_devices_offline_with_home_theaters`] to supply the topology
     /// the poll would have returned.
     ///
     /// Exists because the two network paths in the normal constructor
@@ -229,8 +211,8 @@ impl SonosSystem {
     /// afterwards on purpose: filtering that runs in the wrong *order* is the
     /// entire bug, so a test that reproduces the steps itself could not detect
     /// the production sequence regressing.
-    #[cfg(any(feature = "test-support", test))]
-    pub fn from_devices_offline_with_topology(
+    #[cfg(test)]
+    fn from_devices_offline_with_topology(
         devices: Vec<Device>,
         seed: impl FnOnce(&Self),
     ) -> Result<Self, SdkError> {
@@ -239,12 +221,9 @@ impl SonosSystem {
 
     /// Construct offline with an explicit group topology.
     ///
-    /// The `seed` closure of [`Self::from_devices_offline_with_topology`] receives
-    /// a `&Self` whose `state_manager` is private to this crate, so a downstream
-    /// crate cannot actually seed anything through it — and
-    /// [`Self::with_groups`] only ever builds single-member groups. That left
-    /// multi-member topology unreachable from outside, so a consumer could not
-    /// test behaviour that depends on group size or coordinator identity.
+    /// [`Self::with_groups`] only ever builds single-member groups, so without
+    /// this a consumer could not test behaviour that depends on group size or
+    /// coordinator identity.
     ///
     /// Takes the groups directly and applies them in the same window
     /// `ensure_topology` occupies in production, so the topology-dependent
@@ -329,10 +308,6 @@ impl SonosSystem {
         })
     }
 
-    fn from_devices_inner(devices: Vec<Device>) -> Result<Self, SdkError> {
-        Self::construct(devices, false, |_| {})
-    }
-
     /// The single construction sequence: in-memory wiring, topology, then the
     /// steps that depend on topology.
     ///
@@ -373,8 +348,8 @@ impl SonosSystem {
     /// Build the in-memory system: state manager, lazy event-init closure,
     /// API client and Speaker handles. Performs no network I/O.
     ///
-    /// Shared by [`Self::from_devices_inner`] and [`Self::from_devices_offline`]
-    /// so the Arc wiring below has exactly one definition.
+    /// Every constructor except `with_speakers` reaches it through
+    /// [`Self::construct`], so the Arc wiring below has exactly one definition.
     ///
     /// # Why the closure holds a `Weak<StateManager>`
     ///
@@ -452,7 +427,7 @@ impl SonosSystem {
         // 3. Build speakers (init fn is on StateManager — no per-speaker threading needed).
         //
         // No topology has been fetched yet, so satellite identity is unknown and
-        // every device is a candidate. `from_devices_inner` rebuilds this map
+        // every device is a candidate. `construct` rebuilds this map
         // once `ensure_topology` has run; the offline constructors have no
         // topology to consult and keep this provisional map as final.
         //
@@ -730,12 +705,6 @@ impl SonosSystem {
         find_speaker_by_name(&speakers, name)
     }
 
-    /// Get speaker by name (sync)
-    #[deprecated(since = "0.2.0", note = "renamed to `speaker()`")]
-    pub fn get_speaker_by_name(&self, name: &str) -> Option<Speaker> {
-        self.speaker(name)
-    }
-
     /// Run SSDP rediscovery with cooldown. Updates internal speaker map and cache.
     ///
     /// No-op for offline systems (test constructors) so a lookup miss never
@@ -818,12 +787,6 @@ impl SonosSystem {
         speakers.values().find(|s| s.id == *speaker_id).cloned()
     }
 
-    /// Get speaker by ID (sync)
-    #[deprecated(since = "0.2.0", note = "renamed to `speaker_by_id()`")]
-    pub fn get_speaker_by_id(&self, speaker_id: &SpeakerId) -> Option<Speaker> {
-        self.speaker_by_id(speaker_id)
-    }
-
     /// Get all speaker names (sync)
     pub fn speaker_names(&self) -> Vec<String> {
         self.speakers
@@ -844,12 +807,8 @@ impl SonosSystem {
     /// borrows from `&self`, so nothing observable survives the drop, and
     /// cloning the `Arc` first would itself keep the manager alive. A `Weak`
     /// is the only handle that answers "was this really released?".
-    ///
-    /// Only available when the `test-support` feature is enabled (or when
-    /// compiling this crate's own test harness), matching
-    /// [`Self::from_devices_offline`].
-    #[cfg(any(feature = "test-support", test))]
-    pub fn state_manager_weak(&self) -> std::sync::Weak<StateManager> {
+    #[cfg(test)]
+    fn state_manager_weak(&self) -> std::sync::Weak<StateManager> {
         Arc::downgrade(&self.state_manager)
     }
 
@@ -1033,12 +992,6 @@ impl SonosSystem {
         )
     }
 
-    /// Get a specific group by ID (sync)
-    #[deprecated(since = "0.2.0", note = "renamed to `group_by_id()`")]
-    pub fn get_group_by_id(&self, group_id: &GroupId) -> Option<Group> {
-        self.group_by_id(group_id)
-    }
-
     /// Get the group a speaker belongs to (sync)
     ///
     /// Returns `None` if the speaker is not found or has no group.
@@ -1063,15 +1016,6 @@ impl SonosSystem {
             Arc::clone(&self.state_manager),
             self.api_client.clone(),
         )
-    }
-
-    /// Get the group a speaker belongs to (sync)
-    #[deprecated(
-        since = "0.2.0",
-        note = "use `speaker.group()` or `group_for_speaker()` instead"
-    )]
-    pub fn get_group_for_speaker(&self, speaker_id: &SpeakerId) -> Option<Group> {
-        self.group_for_speaker(speaker_id)
     }
 
     /// Get a group by its coordinator speaker name (sync)
@@ -1106,12 +1050,6 @@ impl SonosSystem {
                     self.api_client.clone(),
                 )
             })
-    }
-
-    /// Get a group by its coordinator speaker name (sync)
-    #[deprecated(since = "0.2.0", note = "renamed to `group()`")]
-    pub fn get_group_by_name(&self, name: &str) -> Option<Group> {
-        self.group(name)
     }
 
     /// Create a new group with the specified coordinator and members

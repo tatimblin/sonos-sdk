@@ -104,10 +104,16 @@ pub use sonos_api::services::av_transport::{
 pub use sonos_api::services::group_rendering_control::SetRelativeGroupVolumeResponse;
 pub use sonos_api::services::rendering_control::SetRelativeVolumeResponse;
 
-// sonos_discovery is internal — consumers use SonosSystem::new()
-// Re-exported under test-support for integration tests that need Device
+/// The discovered-device type that the offline test constructors take.
+///
+/// Discovery itself is internal: consumers get speakers from
+/// `SonosSystem::new()`. Only `Device` is exposed, and only under
+/// `test-support`, so tests can build the `Vec<Device>` that
+/// `SonosSystem::from_devices_offline` and its siblings accept.
 #[cfg(feature = "test-support")]
-pub use sonos_discovery;
+pub mod sonos_discovery {
+    pub use ::sonos_discovery::Device;
+}
 
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{

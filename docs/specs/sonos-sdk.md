@@ -74,14 +74,14 @@ and owns the coordination behind it.
 +---------------------------------------------------------------------------+
 |                          sonos-sdk (public)                               |
 +---------------------------------------------------------------------------+
-|  SonosSystem                             src/system.rs:75                 |
+|  SonosSystem                             src/system.rs                    |
 |    state_manager: Arc<StateManager>      (shared; sole owner of events)   |
 |    api_client:    SonosClient            (clone of the SOAP singleton)    |
 |    speakers:      RwLock<HashMap<String, Speaker>>   keyed on room name   |
 |    last_rediscovery: AtomicU64           rediscovery cooldown             |
 |    offline:       bool                   test constructors only (8.5)     |
 +---------------------------------------------------------------------------+
-|  Speaker  src/speaker.rs:123        |  Group  src/group.rs:76             |
+|  Speaker  src/speaker.rs            |  Group  src/group.rs                |
 |    id / name / ip / model_name      |    id / coordinator_id / member_ids |
 |    volume, mute, bass, treble,      |    volume, mute,                    |
 |    loudness, playback_state,        |    volume_changeable                |
@@ -89,12 +89,12 @@ and owns the coordination behind it.
 |    group_membership                 |    add_speaker(), remove_speaker(), |
 |    play/pause/stop/seek/queue/...   |    dissolve(), set_volume(), ...    |
 +---------------------------------------------------------------------------+
-|  PropertyHandle<P>  src/property/handles.rs:306                           |
+|  PropertyHandle<P>  src/property/handles.rs                               |
 |    get()   -> Option<P>          cached read, one RwLock read             |
 |    fetch() -> Result<P>          SOAP round trip + stamped cache write    |
 |    watch() -> Result<WatchHandle<P>>   RAII lease + live read closure     |
 |                                                                           |
-|  GroupPropertyHandle<P>  src/property/handles.rs:937   same triad, group  |
+|  GroupPropertyHandle<P>  src/property/handles.rs       same triad, group  |
 +---------------------------------------------------------------------------+
                  |                    |                    |
                  v                    v                    v
@@ -132,41 +132,45 @@ sonos-sdk/src/
 ├── group.rs            # Group, GroupChangeResult                          (private mod)
 ├── error.rs            # SdkError                                          (private mod)
 ├── cache.rs            # Discovery cache on disk                           (private mod)
+├── position_refresh.rs # Background refetch of watched positions           (private mod)
 └── property/           # pub mod property
     ├── mod.rs          # Re-exports every handle type
     └── handles.rs      # PropertyHandle, GroupPropertyHandle, WatchHandle,
-                        #   Fetchable / FetchableWithContext / GroupFetchable,
+                        #   Fetchable / GroupFetchable (pub), FetchableWithContext (crate),
                         #   SpeakerContext, GroupContext, type aliases
 ```
 
 | Module | Responsibility | Visibility |
 |--------|---------------|------------|
-| `system` | Construction, discovery, speaker/group registry, change iteration | `mod` (private); `SonosSystem` re-exported at `src/lib.rs:75` |
-| `speaker` | `Speaker` plus the AVTransport and RenderingControl command surface | `mod` (private); types re-exported at `src/lib.rs:74` |
-| `group` | `Group` plus group lifecycle and GroupRenderingControl commands | `mod` (private); types re-exported at `src/lib.rs:73` |
-| `error` | `SdkError` | `mod` (private); re-exported at `src/lib.rs:72` |
+| `system` | Construction, discovery, speaker/group registry, change iteration | `mod` (private); `SonosSystem` re-exported at `src/lib.rs` |
+| `speaker` | `Speaker` plus the AVTransport and RenderingControl command surface | `mod` (private); types re-exported at `src/lib.rs` |
+| `group` | `Group` plus group lifecycle and GroupRenderingControl commands | `mod` (private); types re-exported at `src/lib.rs` |
+| `error` | `SdkError` | `mod` (private); re-exported at `src/lib.rs` |
 | `cache` | Disk cache of discovered devices | `mod` (private); nothing is `pub` |
-| `property` | Handle types and fetch traits | `pub mod` (`src/lib.rs:126`) |
-| `prelude` | The subset most programs need | `pub mod` (`src/lib.rs:120`) |
+| `position_refresh` | Refetches a watched `Position` when it has jumped (§4.7) | `mod` (private); nothing is `pub` |
+| `property` | Handle types and fetch traits | `pub mod` (`src/lib.rs`) |
+| `prelude` | The subset most programs need | `pub mod` (`src/lib.rs`) |
 
 Only `property` and `prelude` are public modules. Everything else reaches the user through
 re-exports, so the module layout is free to change without breaking callers.
 
-`Fetchable`, `FetchableWithContext` and `GroupFetchable` are deliberately **not** re-exported
-at the crate root: they are the extension points for adding a property to this crate, not part
-of a consumer's vocabulary. They are reachable as `sonos_sdk::property::Fetchable`.
+`Fetchable` and `GroupFetchable` are deliberately **not** re-exported at the crate root: they
+are the extension points for adding a property to this crate, not part of a consumer's
+vocabulary. They are reachable as `sonos_sdk::property::Fetchable`. `FetchableWithContext` is
+crate-private: its only implementor, `GroupMembership`, gets a concrete `fetch()`, so no caller
+outside the crate can use the trait.
 
 ### 2.3 Key Types
 
-#### `SonosSystem` (`src/system.rs:75`)
+#### `SonosSystem` (`src/system.rs`)
 
 ```rust
 pub struct SonosSystem {
-    state_manager: Arc<StateManager>,            // :85
-    api_client: SonosClient,                     // :88
-    speakers: RwLock<HashMap<String, Speaker>>,  // :91  keyed on display name
-    last_rediscovery: AtomicU64,                 // :94
-    offline: bool,                               // :102 test constructors only
+    state_manager: Arc<StateManager>,
+    api_client: SonosClient,
+    speakers: RwLock<HashMap<String, Speaker>>,  // keyed on display name
+    last_rediscovery: AtomicU64,
+    offline: bool,                               // test constructors only
 }
 ```
 
@@ -186,35 +190,35 @@ It derives nothing — it is not `Clone`, not `Debug`, not `Default`. `new()` re
 `Arc<StateManager>` and the `SonosClient`, so they are cheap and independent of the system's
 own lifetime for reads — but the event infrastructure lives and dies with the manager.
 
-#### `Speaker` (`src/speaker.rs:123`)
+#### `Speaker` (`src/speaker.rs`)
 
 ```rust
 #[derive(Clone)]
 pub struct Speaker {
-    pub id: SpeakerId,            // :126
-    pub name: String,             // :128  display name, prefers room_name
-    pub ip: IpAddr,               // :130
-    pub model_name: String,       // :132
+    pub id: SpeakerId,
+    pub name: String,             // display name, prefers room_name
+    pub ip: IpAddr,
+    pub model_name: String,
 
     // RenderingControl
-    pub volume: VolumeHandle,                 // :138
-    pub mute: MuteHandle,                     // :140
-    pub bass: BassHandle,                     // :142
-    pub treble: TrebleHandle,                 // :144
-    pub loudness: LoudnessHandle,             // :146
+    pub volume: VolumeHandle,
+    pub mute: MuteHandle,
+    pub bass: BassHandle,
+    pub treble: TrebleHandle,
+    pub loudness: LoudnessHandle,
 
     // AVTransport
-    pub playback_state: PlaybackStateHandle,  // :152
-    pub position: PositionHandle,             // :154
-    pub current_track: CurrentTrackHandle,    // :156
+    pub playback_state: PlaybackStateHandle,
+    pub position: PositionHandle,
+    pub current_track: CurrentTrackHandle,
     pub play_mode: PlayModeHandle,
     pub crossfade_mode: CrossfadeModeHandle,
     pub sleep_timer: SleepTimerHandle,        // fetch-only, not evented
 
     // ZoneGroupTopology
-    pub group_membership: GroupMembershipHandle,  // :162
+    pub group_membership: GroupMembershipHandle,
 
-    context: Arc<SpeakerContext>,             // :165
+    context: Arc<SpeakerContext>,
 }
 ```
 
@@ -227,29 +231,29 @@ pub struct Speaker {
 
 **Ownership**: `Clone`. Cloning clones four `Arc`s and a `SonosClient` (itself an `Arc` clone).
 
-#### `Group` (`src/group.rs:76`)
+#### `Group` (`src/group.rs`)
 
 ```rust
 #[derive(Clone)]
 pub struct Group {
-    pub id: GroupId,                   // :79
-    pub coordinator_id: SpeakerId,     // :81
-    pub member_ids: Vec<SpeakerId>,    // :83
+    pub id: GroupId,
+    pub coordinator_id: SpeakerId,
+    pub member_ids: Vec<SpeakerId>,
 
-    pub volume: GroupVolumeHandle,                      // :89
-    pub mute: GroupMuteHandle,                          // :91
-    pub volume_changeable: GroupVolumeChangeableHandle, // :93
+    pub volume: GroupVolumeHandle,
+    pub mute: GroupMuteHandle,
+    pub volume_changeable: GroupVolumeChangeableHandle,
 
-    coordinator_ip: IpAddr,            // :96
-    state_manager: Arc<StateManager>,  // :97
-    api_client: SonosClient,           // :98
+    coordinator_ip: IpAddr,
+    state_manager: Arc<StateManager>,
+    api_client: SonosClient,
 }
 ```
 
 **Purpose**: a zone group. Every command it issues targets `coordinator_ip`, because the
 coordinator is the only member with authority over group-wide state.
 
-`Group::from_info` (`src/group.rs:106`) is `pub(crate)`: a `Group` is always derived from the
+`Group::from_info` (`src/group.rs`) is `pub(crate)`: a `Group` is always derived from the
 topology the `StateManager` holds, never constructed by a caller from parts that might not
 correspond to a real group.
 
@@ -257,60 +261,60 @@ Note the deliberate type asymmetry with `Speaker`: `Group::set_volume` takes `u1
 `set_relative_volume` takes `i16`, matching the GroupRenderingControl UPnP arguments, where the
 per-speaker equivalents take `u8`/`i8`.
 
-#### `PropertyHandle<P>` (`src/property/handles.rs:306`)
+#### `PropertyHandle<P>` (`src/property/handles.rs`)
 
 ```rust
 #[derive(Clone)]
 pub struct PropertyHandle<P: SonosProperty> {
-    context: Arc<SpeakerContext>,  // :308
-    _phantom: PhantomData<P>,      // :309
+    context: Arc<SpeakerContext>,
+    _phantom: PhantomData<P>,
 }
 ```
 
 **Purpose**: the get/fetch/watch triad for one property on one speaker. The nine `Speaker`
-fields are type aliases over it (`src/property/handles.rs:870-894`), so there is exactly one
+fields are type aliases over it (`src/property/handles.rs`), so there is exactly one
 implementation of each verb regardless of property.
 
-| Method | Line | Cost |
-|--------|------|------|
-| `get(&self) -> Option<P>` | :334 | One read lock on the state store, one clone |
-| `watch(&self) -> Result<WatchHandle<P>, SdkError>` | :366 | Lazy event init on first call; then a ref-count increment |
-| `is_watched(&self) -> bool` | :498 | One read lock |
-| `speaker_id()` / `speaker_ip()` | :505 / :510 | Field reads |
-| `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | :525 | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
-| `fetch(&self) -> Result<P, SdkError>` | :556 | One SOAP round trip — requires `P: Fetchable` |
+| Method | Cost |
+|--------|------|
+| `get(&self) -> Option<P>` | One read lock on the state store, one clone |
+| `watch(&self) -> Result<WatchHandle<P>, SdkError>` | Lazy event init on first call; then a ref-count increment |
+| `is_watched(&self) -> bool` | One read lock |
+| `speaker_id()` / `speaker_ip()` | Field reads |
+| `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
+| `fetch(&self) -> Result<P, SdkError>` | One SOAP round trip — requires `P: Fetchable` |
 
-`GroupMembership` gets a concrete `fetch()` (`:617`) rather than a generic one, because Rust
+`GroupMembership` gets a concrete `fetch()` rather than a generic one, because Rust
 forbids two generic impl blocks defining the same method and that property is
 `FetchableWithContext` rather than `Fetchable`.
 
-`GroupVolumeChangeable` has no `fetch()` at all (explained at `src/property/handles.rs:858`):
+`GroupVolumeChangeable` has no `fetch()` at all (explained at `src/property/handles.rs`):
 the value only ever arrives on an event.
 
-**`SpeakerContext`** (`:25`) holds `speaker_id`, `speaker_ip`, `state_manager` and `api_client`;
-`SpeakerContext::new` (`:35`) returns `Arc<Self>` directly, because nothing ever wants an
-unshared one. `GroupContext` (`:904`) is its group equivalent, additionally carrying
+**`SpeakerContext`** holds `speaker_id`, `speaker_ip`, `state_manager` and `api_client`;
+`SpeakerContext::new` returns `Arc<Self>` directly, because nothing ever wants an
+unshared one. `GroupContext` is its group equivalent, additionally carrying
 `group_id` and `coordinator_id`.
 
-#### `WatchHandle<P>` (`src/property/handles.rs:129`)
+#### `WatchHandle<P>` (`src/property/handles.rs`)
 
 ```rust
 #[must_use = "dropping the handle starts the grace period — hold it to keep the subscription alive"]
 pub struct WatchHandle<P> {
-    read: Box<dyn Fn() -> Option<P> + Send + Sync>,  // :138
-    mode: WatchMode,                                 // :139
-    _cleanup: WatchCleanup,                          // :140
+    read: Box<dyn Fn() -> Option<P> + Send + Sync>,
+    mode: WatchMode,
+    _cleanup: WatchCleanup,
 }
 ```
 
 **Purpose**: an RAII lease on a subscription that is also a **live view** of the property.
 
-| Method | Line | Behaviour |
-|--------|------|-----------|
-| `mode()` | :145 | Which delivery mode the watch got |
-| `value()` | :158 | Reads the store **on every call** and returns `Option<P>` by value |
-| `has_value()` | :166 | The same read, discarding the value |
-| `has_realtime_events()` | :171 | `mode() == WatchMode::Events` |
+| Method | Behaviour |
+|--------|-----------|
+| `mode()` | Which delivery mode the watch got |
+| `value()` | Reads the store **on every call** and returns `Option<P>` by value |
+| `has_value()` | The same read, discarding the value |
+| `has_realtime_events()` | `mode() == WatchMode::Events` |
 
 The type parameter is unbounded — a `WatchHandle<P>` carries a closure, not a property
 constraint — and the type is not `Clone`, because each handle is exactly one hold.
@@ -321,63 +325,60 @@ constraint — and the type is not `Clone`, because each handle is exactly one h
 - Dropping the handle releases exactly one hold; the subscription survives if any other holder
   remains, and otherwise enters a 50 ms grace period
 
-#### `WatchMode` (`src/property/handles.rs:58`)
+#### `WatchMode` (`src/property/handles.rs`)
 
 ```rust
 pub enum WatchMode {
-    Events,     // :64  real-time UPnP
-    Polling,    // :71  event manager present, polling fallback in force
-    CacheOnly,  // :77  no event manager; the watched-set entry is held, nothing subscribes
+    Events,     // real-time UPnP
+    Polling,    // event manager present, polling fallback in force
+    CacheOnly,  // no event manager; the watched-set entry is held, nothing subscribes
 }
 ```
 
 `CacheOnly` is what an offline-constructed system produces, and what any system produces before
 an `EventInitFn` has been installed. The cleanup for it is a `CacheOnlyGuard`
-(`src/property/handles.rs:212`), which releases one reference-counted hold on
+(`src/property/handles.rs`), which releases one reference-counted hold on
 `(speaker_id, property_key)` — not the whole entry, so sibling watchers survive.
 
-#### `SdkError` (`src/error.rs:5`)
+#### `SdkError` (`src/error.rs`)
 
 ```rust
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum SdkError {
     #[error("state management error: {0}")]
-    StateError(#[from] sonos_state::StateError),                       // :7
+    StateError(#[from] sonos_state::StateError),
 
     #[error("api error: {0}")]
-    ApiError(#[from] sonos_api::ApiError),                             // :10
+    ApiError(#[from] sonos_api::ApiError),
 
     #[error("event manager error: {0}")]
-    EventManager(String),                                              // :13
+    EventManager(String),
 
     #[error("speaker not found: {0}")]
-    SpeakerNotFound(String),                                           // :16
+    SpeakerNotFound(String),
 
     #[error("invalid ip address")]
-    InvalidIpAddress,                                                  // :19
-
-    #[error("property watcher closed")]
-    WatcherClosed,                                                     // :22
+    InvalidIpAddress,
 
     #[error("property fetch failed: {0}")]
-    FetchFailed(String),                                               // :25
+    FetchFailed(String),
 
     #[error("validation failed: {0}")]
-    ValidationFailed(#[from] sonos_api::operation::ValidationError),   // :28
+    ValidationFailed(#[from] sonos_api::operation::ValidationError),
 
     #[error("invalid operation: {0}")]
-    InvalidOperation(String),                                          // :31
+    InvalidOperation(String),
 
     #[error("discovery failed: {0}")]
-    DiscoveryFailed(String),                                           // :34
+    DiscoveryFailed(String),
 
     #[error("internal lock poisoned")]
-    LockPoisoned,                                                      // :37
+    LockPoisoned,
 }
 ```
 
-Eleven variants, and the enum **is** `#[non_exhaustive]` (`src/error.rs:4`). A downstream
+Ten variants, and the enum **is** `#[non_exhaustive]` (`src/error.rs`). A downstream
 `match` must carry a wildcard arm; in exchange, adding a variant is not a breaking change.
 
 `SdkError::is_network_error()` reports an unreachable speaker. It exists because
@@ -392,52 +393,52 @@ an `ApiError`: its only variant is `InvalidIpAddress`.
 ### 3.1 Primary Flow: System Initialisation
 
 ```
-SonosSystem::new()                                    src/system.rs:116
+SonosSystem::new()                                    src/system.rs
         |
-        +-- cache::load() / cache::is_stale()         src/cache.rs:36, :66
+        +-- cache::load() / cache::is_stale()         src/cache.rs
         |     hit  -> use the cached device list
         |     miss -> sonos_discovery::get_with_timeout(3s), then cache::save()
         v
-from_devices_inner(devices)                           src/system.rs:265
-        v
-construct(devices, offline = false, seed = noop)      src/system.rs:274
+construct(devices, offline = false, seed = noop)      src/system.rs
         |
-        +-- assemble(devices, offline)                src/system.rs:327   [no I/O]
+        +-- assemble(devices, offline)                src/system.rs       [no I/O]
         |     StateManager::new() + add_devices()
         |     build the EventInitFn, capturing a Weak<StateManager>
         |     SonosClient::new()  (clone of the SOAP singleton)
-        |     build_speakers(devices, {} )            src/system.rs:551
+        |     position_refresh::install()  (hook only; thread starts on first use)
+        |     build_speakers(devices, {} )            src/system.rs
         |
         +-- seed(&system)                             (test constructors only)
         |
-        +-- ensure_topology()                         src/system.rs:796
+        +-- ensure_topology()                         src/system.rs
         |     SOAP-polls zone_group_topology::state::poll per speaker
         |     until one answers; applies IP updates, then initialize(topology)
         |
-        +-- rebuild_speakers_excluding_satellites()   src/system.rs:508
+        +-- rebuild_speakers_excluding_satellites()   src/system.rs
         |     rebuilds the name map now that satellite IDs are known
         |
-        +-- refresh each Speaker.ip from the store    src/system.rs:296
+        +-- refresh each Speaker.ip from the store    src/system.rs
 ```
 
 **Step-by-step**:
 
-1. **Cache or discover** (`src/system.rs:116`): `new()` prefers a non-stale cached device list
+1. **Cache or discover** (`src/system.rs`): `new()` prefers a non-stale cached device list
    (24-hour TTL, §4.6) and otherwise runs a 3-second SSDP sweep, saving the result.
 
-2. **Assemble** (`src/system.rs:327`): the in-memory half, which performs no network I/O. It
-   creates the `StateManager`, registers every device with it, installs the lazy `EventInitFn`,
-   clones the SOAP client and builds a provisional speaker map.
+2. **Assemble** (`src/system.rs`): the in-memory half, which performs no network I/O. It
+   creates the `StateManager`, registers every device with it, installs the lazy `EventInitFn`
+   and the position-refresh hook (§4.7), clones the SOAP client and builds a provisional speaker
+   map.
 
-3. **Topology** (`src/system.rs:796`): `ensure_topology()` polls `ZoneGroupTopology` state from
+3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
    the known speaker IPs until one answers, applies the IP updates it reports, and calls
    `StateManager::initialize(topology)`. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
-4. **Re-key** (`src/system.rs:508`): the speaker map is rebuilt, this time excluding satellites.
+4. **Re-key** (`src/system.rs`): the speaker map is rebuilt, this time excluding satellites.
 
-5. **Refresh addresses** (`src/system.rs:296`): each `Speaker.ip` is re-read from the store,
+5. **Refresh addresses** (`src/system.rs`): each `Speaker.ip` is re-read from the store,
    because topology may have reported a newer address than discovery did.
 
 `assemble()` and `construct()` are shared by the production constructor and every offline test
@@ -445,10 +446,10 @@ constructor, so the Arc wiring and the *order* of the three topology-dependent s
 exactly one definition. That order is load-bearing — see below.
 
 **Why satellite exclusion must precede name-keying.** `speakers` is keyed on `display_name()`
-(`src/system.rs:24`), which prefers `room_name`. Every device in a bonded home theater — a
+(`src/system.rs`), which prefers `room_name`. Every device in a bonded home theater — a
 Playbar plus its surrounds and sub — reports the *same* `room_name`, so all of them hash to one
 key and only one survives insertion. Satellites (`Invisible="1"`) are therefore skipped **inside**
-`build_speakers()` (`src/system.rs:551`), before insertion, rather than filtered out of a
+`build_speakers()` (`src/system.rs`), before insertion, rather than filtered out of a
 finished map.
 
 Filtering afterwards can only inspect whichever device won the collision. If the winner is a
@@ -460,7 +461,7 @@ only candidate for the key.
 Satellite identity comes from topology and the key comes from the device list, so the map can
 only be built correctly once both are known. That point is after `ensure_topology()`, which is
 why `construct()` *rebuilds* the map there instead of mutating the provisional one.
-`try_rediscover()` (`src/system.rs:637`) re-applies the same exclusion, since it replaces the
+`try_rediscover()` (`src/system.rs`) re-applies the same exclusion, since it replaces the
 map wholesale.
 
 **Two genuinely visible speakers sharing a room name** are disambiguated rather than dropped:
@@ -470,7 +471,7 @@ implies something unusual — a rename observed mid-discovery, a stale cache ent
 unit — but silently discarding a controllable speaker is the worse outcome in every such case.
 `speakers()` and `speaker_by_id()` consequently see the true device count.
 
-**Why the init closure captures a `Weak<StateManager>`** (`src/system.rs:311-326`): the
+**Why the init closure captures a `Weak<StateManager>`** (`src/system.rs`): the
 `EventInitFn` built in `assemble()` needs the `StateManager` in order to call
 `set_event_manager()` on it — but the closure is then *stored on that same manager*, via
 `set_event_init()`, which parks it in a `OnceLock`. A strong `Arc<StateManager>` capture would
@@ -498,24 +499,24 @@ not store the manager, because a second owner is what would recreate the cycle.
 ### 3.2 Secondary Flow: Property Fetch
 
 ```
-speaker.volume.fetch()                     src/property/handles.rs:556
+speaker.volume.fetch()                     src/property/handles.rs
         |
-        +-- P::build_operation()           the Fetchable impl, e.g. :686
+        +-- P::build_operation()           the Fetchable impl, e.g.
         |
-        +-- resolve target                 src/property/handles.rs:560-573
+        +-- resolve target                 src/property/handles.rs
         |     PerCoordinator -> state_manager.resolve_subscription_target()
         |     PerSpeaker     -> own id, current IP from the store
         |
-        +-- observed_at = Instant::now()   :580   BEFORE the request
+        +-- observed_at = Instant::now()          BEFORE the request
         |
-        +-- api_client.execute_enhanced()  :585   one blocking SOAP round trip
+        +-- api_client.execute_enhanced()         one blocking SOAP round trip
         |
-        +-- P::from_response(response)     :589
+        +-- P::from_response(response)
         |
         +-- state_manager.set_property_stamped(target_id, value,
-        |       WriteStamp::observed_at(ChangeSource::Fetch, observed_at))   :594
+        |       WriteStamp::observed_at(ChangeSource::Fetch, observed_at))
         |
-        +-- Ok(value)                      :601   returned regardless of the cache verdict
+        +-- Ok(value)                             returned regardless of the cache verdict
 ```
 
 **Ordering, not just synchronisation.** A `fetch()` is a *read at request time* that lands at
@@ -537,12 +538,12 @@ DHCP move still reaches the device.
 ### 3.3 Secondary Flow: Property Watch
 
 ```
-speaker.volume.watch()                     src/property/handles.rs:366
+speaker.volume.watch()                     src/property/handles.rs
         |
-        +-- lazy event init                :375-390
+        +-- lazy event init
         |     no event manager yet? call the stored EventInitFn once
         |
-        +-- resolve subscription target    :393
+        +-- resolve subscription target
         |     PerCoordinator -> (coordinator_id, coordinator_ip)
         |
         +-- event manager present?
@@ -586,7 +587,7 @@ value the worker is free to replace. Properties are small and `Clone` by trait b
 rules out `Deref<Target = Option<P>>`, which must return a reference and therefore requires a
 stored value — i.e. a snapshot.
 
-`watch_or_fetch()` (`src/property/handles.rs:525`) is the composition: acquire the handle, and
+`watch_or_fetch()` (`src/property/handles.rs`) is the composition: acquire the handle, and
 if the store has no value yet, call `fetch()` and discard the result. Discarding is correct
 because the fetch writes into the store the handle reads from, and a stale-rejected fetch is
 handled for free — rejection means an event already delivered something newer, which is what
@@ -597,16 +598,16 @@ handled for free — rejection means an event already delivered something newer,
 Every command on `Speaker` and `Group` follows one shape:
 
 ```
-speaker.set_volume(42)                          src/speaker.rs:605
+speaker.set_volume(42)                          src/speaker.rs
         |
         +-- build the operation                 rendering_control::set_volume("Master", 42)
         |
-        +-- Speaker::exec(operation)            src/speaker.rs:280
+        +-- Speaker::exec(operation)            src/speaker.rs
         |     operation.map_err(SdkError::ValidationFailed)?
         |     api_client.execute_enhanced(&self.context.speaker_ip.to_string(), op)
         |
         +-- on success, write the cache optimistically
-              state_manager.set_property(&id, Volume(42))    src/speaker.rs:609
+              state_manager.set_property(&id, Volume(42))    src/speaker.rs
 ```
 
 The optimistic write is what makes `speaker.set_volume(42)` immediately visible to
@@ -615,11 +616,11 @@ The optimistic write is what makes `speaker.set_volume(42)` immediately visible 
 action — and it resolves to the coordinator for `PerCoordinator` properties, so it lands where
 the matching read looks.
 
-The commands that write the cache are `play`/`pause`/`stop` (`src/speaker.rs:298`, `:309`,
-`:320`), `set_volume` (`:605`), `set_relative_volume` (`:616`, which writes the device's
-*returned* volume rather than the requested delta), `set_mute` (`:632`), `set_bass` (`:641`),
-`set_treble` (`:650`), `set_loudness` (`:659`), and the group equivalents
-`Group::set_volume` (`src/group.rs:337`), `set_relative_volume` (`:347`) and `set_mute` (`:361`).
+The commands that write the cache are `play`/`pause`/`stop`,
+`set_volume`, `set_relative_volume` (which writes the device's
+*returned* volume rather than the requested delta), `set_mute`, `set_bass`,
+`set_treble`, `set_loudness`, and the group equivalents
+`Group::set_volume` (`src/group.rs`), `set_relative_volume` and `set_mute`.
 
 `set_volume`, `set_mute`, `set_bass`, `set_treble`, `set_loudness` and the group
 `set_volume`/`set_mute` are thin wrappers over the generic handle write,
@@ -633,7 +634,7 @@ impl, and the bespoke methods cannot drift from `set()` because they are `set()`
 Commands with no corresponding cached property — `next`, `previous`, `seek`, the queue
 operations, the alarm operations — write nothing and rely on the resulting device event.
 
-`Group::exec` (`src/group.rs:253`) is the group counterpart and always targets `coordinator_ip`.
+`Group::exec` (`src/group.rs`) is the group counterpart and always targets `coordinator_ip`.
 
 ### 3.5 Error Flow
 
@@ -654,8 +655,8 @@ source chain is preserved. Errors the SDK originates carry a `String` because th
 detail is the message, not a further match. Lookups that can legitimately find nothing —
 `speaker()`, `group()`, `coordinator()` — return `Option` rather than an error.
 
-`Group::dissolve()` (`src/group.rs:314`) is the exception to "return `Result`": it returns a
-`GroupChangeResult` (`src/group.rs:34`) carrying `succeeded` and `failed` vectors, because a
+`Group::dissolve()` (`src/group.rs`) is the exception to "return `Result`": it returns a
+`GroupChangeResult` (`src/group.rs`) carrying `succeeded` and `failed` vectors, because a
 partial dissolve is a real and useful outcome that a single `Result` cannot express.
 
 ---
@@ -731,7 +732,7 @@ visible as a value snapping back moments after changing.
 #### How
 
 ```rust
-// src/property/handles.rs:556 (abridged)
+// src/property/handles.rs (abridged)
 pub fn fetch(&self) -> Result<P, SdkError> {
     let observed_at = Instant::now();   // BEFORE the request
 
@@ -779,18 +780,18 @@ live removes the need for the pattern rather than merely making it survivable.
 #### How
 
 ```rust
-// src/property/handles.rs:129
+// src/property/handles.rs
 pub struct WatchHandle<P> {
     read: Box<dyn Fn() -> Option<P> + Send + Sync>,
     mode: WatchMode,
     _cleanup: WatchCleanup,
 }
 
-// src/property/handles.rs:158
+// src/property/handles.rs
 pub fn value(&self) -> Option<P> { (self.read)() }
 ```
 
-`WatchCleanup` (`src/property/handles.rs:196`) is the RAII half, with three shapes:
+`WatchCleanup` (`src/property/handles.rs`) is the RAII half, with three shapes:
 
 | Variant | When | What drop does |
 |---------|------|----------------|
@@ -823,8 +824,8 @@ subscription open. Making the cost opt-in on first use keeps the fetch-only path
 
 #### How
 
-`assemble()` (`src/system.rs:327`) builds an `EventInitFn` and installs it on the `StateManager`
-with `set_event_init()`. `PropertyHandle::watch()` (`src/property/handles.rs:375`) checks
+`assemble()` (`src/system.rs`) builds an `EventInitFn` and installs it on the `StateManager`
+with `set_event_init()`. `PropertyHandle::watch()` (`src/property/handles.rs`) checks
 `state_manager.event_manager()` and, on a miss, invokes the stored closure exactly once. The
 closure constructs a `SonosEventManager`, hands it to `StateManager::set_event_manager()` — which
 wires the `WatchRegistry`, re-registers known devices, and spawns the state event worker — and is
@@ -877,16 +878,16 @@ Household topology changes rarely.
 
 `src/cache.rs`, none of which is public:
 
-| Item | Line | Behaviour |
-|------|------|-----------|
-| `CACHE_TTL_SECS` | :12 | 24 hours |
-| `cache_dir()` | :27 | `$SONOS_CACHE_DIR` if set, non-empty **and absolute**; otherwise `dirs::cache_dir().join("sonos")` |
-| `load()` | :36 | Reads `cache.json`; rejects a file declaring more than 256 devices |
-| `save()` | :46 | Writes `cache.json.tmp` then renames, removing the temp file if the rename fails |
-| `is_stale()` | :66 | Older than the TTL — **or** stamped in the future, which means a clock change rather than a fresh cache |
+| Item | Behaviour |
+|------|-----------|
+| `CACHE_TTL_SECS` | 24 hours |
+| `cache_dir()` | `$SONOS_CACHE_DIR` if set, non-empty **and absolute**; otherwise `dirs::cache_dir().join("sonos")` |
+| `load()` | Reads `cache.json`; rejects a file declaring more than 256 devices |
+| `save()` | Writes `cache.json.tmp` then renames, removing the temp file if the rename fails |
+| `is_stale()` | Older than the TTL — **or** stamped in the future, which means a clock change rather than a fresh cache |
 
-A `speaker()` lookup that misses triggers `try_rediscover()` (`src/system.rs:637`), rate-limited
-by `REDISCOVERY_COOLDOWN_SECS = 30` (`src/system.rs:105`), so a stale cache self-heals on the
+A `speaker()` lookup that misses triggers `try_rediscover()` (`src/system.rs`), rate-limited
+by `REDISCOVERY_COOLDOWN_SECS = 30` (`src/system.rs`), so a stale cache self-heals on the
 first name that is not in it.
 
 #### Trade-offs
@@ -898,6 +899,35 @@ first name that is not in it.
 | Future timestamps are stale | Treat them as fresh | A clock that moved backwards would otherwise pin a stale cache until the TTL elapsed in the new frame |
 | Absolute `SONOS_CACHE_DIR` only | Accept relative paths | A relative cache path resolves against the process CWD, so the same program caches to different places depending on where it was launched |
 
+### 4.7 Feature: Watched positions stay current
+
+#### What
+
+A watched `speaker.position` is refetched with `GetPositionInfo` whenever it has jumped: the
+track or transport state changed, or a new watcher arrived. Watchers get an ordinary
+`ChangeEvent`.
+
+#### Why
+
+Sonos events never carry `RelTime`, so without a refetch a cached `Position` is only as fresh as
+the last manual `fetch()`.
+
+#### How
+
+`sonos-state` decides *when* a position is stale and calls a `PositionRefreshFn` hook.
+`position_refresh::install()` (called from `assemble()`) supplies that hook: it queues the
+speaker ID on a channel served by one `sonos-position-refresh` thread, spawned on the first
+request. The worker drains the queue, deduplicates (one event can queue the same coordinator
+twice), and runs a normal `PropertyHandle<Position>::fetch()`, which writes through the store.
+
+#### Trade-offs
+
+| Decision | Alternative Considered | Why We Chose This |
+|----------|----------------------|-------------------|
+| One lazily spawned worker thread | Fetch on the event thread | A SOAP round trip on the event path would delay every other event behind it |
+| Worker holds a `Weak<StateManager>`; the hook owns the only `Sender` | Strong references | Dropping the system closes the channel and the thread exits, instead of the thread keeping the manager alive (the §3.1 cycle again) |
+| Failed refetches are logged at `debug` and dropped | Retry | The next jump queues another refetch; a retry loop would hammer an unreachable speaker |
+
 ---
 
 ## 5. Data Model
@@ -908,54 +938,54 @@ The public data model is mostly re-exported. `sonos-sdk` defines `SonosSystem`, 
 `Group`, `GroupChangeResult`, `SeekTarget`, `PlayMode`, `SdkError` and the handle types; the
 property *values* come from `sonos-state` and the identity types from `sonos-api` through it.
 
-#### `SeekTarget` (`src/speaker.rs:40`)
+#### `SeekTarget` (`src/speaker.rs`)
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeekTarget {
-    Track(u32),     // :43  absolute queue position
-    Time(String),   // :45  absolute "HH:MM:SS"
-    Delta(String),  // :47  relative "+00:00:30" / "-00:00:30"
+    Track(u32),     // absolute queue position
+    Time(String),   // absolute "HH:MM:SS"
+    Delta(String),  // relative "+00:00:30" / "-00:00:30"
 }
 ```
 
-The private `unit()` (`:52`) and `target()` (`:61`) map each variant onto the UPnP `Unit` and
+The private `unit()` and `target()` map each variant onto the UPnP `Unit` and
 `Target` arguments, which is why the variants are not simply a string.
 
-#### `PlayMode` (`src/speaker.rs:71`)
+#### `PlayMode` (`src/speaker.rs`)
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayMode {
-    Normal,             // :74  "NORMAL"
-    RepeatAll,          // :76  "REPEAT_ALL"
-    RepeatOne,          // :78  "REPEAT_ONE"
-    ShuffleNoRepeat,    // :80  "SHUFFLE_NOREPEAT"
-    Shuffle,            // :82  "SHUFFLE"
-    ShuffleRepeatOne,   // :84  "SHUFFLE_REPEAT_ONE"
+    Normal,             // "NORMAL"
+    RepeatAll,          // "REPEAT_ALL"
+    RepeatOne,          // "REPEAT_ONE"
+    ShuffleNoRepeat,    // "SHUFFLE_NOREPEAT"
+    Shuffle,            // "SHUFFLE"
+    ShuffleRepeatOne,   // "SHUFFLE_REPEAT_ONE"
 }
 ```
 
-`Display` (`src/speaker.rs:87`) produces the UPnP strings. Neither enum is `#[non_exhaustive]`.
+`Display` (`src/speaker.rs`) produces the UPnP strings. Neither enum is `#[non_exhaustive]`.
 
-#### `GroupChangeResult` (`src/group.rs:34`)
+#### `GroupChangeResult` (`src/group.rs`)
 
 ```rust
 #[derive(Debug)]
 pub struct GroupChangeResult {
-    pub succeeded: Vec<SpeakerId>,          // :37
-    pub failed: Vec<(SpeakerId, SdkError)>, // :39
+    pub succeeded: Vec<SpeakerId>,
+    pub failed: Vec<(SpeakerId, SdkError)>,
 }
 ```
 
-With `is_success()` (`:44`) and `is_partial()` (`:49`). Returned by `Group::dissolve()` and
+With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 `SonosSystem::create_group()`, both of which act on several speakers and can partially succeed.
 
 ### 5.2 Re-exported Types
 
 `src/lib.rs` re-exports three groups of names.
 
-**Property values and change events**, from `sonos-state` (`src/lib.rs:103-107`):
+**Property values and change events**, from `sonos-state` (`src/lib.rs`):
 
 | Type | Purpose |
 |------|---------|
@@ -965,26 +995,28 @@ With `is_success()` (`:44`) and `is_partial()` (`:49`). Returned by `Group::diss
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |
 
-`Property` and `SonosProperty` are re-exported separately (`src/lib.rs:117`) so a downstream
+`Property` and `SonosProperty` are re-exported separately (`src/lib.rs`) so a downstream
 crate can write code generic over a property without depending on `sonos-state` directly.
 
 `Mute`, `Bass`, `Treble` and `Loudness` are re-exported too, so a `set()` value can be named
 without reaching into `sonos_state`. Not re-exported here but reachable through `sonos_state`:
 `Position`, `GroupMembership`, `Topology`.
 
-**Operation response types**, from `sonos-api` (`src/lib.rs:87-95`) — the return types of the
+**Operation response types**, from `sonos-api` (`src/lib.rs`) — the return types of the
 `Speaker` and `Group` methods that report something back, such as `GetMediaInfoResponse` and
 `SetRelativeVolumeResponse`. They are re-exported so a caller never has to add a `sonos-api`
 dependency to name a return type.
 
-**`sonos_discovery`** itself (`src/lib.rs:99`), gated on `feature = "test-support"`, so a test
-can build the `Device` list that `from_devices_offline` takes.
+**`sonos_discovery::Device`**, gated on `feature = "test-support"`: a `sonos_sdk::sonos_discovery`
+module that contains only `Device`, so a test can build the device list that
+`from_devices_offline` takes. The rest of the discovery crate is not reachable through this
+one.
 
 #### `prelude` (`src/prelude.rs`)
 
-`SdkError`, `Group`, `Speaker`, `PlayMode`, `SeekTarget`, `SonosSystem`, plus `GroupId`,
-`GroupMute`, `GroupVolume`, `PlaybackState`, `SpeakerId`, `Volume`, `ChangeSource` and
-`PropertyChange`.
+`SdkError`, `Group`, `Speaker`, `PlayMode`, `SeekTarget`, `SonosSystem`, plus the property
+values `Bass`, `GroupId`, `GroupMute`, `GroupVolume`, `Loudness`, `Mute`, `PlaybackState`,
+`SpeakerId`, `Treble` and `Volume`, and the change payload `ChangeSource` and `PropertyChange`.
 
 Deliberately absent: `WatchHandle`, `WatchMode`, `PropertyHandle`, `GroupChangeResult`,
 `CurrentTrack`, `ChangeEvent`, `ChangeIterator`. A program that needs those is doing something
@@ -1015,7 +1047,7 @@ subscription state, managed by `sonos-event-manager` after its 50 ms grace perio
 
 | Format | Use Case | Library | Notes |
 |--------|----------|---------|-------|
-| JSON | The discovery cache | `serde_json` | `CachedDevices { devices, cached_at }`, `src/cache.rs:21` |
+| JSON | The discovery cache | `serde_json` | `CachedDevices { devices, cached_at }`, `src/cache.rs` |
 | Serde derives | Property values, `Device` | `serde` | Inherited from `sonos-state` and `sonos-discovery`; this crate adds none |
 
 ---
@@ -1039,8 +1071,8 @@ subscription state, managed by `sonos-event-manager` after its 50 ms grace perio
 enters the graph only transitively, inside `sonos-event-manager`, `sonos-stream` and
 `callback-server`.
 
-Dev-dependencies: `proptest`, `chrono`, `ctrlc`, `tracing-subscriber` — the last three for the
-examples, which CI compiles.
+Dev-dependencies: `proptest`, `ctrlc`, `tracing-subscriber` — the last two for the examples,
+which CI compiles.
 
 ### 6.2 Dependents (Downstream)
 
@@ -1052,7 +1084,7 @@ examples, which CI compiles.
 ### 6.3 External Systems
 
 ```
-+-----------------+     UPnP/SOAP over HTTP :1400     +-----------------+
++-----------------+     UPnP/SOAP over HTTP           +-----------------+
 |   sonos-sdk     |<--------------------------------->|  Sonos speakers |
 | (via sonos-api) |                                   |                 |
 +-----------------+                                   +-----------------+
@@ -1088,7 +1120,7 @@ crates: `sonos_state::StateError`, `sonos_api::ApiError` and
 | Principle | Implementation | Rationale |
 |-----------|---------------|-----------|
 | One error type at the SDK boundary | `SdkError` with `#[from]` on upstream errors | A caller handles one type; the source chain still reaches the original |
-| `#[non_exhaustive]` | `src/error.rs:4` | Adding a variant as the surface grows must not be a breaking change |
+| `#[non_exhaustive]` | `src/error.rs` | Adding a variant as the surface grows must not be a breaking change |
 | Absence is not an error | `speaker()`, `group()`, `coordinator()` return `Option` | "No speaker by that name" is a normal answer, not a failure |
 | Partial success is expressible | `GroupChangeResult` | A dissolve that reaches three of four members is neither a success nor a failure |
 | Validation before the network | `ValidationFailed` from `.build()` | A bad argument should not cost a round trip |
@@ -1108,7 +1140,6 @@ crates: `sonos_state::StateError`, `sonos_api::ApiError` and
 | `SpeakerNotFound` | Yes | The name is wrong, or discovery is stale — a lookup miss already retries once |
 | `InvalidIpAddress` | No | Malformed data from discovery or from a caller-supplied device list |
 | `LockPoisoned` | No | A panic unwound while holding the speaker-map lock |
-| `WatcherClosed` | — | Declared but never constructed; see §14.2 |
 
 ---
 
@@ -1144,8 +1175,8 @@ A bare `cargo test -p sonos-sdk` fails to compile `tests/property_tests.rs`.
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)] mod tests` — `src/property/handles.rs:1153` (24),
-`src/system.rs:1026` (21), `src/group.rs:375` (12), `src/speaker.rs:668` (3).
+**Location**: inline `#[cfg(test)] mod tests` — `src/property/handles.rs` (24),
+`src/system.rs` (21), `src/group.rs` (12), `src/speaker.rs` (3).
 
 **What is covered**:
 - [x] Name-keyed registry behaviour: satellite exclusion, duplicate room-name disambiguation,
@@ -1194,35 +1225,35 @@ live event agrees with the device.
 
 #### What
 
-`SonosSystem::from_devices_offline(devices)` (`src/system.rs:192`) builds a fully-formed
+`SonosSystem::from_devices_offline(devices)` (`src/system.rs`) builds a fully-formed
 `SonosSystem` from a caller-supplied device list while guaranteeing zero network I/O. It is
 gated behind the `test-support` feature (or this crate's own `test` cfg). `with_speakers()`
-(`:424`) and `with_groups()` (`:471`) share the guarantee through the `offline` field.
+and `with_groups()` share the guarantee through the `offline` field.
 
 Two variants inject the topology a poll would have returned, so the topology-dependent
 construction steps still run in their real order:
 
-| Constructor | Line | Seeds | Usable from |
-|---|---|---|---|
-| `from_devices_offline_with_topology(devices, seed)` | :210 | Arbitrary state, via a `&Self` closure | **this crate only** — `state_manager` is private, so the closure can seed nothing downstream |
-| `from_devices_offline_with_groups(devices, groups)` | :249 | `(GroupId, coordinator, members)` tuples | Any crate with `test-support` |
+| Constructor | Seeds | Usable from |
+|---|---|---|
+| `from_devices_offline_with_topology(devices, seed)` | Arbitrary state, via a `&Self` closure | **This crate's tests only**: private and `#[cfg(test)]` |
+| `from_devices_offline_with_groups(devices, groups)` | `(GroupId, coordinator, members)` tuples | Any crate with `test-support` |
+| `from_devices_offline_with_home_theaters(devices, groups, home_theaters)` | Groups plus each main speaker's satellites and roles | Any crate with `test-support` |
 
 `from_devices_offline_with_groups` exists because multi-member topology is otherwise unreachable
-from outside this crate: `with_groups()` only ever builds single-member groups, and the closure
-form is unusable downstream. A consumer could not otherwise test anything depending on group size
-or coordinator identity.
+from outside this crate: `with_groups()` only ever builds single-member groups. A consumer could
+not otherwise test anything depending on group size or coordinator identity.
 
 #### Why
 
 `SonosSystem` has exactly **two** paths that reach the network without the caller asking, and
 both are catastrophic in a test process where the device IPs are synthetic:
 
-1. **Construction** — `ensure_topology()` (`src/system.rs:796`) SOAP-polls
+1. **Construction** — `ensure_topology()` (`src/system.rs`) SOAP-polls
    `zone_group_topology::state::poll` against every known speaker IP whenever
    `group_count() == 0`. Each unreachable IP costs `soap-client`'s 5s connect plus 10s read
    timeout, serially.
-2. **Lookup miss** — `speaker(name)` that misses calls `try_rediscover()` (`src/system.rs:637`),
-   a 3s SSDP sweep rate-limited by `REDISCOVERY_COOLDOWN_SECS = 30` (`:105`). Property tests
+2. **Lookup miss** — `speaker(name)` that misses calls `try_rediscover()` (`src/system.rs`),
+   a 3s SSDP sweep rate-limited by `REDISCOVERY_COOLDOWN_SECS = 30`. Property tests
    generating random names pay the full cooldown per test binary.
 
 Neither timeout represents a real failure — the IPs simply do not exist — so the suite spends
@@ -1235,20 +1266,20 @@ reason to pay for either.
 with one flag rather than requiring each test to remember which methods are safe:
 
 ```rust
-// src/system.rs:796
+// src/system.rs
 fn ensure_topology(&self) {
     if self.offline || self.state_manager.group_count() > 0 { return; }
     // ... SOAP poll every speaker IP ...
 }
 
-// src/system.rs:637
+// src/system.rs
 fn try_rediscover(&self, name: &str) {
     if self.offline { return; }
     // ... 3s SSDP sweep ...
 }
 ```
 
-Production paths (`new()` → `from_devices_inner()`) leave `offline = false`.
+The production path (`new()` → `construct(devices, false, ..)`) leaves `offline = false`.
 
 `from_devices_offline` runs the same `construct()` sequence as production; only the topology
 *poll* is skipped. The post-topology steps still execute and, with no topology, are no-ops:
@@ -1318,9 +1349,9 @@ assert real behaviour on paths returning before any network call remain executin
 
 #### What
 
-`SonosSystem::state_manager_weak()` (`src/system.rs:743`) returns a
-`std::sync::Weak<StateManager>`. It is gated behind `test-support` (or the crate's own `test`
-cfg), alongside `from_devices_offline`. Two tests use it:
+`SonosSystem::state_manager_weak()` (`src/system.rs`) returns a
+`std::sync::Weak<StateManager>`. It is private and `#[cfg(test)]`: only this crate's own tests
+use it. Two tests do:
 `test_dropping_system_releases_state_manager` and
 `test_dropping_system_after_watch_releases_state_manager` (`src/system.rs`).
 
@@ -1331,7 +1362,7 @@ teardown "succeeds", and every functional assertion passes — the only symptom 
 thread, a runtime and a socket are never reclaimed. Detecting that requires a handle that
 **outlives the system** and can then be asked whether the target is gone.
 
-Nothing already public can answer the question. `state_manager()` (`src/system.rs:727`) returns
+Nothing already public can answer the question. `state_manager()` (`src/system.rs`) returns
 `&Arc<StateManager>` borrowed from `&self`, so it cannot survive the drop, and cloning the `Arc`
 first would itself keep the manager alive and mask the condition under test. A `Weak` is the only
 observer that does not perturb what it measures.
@@ -1344,7 +1375,7 @@ assertion holds whether or not lazy init ever fired.
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| `Weak` accessor behind `test-support` | Assert `Arc::strong_count` via `state_manager()` while alive | A live count is not the invariant: `Speaker` handles legitimately hold their own `Arc`s, so the number tracks the device count. The invariant is "zero *after* drop" |
+| Private `#[cfg(test)]` `Weak` accessor | Assert `Arc::strong_count` via `state_manager()` while alive | A live count is not the invariant: `Speaker` handles legitimately hold their own `Arc`s, so the number tracks the device count. The invariant is "zero *after* drop" |
 | Add a test-only accessor | Leave the cycle untested | The bug is silent by construction; an untested fix is indistinguishable from no fix |
 | `Weak` | A `Drop` impl setting a flag | A flag proves `SonosSystem` dropped, which was never in doubt — the question is whether the *manager* was released |
 
@@ -1352,8 +1383,8 @@ assertion holds whether or not lazy init ever fired.
 
 | Dependency | Strategy | Location |
 |------------|----------|----------|
-| `sonos-discovery` | Caller-supplied `Vec<Device>` | `from_devices_offline` and friends; `sonos_discovery` is re-exported under `test-support` so tests can name `Device` |
-| Topology | Injected via `from_devices_offline_with_groups` / `_with_topology` | §8.5 |
+| `sonos-discovery` | Caller-supplied `Vec<Device>` | `from_devices_offline` and friends; `sonos_sdk::sonos_discovery::Device` is exposed under `test-support` so tests can name it |
+| Topology | Injected via `from_devices_offline_with_groups` / `_with_home_theaters`, or `_with_topology` inside this crate | §8.5 |
 | `sonos-api` | Not mocked | Anything needing a real SOAP response is an `#[ignore]`d hardware test |
 | `StateManager` | Real instance | Cheap to construct; no I/O until a subscription exists |
 
@@ -1374,23 +1405,23 @@ assertion holds whether or not lazy init ever fired.
 
 ### 9.2 Critical Paths
 
-1. **`PropertyHandle::get()`** (`src/property/handles.rs:334`)
+1. **`PropertyHandle::get()`** (`src/property/handles.rs`)
    - **Complexity**: O(1) — one read lock, one or two hash lookups (coordinator resolution adds
      one), one clone
    - **Bottleneck**: the property's own clone cost, which is why property types are small
-   - **Note**: `WatchHandle::value()` (`:158`) is this same read behind a boxed closure
+   - **Note**: `WatchHandle::value()` is this same read behind a boxed closure
 
-2. **`PropertyHandle::fetch()`** (`src/property/handles.rs:556`)
+2. **`PropertyHandle::fetch()`** (`src/property/handles.rs`)
    - **Complexity**: O(1) network calls
    - **Bottleneck**: network latency; blocking, and it blocks the calling thread
    - **Optimization**: the shared `SoapClient` singleton pools connections
 
-3. **`SonosSystem::speaker()`** (`src/system.rs:614`)
+3. **`SonosSystem::speaker()`** (`src/system.rs`)
    - **Complexity**: O(1) on a hit; a 3s SSDP sweep on a miss
    - **Bottleneck**: the miss path, rate-limited to once per 30 s per system
    - **Note**: `offline` systems skip it entirely (§8.5)
 
-4. **`SonosSystem::groups()`** (`src/system.rs:870`)
+4. **`SonosSystem::groups()`** (`src/system.rs`)
    - **Complexity**: O(groups x members), plus `ensure_topology()` if no topology is known
    - **Bottleneck**: the first call on a system with no topology, which SOAP-polls
    - **Order**: largest group first, then coordinator name, then group ID. The store is a
@@ -1431,11 +1462,11 @@ assertion holds whether or not lazy init ever fired.
 
 | Input Source | Validation | Location |
 |--------------|------------|----------|
-| Discovery responses | Device description must identify as Sonos; IP must parse | `sonos-discovery`; `Speaker::from_device` (`src/speaker.rs:184`) |
+| Discovery responses | Device description must identify as Sonos; IP must parse | `sonos-discovery`; `Speaker::from_device` (`src/speaker.rs`) |
 | Command arguments | `Validate` impls run at `.build()`, before any network call | `sonos-api`; surfaced as `SdkError::ValidationFailed` |
-| Group membership operations | A coordinator may not be added to or removed from its own group | `src/group.rs:272`, `:293` |
-| `SONOS_CACHE_DIR` | Must be non-empty **and** absolute | `src/cache.rs:27` |
-| Cache file contents | Rejected above 256 devices; a future timestamp counts as stale | `src/cache.rs:40`, `:66` |
+| Group membership operations | A coordinator may not be added to or removed from its own group | `src/group.rs` |
+| `SONOS_CACHE_DIR` | Must be non-empty **and** absolute | `src/cache.rs` |
+| Cache file contents | Rejected above 256 devices; a future timestamp counts as stale | `src/cache.rs` |
 | Speaker names | None — trusted from the device | N/A |
 
 ---
@@ -1450,7 +1481,7 @@ construction paths.
 | Level | What's Logged | Example |
 |-------|--------------|---------|
 | `debug` | Lazy event-manager init, satellite exclusion, rediscovery, topology fetch failures | "Event manager not initialized, triggering lazy init"; "Topology fetch failed for {ip}" |
-| `trace` | Every `watch()` call, with property service and speaker | `src/property/handles.rs:367` |
+| `trace` | Every `watch()` call, with property service and speaker | `src/property/handles.rs` |
 | `warn` | Duplicate room names, cache write failures | — |
 
 Deeper diagnostics live downstream: event decoding in `sonos-state`, subscription lifetime in
@@ -1473,7 +1504,7 @@ No `#[instrument]` spans. Observability is event-based logging on the flows abov
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `test-support` | cargo feature | off | Exposes `from_devices_offline*`, `with_speakers`, `with_groups`, `state_manager_weak`, `from_discovered_devices` and the `sonos_discovery` re-export |
+| `test-support` | cargo feature | off | Exposes `from_devices_offline`, `from_devices_offline_with_groups`, `from_devices_offline_with_home_theaters`, `with_speakers`, `with_groups` and `sonos_sdk::sonos_discovery::Device` |
 
 There are no runtime configuration options. Discovery timeout (3 s), rediscovery cooldown (30 s),
 cache TTL (24 h) and the watch grace period (50 ms) are all constants.
@@ -1482,7 +1513,7 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `SONOS_CACHE_DIR` | No | `dirs::cache_dir().join("sonos")` | Directory for `cache.json`. Ignored unless non-empty and absolute (`src/cache.rs:27`) |
+| `SONOS_CACHE_DIR` | No | `dirs::cache_dir().join("sonos")` | Directory for `cache.json`. Ignored unless non-empty and absolute (`src/cache.rs`) |
 
 ---
 
@@ -1498,22 +1529,22 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 | `Speaker` command methods | Evolving | The set grows as operations are surfaced; existing signatures are stable |
 | `Group` lifecycle methods | Evolving | `add_speaker`, `remove_speaker`, `dissolve`, `create_group` |
 | `SdkError` | Stable | `#[non_exhaustive]`, so adding a variant is not breaking |
-| `property::{Fetchable, FetchableWithContext, GroupFetchable}` | Unstable | Extension points for this crate, not part of the consumer vocabulary |
+| `property::{Fetchable, GroupFetchable}` | Unstable | Extension points for this crate, not part of the consumer vocabulary |
 | `test-support` items | Unstable | Test scaffolding; shape follows the tests' needs |
 
 ### 13.2 Breaking Changes
 
 **Policy**: pre-1.0, breaking changes may land in minor versions. Post-1.0, semantic versioning.
 
-**Current deprecations**, all `#[deprecated(since = "0.2.0")]`:
+**Current deprecations**: none.
 
-| Deprecated | Replacement | Line |
-|------------|-------------|------|
-| `get_speaker_by_name()` | `speaker()` | `src/system.rs:629` |
-| `get_speaker_by_id()` | `speaker_by_id()` | `src/system.rs:714` |
-| `get_group_by_id()` | `group_by_id()` | `src/system.rs:904` |
-| `get_group_by_name()` | `group()` | `src/system.rs:979` |
-| `get_group_for_speaker()` | `group_for_speaker()`, or `speaker.group()` | `src/system.rs:939` |
+0.12 removed the `get_*` aliases deprecated since 0.2.0 (`get_speaker_by_name` → `speaker`,
+`get_speaker_by_id` → `speaker_by_id`, `get_group_by_id` → `group_by_id`, `get_group_by_name` →
+`group`, `get_group_for_speaker` → `group_for_speaker` or `speaker.group()`), along with
+`Speaker::from_device`, `SdkError::WatcherClosed` and `property::FetchableWithContext`. Under
+`test-support` it removed `from_discovered_devices` (use `from_devices_offline`), made
+`state_manager_weak` and `from_devices_offline_with_topology` private to this crate's tests, and
+narrowed the `sonos_discovery` re-export to `Device`.
 
 ### 13.3 Version
 
@@ -1541,10 +1572,7 @@ manifest.
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| `SdkError::WatcherClosed` is never constructed | `src/error.rs:22` | Low | Remove it; `#[non_exhaustive]` makes that non-breaking |
-| A `PropertyHandle::watch()` doc comment refers to `system.configure_events()`, which does not exist | `src/property/handles.rs:76` | Low | Delete the reference |
-| `from_discovered_devices` changes visibility with the `test-support` feature | `src/system.rs:158-168` | Low | Make it consistently `pub(crate)` and route tests through the offline constructors |
-| `ensure_topology()` polls speakers serially until one answers | `src/system.rs:796` | Medium | With every speaker unreachable this costs 15 s per speaker; poll concurrently or bound the total |
+| `ensure_topology()` polls speakers serially until one answers | `src/system.rs` | Medium | With every speaker unreachable this costs 15 s per speaker; poll concurrently or bound the total |
 | Command coverage is uneven across services | `src/speaker.rs`, `src/group.rs` | Low | AVTransport and RenderingControl are well covered; GroupManagement is reached only indirectly |
 
 ---

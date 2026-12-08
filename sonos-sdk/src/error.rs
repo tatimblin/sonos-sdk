@@ -18,9 +18,6 @@ pub enum SdkError {
     #[error("invalid ip address")]
     InvalidIpAddress,
 
-    #[error("property watcher closed")]
-    WatcherClosed,
-
     #[error("property fetch failed: {0}")]
     FetchFailed(String),
 

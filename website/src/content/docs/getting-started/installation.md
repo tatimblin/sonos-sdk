@@ -8,7 +8,7 @@ description: Add sonos-sdk to your Rust project.
 ```toml
 # Cargo.toml
 [dependencies]
-sonos-sdk = "0.9"
+sonos-sdk = "0.11"
 ```
 
 ## Requirements
@@ -27,12 +27,14 @@ The SDK works out of the box with no feature flags required. Optional features:
 
 Enable `test-support` in dev-dependencies to drive the SDK from tests with no
 speakers present. It unlocks `SonosSystem::with_speakers()`,
-`SonosSystem::with_groups()`, `SonosSystem::from_discovered_devices()`, and the
-offline constructors.
+`SonosSystem::with_groups()`, and the offline constructors
+`SonosSystem::from_devices_offline()`, `from_devices_offline_with_groups()` and
+`from_devices_offline_with_home_theaters()`, plus `sonos_sdk::sonos_discovery::Device`
+to build the device list those take.
 
 ```toml
 [dev-dependencies]
-sonos-sdk = { version = "0.9", features = ["test-support"] }
+sonos-sdk = { version = "0.11", features = ["test-support"] }
 ```
 
 ```rust

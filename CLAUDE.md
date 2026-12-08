@@ -90,7 +90,9 @@ cargo check
 
 **sonos-sdk** - High-level SDK facade
 - Primary entry point for end users
-- Re-exports discovery, state management, and API types
+- Re-exports the property value and change-event types from sonos-state and the operation
+  response types from sonos-api. Discovery is internal; only `Device` is re-exported, under
+  `test-support`
 - Sync-first, DOM-like interface for controlling Sonos speakers
 
 **sonos-api** - High-level type-safe API layer (largest crate)
