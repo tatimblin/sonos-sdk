@@ -9,9 +9,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use sonos_api::Service;
-use sonos_stream::events::EnrichedEvent;
-use sonos_stream::registry::RegistrationId;
-use sonos_stream::{BrokerConfig, EventBroker, EventIterator};
+use sonos_stream::{EnrichedEvent, EventBroker, EventIterator, RegistrationId};
 use tokio::sync::mpsc as tokio_mpsc;
 
 /// Commands sent from the sync SonosEventManager to the background worker
@@ -57,7 +55,7 @@ async fn run_event_loop(
     event_tx: mpsc::Sender<EnrichedEvent>,
 ) {
     // Create EventBroker (async)
-    let mut broker = match EventBroker::new(BrokerConfig::default()).await {
+    let mut broker = match EventBroker::new().await {
         Ok(b) => b,
         Err(e) => {
             tracing::error!(error = %e, "failed to create event broker; no events will be delivered");
@@ -96,12 +94,12 @@ async fn run_event_loop(
                     Some(Command::Subscribe { ip, service }) => {
                         tracing::debug!(%ip, ?service, "worker subscribing");
                         match broker.register_speaker_service(ip, service).await {
-                            Ok(result) => {
-                                registration_ids.insert((ip, service), result.registration_id);
+                            Ok(registration_id) => {
+                                registration_ids.insert((ip, service), registration_id);
                                 tracing::debug!(
                                     %ip,
                                     ?service,
-                                    registration_id = %result.registration_id,
+                                    %registration_id,
                                     "registered speaker service"
                                 );
                             }

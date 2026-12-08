@@ -5,7 +5,7 @@
 //! structs live in sonos-api; sonos-stream wraps them in EventData for transport.
 
 use std::net::IpAddr;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::registry::RegistrationId;
 
@@ -36,13 +36,6 @@ pub struct EnrichedEvent {
     /// Source of this event (UPnP notification or polling)
     pub event_source: EventSource,
 
-    /// Wall-clock time at which this event was constructed.
-    ///
-    /// Suitable for display and logging. **Not** suitable for ordering: it can
-    /// step backwards when NTP corrects the clock. Use [`Self::observed_at`] to
-    /// order two events against each other.
-    pub timestamp: SystemTime,
-
     /// Monotonic instant at which the values in `event_data` were *observed*.
     ///
     /// This is what downstream write ordering keys on, and the two sources
@@ -64,28 +57,6 @@ pub struct EnrichedEvent {
 }
 
 impl EnrichedEvent {
-    /// Create a new enriched event observed right now.
-    ///
-    /// Only correct when construction and observation coincide. A UPnP NOTIFY
-    /// (observed at the callback server) and a poll (observed when the request
-    /// went out) must use [`Self::observed_at`] instead.
-    pub fn new(
-        registration_id: RegistrationId,
-        speaker_ip: IpAddr,
-        service: sonos_api::Service,
-        event_source: EventSource,
-        event_data: EventData,
-    ) -> Self {
-        Self::observed_at(
-            registration_id,
-            speaker_ip,
-            service,
-            event_source,
-            event_data,
-            Instant::now(),
-        )
-    }
-
     /// Create an enriched event whose values were observed at a known instant.
     ///
     /// `observed_at` must be the instant the *device state* was seen, not the
@@ -104,7 +75,6 @@ impl EnrichedEvent {
             speaker_ip,
             service,
             event_source,
-            timestamp: SystemTime::now(),
             observed_at,
             event_data,
         }
@@ -132,7 +102,7 @@ pub enum EventSource {
 /// Variants reference canonical State types from sonos-api.
 /// Both UPnP events (via `into_state()`) and polling (via `poll()`)
 /// produce the same State types, ensuring parity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EventData {
     /// AVTransport service state
     AVTransport(AVTransportState),
@@ -148,42 +118,4 @@ pub enum EventData {
 
     /// GroupRenderingControl service state
     GroupRenderingControl(GroupRenderingControlState),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_enriched_event_creation() {
-        let reg_id = RegistrationId::new(1);
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let service = sonos_api::Service::AVTransport;
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let data = EventData::AVTransport(AVTransportState {
-            transport_state: Some("PLAYING".to_string()),
-            transport_status: None,
-            speed: None,
-            current_track_uri: None,
-            track_duration: None,
-            track_metadata: None,
-            rel_time: None,
-            abs_time: None,
-            rel_count: None,
-            abs_count: None,
-            play_mode: None,
-            crossfade_mode: None,
-            next_track_uri: None,
-            next_track_metadata: None,
-            queue_length: None,
-        });
-
-        let event = EnrichedEvent::new(reg_id, ip, service, source, data);
-
-        assert_eq!(event.registration_id, reg_id);
-        assert_eq!(event.speaker_ip, ip);
-        assert_eq!(event.service, service);
-    }
 }

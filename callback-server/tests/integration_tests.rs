@@ -157,7 +157,6 @@ async fn test_callback_server_end_to_end() {
     assert_eq!(response4.status(), 400);
 
     // Cleanup
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// Test multiple subscriptions and concurrent events.
@@ -280,8 +279,6 @@ async fn test_multiple_subscriptions_concurrent_events() {
             ),
         }
     }
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// Test subscription registration and unregistration during server operation.
@@ -370,8 +367,6 @@ async fn test_dynamic_subscription_management() {
         no_notification.is_err(),
         "Should not receive notification after unregistration (buffered only)"
     );
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// Test server IP detection and URL formation.
@@ -384,12 +379,10 @@ async fn test_server_ip_and_url_detection() {
         .expect("Failed to create callback server");
 
     let base_url = server.base_url();
-    let port = server.port();
 
     // Verify URL format
     assert!(base_url.starts_with("http://"));
-    assert!(base_url.contains(&port.to_string()));
-    assert_eq!(port, range.0);
+    assert!(base_url.ends_with(&format!(":{}", range.0)));
 
     // Verify the URL is reachable by making a request to a non-existent endpoint
     let client = reqwest::Client::new();
@@ -403,8 +396,6 @@ async fn test_server_ip_and_url_detection() {
 
     // Should get 404 for non-existent endpoint, but connection should succeed
     assert_eq!(response.status(), 404);
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// Test error handling for malformed requests.
@@ -471,8 +462,6 @@ async fn test_error_handling() {
         no_notification.is_err(),
         "Should not receive notifications for malformed requests"
     );
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// An oversized NOTIFY body is rejected before it is buffered in memory.
@@ -520,8 +509,6 @@ async fn test_oversized_notify_body_rejected() {
         no_notification.is_err(),
         "oversized body should not be routed"
     );
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// An `NT` arriving without an `NTS` is still validated.
@@ -575,8 +562,6 @@ async fn test_invalid_nt_without_nts_is_rejected() {
         no_notification.is_err(),
         "requests with an invalid NT/NTS should not be routed"
     );
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// A body with no declared length is refused with 411 rather than read.
@@ -588,14 +573,15 @@ async fn test_invalid_nt_without_nts_is_rejected() {
 #[tokio::test]
 async fn test_notify_without_content_length_is_rejected() {
     let (tx, mut rx) = mpsc::unbounded_channel::<NotificationPayload>();
-    let server = CallbackServer::new(free_port_range(), tx)
+    let range = free_port_range();
+    let server = CallbackServer::new(range, tx)
         .await
         .expect("Failed to create callback server");
 
     let sid = "uuid:chunked-body";
     server.router().register(sid.to_string()).await;
 
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", range.0))
         .await
         .expect("Failed to connect to callback server");
     stream
@@ -627,8 +613,6 @@ async fn test_notify_without_content_length_is_rejected() {
         no_notification.is_err(),
         "a body with no Content-Length should not be routed"
     );
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }
 
 /// Test the SUBSCRIBE/NOTIFY race: event arrives before register, gets replayed.
@@ -677,6 +661,4 @@ async fn test_notify_before_register_is_replayed() {
 
     assert_eq!(payload.subscription_id, sub_id);
     assert!(payload.event_xml.contains("initial-state"));
-
-    server.shutdown().await.expect("Failed to shutdown server");
 }

@@ -1,26 +1,29 @@
 //! Polling task scheduler and management
 //!
-//! This module provides polling task management with a fixed interval, graceful
+//! This module provides polling task management with a fixed interval, prompt
 //! shutdown, and coordination with the event system.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Notify, RwLock};
 use tokio::task::JoinHandle;
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, trace};
 
 use crate::error::{PollingError, PollingResult};
-use crate::events::types::{EnrichedEvent, EventSource};
+use crate::events::types::{EnrichedEvent, EventData, EventSource};
 use crate::polling::strategies::DeviceStatePoller;
 use crate::registry::{RegistrationId, SpeakerServicePair};
+
+/// Consecutive failed polls after which a task gives up.
+const MAX_CONSECUTIVE_ERRORS: u32 = 5;
 
 /// Shutdown signal for a polling task: a flag plus a wakeup.
 ///
 /// The flag alone is not enough. It was previously only read at the top of the
 /// polling loop, so a requested stop had to wait out whatever the current iteration
-/// was doing: up to `current_interval` of sleep, then a full poll (several sequential
+/// was doing: up to a full interval of sleep, then a full poll (several sequential
 /// SOAP calls, each with a 10s ureq read timeout), then — on the error path — a
 /// backoff sleep capped at `max_polling_interval` that was not guarded at all.
 /// Against an unreachable speaker that is over a minute.
@@ -28,7 +31,6 @@ use crate::registry::{RegistrationId, SpeakerServicePair};
 /// [`ShutdownSignal::request`] wakes any sleep in progress, so
 /// [`ShutdownSignal::sleep_or_shutdown`] returns as soon as a stop is requested
 /// rather than at the end of the interval.
-#[derive(Debug)]
 struct ShutdownSignal {
     requested: AtomicBool,
     wakeup: Notify,
@@ -72,113 +74,82 @@ impl ShutdownSignal {
     }
 }
 
-/// A single polling task with state management
-#[derive(Debug)]
-pub struct PollingTask {
-    /// Registration ID this task is polling for
-    registration_id: RegistrationId,
-
+/// A single running polling loop. Dropping it aborts the loop.
+pub(crate) struct PollingTask {
     /// Speaker/service pair being polled
     speaker_service_pair: SpeakerServicePair,
-
-    /// Polling interval. Fixed for the task's lifetime.
-    current_interval: Duration,
 
     /// Task handle for the background polling loop
     task_handle: JoinHandle<()>,
 
-    /// Shutdown signal for graceful termination
+    /// Shutdown signal for prompt termination
     shutdown_signal: Arc<ShutdownSignal>,
+}
 
-    /// When this task was started
-    started_at: SystemTime,
-
-    /// Number of consecutive errors
-    error_count: Arc<RwLock<u32>>,
-
-    /// Total number of polls performed
-    poll_count: Arc<RwLock<u64>>,
+impl Drop for PollingTask {
+    fn drop(&mut self) {
+        // A dropped `JoinHandle` detaches its task, and the loop only notices a closed
+        // event channel when it has a change to send, so without this a task dropped
+        // with the scheduler would keep polling for the life of the runtime.
+        self.task_handle.abort();
+    }
 }
 
 impl PollingTask {
     /// Create and start a new polling task
     ///
-    /// The task polls every `initial_interval`. `max_interval` caps the error backoff.
-    /// `_adaptive_polling` has no effect: the interval never adapts (see
-    /// [`BrokerConfig::adaptive_polling`](crate::BrokerConfig::adaptive_polling)).
-    pub fn start(
+    /// The task polls every `interval`. `max_interval` caps the error backoff.
+    pub(crate) fn start(
         registration_id: RegistrationId,
         speaker_service_pair: SpeakerServicePair,
-        initial_interval: Duration,
+        interval: Duration,
         max_interval: Duration,
-        _adaptive_polling: bool,
         device_poller: Arc<DeviceStatePoller>,
         event_sender: mpsc::UnboundedSender<EnrichedEvent>,
     ) -> Self {
         let shutdown_signal = Arc::new(ShutdownSignal::new());
-        let error_count = Arc::new(RwLock::new(0));
-        let poll_count = Arc::new(RwLock::new(0));
 
-        // Clone for the task
-        let task_registration_id = registration_id;
-        let task_pair = speaker_service_pair.clone();
-        let task_shutdown_signal = Arc::clone(&shutdown_signal);
-        let task_error_count = Arc::clone(&error_count);
-        let task_poll_count = Arc::clone(&poll_count);
-
-        let task_handle = tokio::spawn(async move {
-            Self::polling_loop(
-                task_registration_id,
-                task_pair,
-                initial_interval,
-                max_interval,
-                device_poller,
-                event_sender,
-                task_shutdown_signal,
-                task_error_count,
-                task_poll_count,
-            )
-            .await;
-        });
+        let task_handle = tokio::spawn(Self::polling_loop(
+            registration_id,
+            speaker_service_pair.clone(),
+            interval,
+            max_interval,
+            device_poller,
+            event_sender,
+            Arc::clone(&shutdown_signal),
+        ));
 
         Self {
-            registration_id,
             speaker_service_pair,
-            current_interval: initial_interval,
             task_handle,
             shutdown_signal,
-            started_at: SystemTime::now(),
-            error_count,
-            poll_count,
         }
     }
 
     /// Main polling loop
-    #[allow(clippy::too_many_arguments)]
     async fn polling_loop(
         registration_id: RegistrationId,
         pair: SpeakerServicePair,
-        current_interval: Duration,
+        interval: Duration,
         max_interval: Duration,
         device_poller: Arc<DeviceStatePoller>,
         event_sender: mpsc::UnboundedSender<EnrichedEvent>,
         shutdown_signal: Arc<ShutdownSignal>,
-        error_count: Arc<RwLock<u32>>,
-        poll_count: Arc<RwLock<u64>>,
     ) {
         debug!(
             speaker_ip = %pair.speaker_ip,
             service = ?pair.service,
-            ?current_interval,
+            ?interval,
             "starting polling task"
         );
 
-        // Track last state locally within the loop
-        let mut last_state: Option<String> = None;
+        let mut last_state: Option<EventData> = None;
+        let mut error_count: u32 = 0;
 
         loop {
-            // Check for shutdown signal
-            if shutdown_signal.is_requested() {
+            // Sleep for the interval, but wake immediately on shutdown rather than
+            // making a stop wait out the whole interval.
+            if shutdown_signal.sleep_or_shutdown(interval).await {
                 debug!(
                     speaker_ip = %pair.speaker_ip,
                     service = ?pair.service,
@@ -187,119 +158,74 @@ impl PollingTask {
                 break;
             }
 
-            // Sleep for the current interval, but wake immediately on shutdown rather
-            // than making a stop wait out the whole interval.
-            if shutdown_signal.sleep_or_shutdown(current_interval).await {
-                debug!(
-                    speaker_ip = %pair.speaker_ip,
-                    service = ?pair.service,
-                    "polling task shutting down during interval sleep"
-                );
-                break;
-            }
-
-            // Increment poll count
-            {
-                let mut count = poll_count.write().await;
-                *count += 1;
-            }
-
             // Capture the observation instant *before* the request goes out.
             //
             // A poll response describes the device as of the request, exactly like
-            // `fetch()` — everything after this point (the SOAP round trip, the JSON
-            // change comparison, `state_to_event_data`) happens after the device was
-            // observed and must not be counted as part of the observation. Stamping on
-            // return would make the event look one round trip newer than the state it
-            // describes, and against a slow speaker that round trip is seconds — long
-            // enough to wrongly supersede a genuinely fresher UPnP event or local write.
+            // `fetch()` — everything after this point (the SOAP round trip and the
+            // change comparison) happens after the device was observed and must not be
+            // counted as part of the observation. Stamping on return would make the
+            // event look one round trip newer than the state it describes, and against
+            // a slow speaker that round trip is seconds — long enough to wrongly
+            // supersede a genuinely fresher UPnP event or local write.
             //
             // Deliberately *not* hoisted above the interval sleep: the sleep is not part
             // of the request, and stamping before it would make a legitimately newer poll
             // look older than it is and get dropped as stale.
             let observed_at = Instant::now();
 
-            // Poll the device state
-            match device_poller.poll_device_state(&pair).await {
+            match device_poller.poll(&pair).await {
                 Ok(current_state) => {
-                    // Reset error count on success
-                    {
-                        let mut errors = error_count.write().await;
-                        *errors = 0;
+                    error_count = 0;
+
+                    if last_state.as_ref() == Some(&current_state) {
+                        continue;
                     }
+                    last_state = Some(current_state.clone());
 
-                    // Check for state changes (compare without cloning)
-                    let state_changed = last_state.as_deref() != Some(current_state.as_str());
+                    trace!(
+                        speaker_ip = %pair.speaker_ip,
+                        service = ?pair.service,
+                        "state change detected by polling"
+                    );
 
-                    if state_changed {
-                        last_state = Some(current_state.clone());
-                    }
+                    let enriched_event = EnrichedEvent::observed_at(
+                        registration_id,
+                        pair.speaker_ip,
+                        pair.service,
+                        EventSource::PollingDetection {
+                            poll_interval: interval,
+                        },
+                        current_state,
+                        observed_at,
+                    );
 
-                    if state_changed {
-                        trace!(
+                    if event_sender.send(enriched_event).is_err() {
+                        // The receiver is gone: the broker is shutting down.
+                        debug!(
                             speaker_ip = %pair.speaker_ip,
                             service = ?pair.service,
-                            "state change detected by polling"
+                            "event channel closed, stopping polling task"
                         );
-
-                        // Convert JSON snapshot to EventData and emit full-state event
-                        match device_poller.state_to_event_data(&pair.service, &current_state) {
-                            Ok(event_data) => {
-                                let enriched_event = EnrichedEvent::observed_at(
-                                    registration_id,
-                                    pair.speaker_ip,
-                                    pair.service,
-                                    EventSource::PollingDetection {
-                                        poll_interval: current_interval,
-                                    },
-                                    event_data,
-                                    observed_at,
-                                );
-
-                                if event_sender.send(enriched_event).is_err() {
-                                    // The receiver is gone: the broker is shutting down.
-                                    debug!(
-                                        speaker_ip = %pair.speaker_ip,
-                                        service = ?pair.service,
-                                        "event channel closed, stopping polling task"
-                                    );
-                                    return;
-                                }
-                            }
-                            Err(e) => {
-                                warn!(
-                                    speaker_ip = %pair.speaker_ip,
-                                    service = ?pair.service,
-                                    error = %e,
-                                    "failed to convert polled state to event data; change dropped"
-                                );
-                            }
-                        }
+                        return;
                     }
                 }
                 Err(e) => {
-                    // Increment error count
-                    let error_count_value = {
-                        let mut errors = error_count.write().await;
-                        *errors += 1;
-                        *errors
-                    };
+                    error_count += 1;
 
                     // Retried with backoff; only giving up below is worth more than debug.
                     debug!(
                         speaker_ip = %pair.speaker_ip,
                         service = ?pair.service,
-                        attempt = error_count_value,
+                        attempt = error_count,
                         error = %e,
                         "polling error, will retry"
                     );
 
-                    // Use exponential backoff for errors
-                    if error_count_value >= 5 {
+                    if error_count >= MAX_CONSECUTIVE_ERRORS {
                         error!(
                             speaker_ip = %pair.speaker_ip,
                             service = ?pair.service,
-                            attempts = error_count_value,
+                            attempts = error_count,
                             error = %e,
                             "too many consecutive polling errors, stopping polling; \
                              no further updates for this service"
@@ -311,9 +237,11 @@ impl PollingTask {
                     // unguarded entirely, making it the single worst contributor to
                     // shutdown latency: up to `max_interval` (30s by default) on top of
                     // everything else.
-                    let backoff_interval = current_interval * (2_u32.pow(error_count_value.min(6)));
-                    let capped_interval = backoff_interval.min(max_interval);
-                    if shutdown_signal.sleep_or_shutdown(capped_interval).await {
+                    let backoff_interval = interval * (2_u32.pow(error_count.min(6)));
+                    if shutdown_signal
+                        .sleep_or_shutdown(backoff_interval.min(max_interval))
+                        .await
+                    {
                         debug!(
                             speaker_ip = %pair.speaker_ip,
                             service = ?pair.service,
@@ -332,74 +260,22 @@ impl PollingTask {
         );
     }
 
-    /// Get the registration ID for this task
-    pub fn registration_id(&self) -> RegistrationId {
-        self.registration_id
-    }
-
-    /// Get the speaker/service pair for this task
-    pub fn speaker_service_pair(&self) -> &SpeakerServicePair {
-        &self.speaker_service_pair
-    }
-
-    /// Get the current polling interval
-    pub fn current_interval(&self) -> Duration {
-        self.current_interval
-    }
-
-    /// Check if the task is still running
-    pub fn is_running(&self) -> bool {
-        !self.task_handle.is_finished()
-    }
-
-    /// Get task statistics
-    pub async fn stats(&self) -> PollingTaskStats {
-        let error_count = *self.error_count.read().await;
-        let poll_count = *self.poll_count.read().await;
-
-        PollingTaskStats {
-            registration_id: self.registration_id,
-            speaker_service_pair: self.speaker_service_pair.clone(),
-            current_interval: self.current_interval,
-            started_at: self.started_at,
-            error_count,
-            poll_count,
-            is_running: self.is_running(),
-        }
-    }
-
-    /// Request graceful shutdown of this polling task
-    pub async fn shutdown(self) -> PollingResult<()> {
-        // Signal shutdown *and* wake any sleep in progress, so this await is bounded by
-        // the in-flight poll rather than by a full interval plus error backoff.
+    /// Stop the task and wait for its loop to exit.
+    ///
+    /// Signals shutdown *and* wakes any sleep in progress, so this await is bounded by
+    /// the in-flight poll rather than by a full interval plus error backoff.
+    pub(crate) async fn shutdown(mut self) -> PollingResult<()> {
         self.shutdown_signal.request();
-
-        // Wait for task to complete
-        match self.task_handle.await {
-            Ok(()) => Ok(()),
-            Err(e) => Err(PollingError::TaskSpawn(format!(
-                "Failed to await task completion: {e}"
-            ))),
-        }
+        (&mut self.task_handle).await.map_err(|e| {
+            PollingError::TaskFailed(format!("polling task did not exit cleanly: {e}"))
+        })
     }
 }
 
-/// Statistics for a polling task
-#[derive(Debug, Clone)]
-pub struct PollingTaskStats {
-    pub registration_id: RegistrationId,
-    pub speaker_service_pair: SpeakerServicePair,
-    pub current_interval: Duration,
-    pub started_at: SystemTime,
-    pub error_count: u32,
-    pub poll_count: u64,
-    pub is_running: bool,
-}
-
-/// Manages multiple polling tasks
-pub struct PollingScheduler {
+/// Manages multiple polling tasks. Dropping it aborts every task.
+pub(crate) struct PollingScheduler {
     /// Active polling tasks indexed by registration ID
-    active_tasks: Arc<RwLock<HashMap<RegistrationId, PollingTask>>>,
+    active_tasks: RwLock<HashMap<RegistrationId, PollingTask>>,
 
     /// Device state poller for making actual polling requests
     device_poller: Arc<DeviceStatePoller>,
@@ -421,17 +297,14 @@ impl PollingScheduler {
     /// Create a new polling scheduler
     ///
     /// Every task polls at `base_interval`; `max_interval` caps the error backoff.
-    /// `_adaptive_polling` has no effect (see
-    /// [`BrokerConfig::adaptive_polling`](crate::BrokerConfig::adaptive_polling)).
-    pub fn new(
+    pub(crate) fn new(
         event_sender: mpsc::UnboundedSender<EnrichedEvent>,
         base_interval: Duration,
         max_interval: Duration,
-        _adaptive_polling: bool,
         max_concurrent_tasks: usize,
     ) -> Self {
         Self {
-            active_tasks: Arc::new(RwLock::new(HashMap::new())),
+            active_tasks: RwLock::new(HashMap::new()),
             device_poller: Arc::new(DeviceStatePoller::new()),
             event_sender,
             base_interval,
@@ -441,7 +314,7 @@ impl PollingScheduler {
     }
 
     /// Start polling for a speaker/service pair
-    pub async fn start_polling(
+    pub(crate) async fn start_polling(
         &self,
         registration_id: RegistrationId,
         pair: SpeakerServicePair,
@@ -455,8 +328,8 @@ impl PollingScheduler {
 
         // Check concurrent task limit
         if tasks.len() >= self.max_concurrent_tasks {
-            return Err(PollingError::TooManyErrors {
-                error_count: tasks.len() as u32,
+            return Err(PollingError::TooManyTasks {
+                max_concurrent_tasks: self.max_concurrent_tasks,
             });
         }
 
@@ -466,7 +339,6 @@ impl PollingScheduler {
             pair.clone(),
             self.base_interval,
             self.max_interval,
-            false,
             Arc::clone(&self.device_poller),
             self.event_sender.clone(),
         );
@@ -489,25 +361,20 @@ impl PollingScheduler {
     ///
     /// The `active_tasks` write guard is released *before* awaiting the task's
     /// shutdown. `remove` has already taken the task out of the map, so the guard
-    /// protects nothing during the await and holding it only blocks every other
-    /// accessor — `start_polling`, `is_polling` and `stats()`, and through the last of
-    /// those `EventBroker::stats()`. Since the awaited shutdown is bounded by an
-    /// in-flight poll (several sequential SOAP calls against a possibly unreachable
-    /// speaker), that could stall unrelated callers for tens of seconds.
+    /// protects nothing during the await, and holding it would block every other
+    /// accessor (`start_polling` and other `stop_polling` calls) for as long as the
+    /// in-flight poll takes: several sequential SOAP calls against a possibly
+    /// unreachable speaker, tens of seconds.
     ///
     /// Dropping the guard early is safe: the map no longer references this task, so no
     /// concurrent caller can observe or re-enter it, and a `start_polling` for the same
     /// registration that races in now correctly sees "not polling" and spawns a fresh
     /// task rather than blocking on the outgoing one.
-    pub async fn stop_polling(&self, registration_id: RegistrationId) -> PollingResult<()> {
-        let removed = {
-            let mut tasks = self.active_tasks.write().await;
-            tasks.remove(&registration_id)
-        };
+    pub(crate) async fn stop_polling(&self, registration_id: RegistrationId) -> PollingResult<()> {
+        let removed = self.active_tasks.write().await.remove(&registration_id);
 
         if let Some(task) = removed {
-            let pair = task.speaker_service_pair().clone();
-            // Shutdown happens when task is dropped, but we can explicitly shut it down
+            let pair = task.speaker_service_pair.clone();
             task.shutdown().await?;
 
             debug!(
@@ -521,111 +388,22 @@ impl PollingScheduler {
     }
 
     /// Check if a registration is currently being polled
-    pub async fn is_polling(&self, registration_id: RegistrationId) -> bool {
-        let tasks = self.active_tasks.read().await;
-        tasks.contains_key(&registration_id)
-    }
-
-    /// Get statistics for all active polling tasks
-    pub async fn stats(&self) -> PollingSchedulerStats {
-        let tasks = self.active_tasks.read().await;
-        let total_tasks = tasks.len();
-
-        let mut task_stats = Vec::new();
-        for task in tasks.values() {
-            task_stats.push(task.stats().await);
-        }
-
-        PollingSchedulerStats {
-            total_active_tasks: total_tasks,
-            max_concurrent_tasks: self.max_concurrent_tasks,
-            base_interval: self.base_interval,
-            max_interval: self.max_interval,
-            adaptive_polling: false,
-            task_stats,
-        }
-    }
-
-    /// Shutdown all polling tasks
-    ///
-    /// Drains the map under the lock and releases it before awaiting any shutdown, for
-    /// the same reason as [`Self::stop_polling`]: the drained tasks are no longer
-    /// reachable through the map, so the guard would protect nothing while blocking
-    /// every other accessor for the duration of every in-flight poll.
-    pub async fn shutdown_all(&self) -> PollingResult<()> {
-        let drained: Vec<(RegistrationId, PollingTask)> = {
-            let mut tasks = self.active_tasks.write().await;
-            tasks.drain().collect()
-        };
-
-        for (registration_id, task) in drained {
-            match task.shutdown().await {
-                Ok(()) => {
-                    debug!(%registration_id, "shut down polling task");
-                }
-                Err(e) => {
-                    debug!(%registration_id, error = %e, "failed to shut down polling task");
-                }
-            }
-        }
-
-        Ok(())
-    }
-}
-
-/// Statistics for the polling scheduler
-#[derive(Debug)]
-pub struct PollingSchedulerStats {
-    pub total_active_tasks: usize,
-    pub max_concurrent_tasks: usize,
-    pub base_interval: Duration,
-    pub max_interval: Duration,
-    /// Always `false`: the polling interval is fixed.
-    pub adaptive_polling: bool,
-    pub task_stats: Vec<PollingTaskStats>,
-}
-
-impl std::fmt::Display for PollingSchedulerStats {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Polling Scheduler Stats:")?;
-        writeln!(
-            f,
-            "  Active tasks: {}/{}",
-            self.total_active_tasks, self.max_concurrent_tasks
-        )?;
-        writeln!(f, "  Base interval: {:?}", self.base_interval)?;
-        writeln!(f, "  Max interval: {:?}", self.max_interval)?;
-
-        if !self.task_stats.is_empty() {
-            writeln!(f, "  Task details:")?;
-            for stat in &self.task_stats {
-                writeln!(
-                    f,
-                    "    {}: {} {:?} (interval: {:?}, polls: {}, errors: {})",
-                    stat.registration_id,
-                    stat.speaker_service_pair.speaker_ip,
-                    stat.speaker_service_pair.service,
-                    stat.current_interval,
-                    stat.poll_count,
-                    stat.error_count
-                )?;
-            }
-        }
-
-        Ok(())
+    #[cfg(test)]
+    pub(crate) async fn is_polling(&self, registration_id: RegistrationId) -> bool {
+        self.active_tasks
+            .read()
+            .await
+            .contains_key(&registration_id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::types::{EventData, RenderingControlState};
-    use crate::polling::strategies::ServicePoller;
-    use async_trait::async_trait;
-    use sonos_api::{Service, SonosClient};
+    use crate::events::types::RenderingControlState;
+    use sonos_api::Service;
     use std::sync::atomic::AtomicU32;
     use std::sync::Mutex;
-    use tokio::sync::mpsc;
 
     /// Instants recorded around one simulated poll request.
     #[derive(Debug, Clone, Copy)]
@@ -639,80 +417,51 @@ mod tests {
         returned: Instant,
     }
 
-    /// A `ServicePoller` with a controllable request/response gap and no network I/O.
+    /// A poller with a controllable request/response gap and no network I/O.
     ///
     /// The scheduler's observation stamping can only be measured against a poll whose
-    /// request and response are distinguishable in time, which a real poller against a
+    /// request and response are distinguishable in time, which a real poll against a
     /// reachable speaker is not (and an unreachable one never returns a state at all).
     /// Each poll reports a different volume so the scheduler's change detection fires
     /// every time.
-    struct FakePoller {
-        round_trip: Duration,
-        timings: Arc<Mutex<Vec<PollTiming>>>,
-        polls: AtomicU32,
+    fn fake_poller(round_trip: Duration) -> (DeviceStatePoller, Arc<Mutex<Vec<PollTiming>>>) {
+        let timings = Arc::new(Mutex::new(Vec::new()));
+        let polls = Arc::new(AtomicU32::new(0));
+        let recorded = Arc::clone(&timings);
+        let poller = DeviceStatePoller::Fake(Box::new(move || {
+            let timings = Arc::clone(&recorded);
+            let volume = polls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move {
+                let entered = Instant::now();
+                tokio::time::sleep(round_trip / 2).await;
+                let midpoint = Instant::now();
+                tokio::time::sleep(round_trip / 2).await;
+                timings.lock().unwrap().push(PollTiming {
+                    entered,
+                    midpoint,
+                    returned: Instant::now(),
+                });
+
+                Ok(EventData::RenderingControl(RenderingControlState {
+                    master_volume: Some(volume.to_string()),
+                    master_mute: None,
+                    lf_volume: None,
+                    rf_volume: None,
+                    lf_mute: None,
+                    rf_mute: None,
+                    bass: None,
+                    treble: None,
+                    loudness: None,
+                    balance: None,
+                    other_channels: HashMap::new(),
+                    home_theater: Default::default(),
+                }))
+            })
+        }));
+        (poller, timings)
     }
 
-    impl FakePoller {
-        fn new(round_trip: Duration) -> (Self, Arc<Mutex<Vec<PollTiming>>>) {
-            let timings = Arc::new(Mutex::new(Vec::new()));
-            (
-                Self {
-                    round_trip,
-                    timings: Arc::clone(&timings),
-                    polls: AtomicU32::new(0),
-                },
-                timings,
-            )
-        }
-    }
-
-    #[async_trait]
-    impl ServicePoller for FakePoller {
-        async fn poll_state(
-            &self,
-            _client: &SonosClient,
-            _pair: &SpeakerServicePair,
-        ) -> PollingResult<String> {
-            let entered = Instant::now();
-            tokio::time::sleep(self.round_trip / 2).await;
-            let midpoint = Instant::now();
-            tokio::time::sleep(self.round_trip / 2).await;
-            self.timings.lock().unwrap().push(PollTiming {
-                entered,
-                midpoint,
-                returned: Instant::now(),
-            });
-
-            let volume = self.polls.fetch_add(1, Ordering::Relaxed);
-            let state = RenderingControlState {
-                master_volume: Some(volume.to_string()),
-                master_mute: None,
-                lf_volume: None,
-                rf_volume: None,
-                lf_mute: None,
-                rf_mute: None,
-                bass: None,
-                treble: None,
-                loudness: None,
-                balance: None,
-                other_channels: HashMap::new(),
-                home_theater: Default::default(),
-            };
-            serde_json::to_string(&state).map_err(|e| PollingError::StateParsing(e.to_string()))
-        }
-
-        fn state_to_event_data(&self, json_state: &str) -> PollingResult<EventData> {
-            let state: RenderingControlState = serde_json::from_str(json_state)
-                .map_err(|e| PollingError::StateParsing(e.to_string()))?;
-            Ok(EventData::RenderingControl(state))
-        }
-
-        fn service_type(&self) -> Service {
-            Service::RenderingControl
-        }
-    }
-
-    /// Start a real polling task backed by [`FakePoller`].
+    /// Start a real polling task backed by [`fake_poller`].
     fn start_faked_task(
         interval: Duration,
         round_trip: Duration,
@@ -721,11 +470,7 @@ mod tests {
         mpsc::UnboundedReceiver<EnrichedEvent>,
         Arc<Mutex<Vec<PollTiming>>>,
     ) {
-        let (poller, timings) = FakePoller::new(round_trip);
-        let device_poller = Arc::new(
-            DeviceStatePoller::new()
-                .with_service_poller(Service::RenderingControl, Box::new(poller)),
-        );
+        let (poller, timings) = fake_poller(round_trip);
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
 
         let task = PollingTask::start(
@@ -734,30 +479,11 @@ mod tests {
             SpeakerServicePair::new("203.0.113.70".parse().unwrap(), Service::RenderingControl),
             interval,
             Duration::from_secs(600),
-            // The `BrokerConfig` default. It must have no effect on the interval.
-            true,
-            device_poller,
+            Arc::new(poller),
             event_sender,
         );
 
         (task, event_receiver, timings)
-    }
-
-    #[tokio::test]
-    async fn test_polling_scheduler_creation() {
-        let (event_sender, _event_receiver) = mpsc::unbounded_channel();
-        let scheduler = PollingScheduler::new(
-            event_sender,
-            Duration::from_secs(5),
-            Duration::from_secs(30),
-            true,
-            10,
-        );
-
-        let stats = scheduler.stats().await;
-        assert_eq!(stats.total_active_tasks, 0);
-        assert_eq!(stats.max_concurrent_tasks, 10);
-        assert!(!stats.adaptive_polling, "the interval no longer adapts");
     }
 
     #[tokio::test]
@@ -767,7 +493,6 @@ mod tests {
             event_sender,
             Duration::from_millis(100), // Fast polling for testing
             Duration::from_secs(1),
-            false,
             5,
         );
 
@@ -795,9 +520,8 @@ mod tests {
     /// It used to `remove()` and then `shutdown().await` with the guard still alive.
     /// Shutdown is bounded by the in-flight poll — several sequential SOAP calls, each
     /// with a 5s connect / 10s read timeout against a possibly unreachable speaker — so
-    /// for that whole window every other accessor of the map blocked: `start_polling`,
-    /// `is_polling`, and `stats()`. `EventBroker::stats()` calls the last of those, so a
-    /// caller merely asking for statistics could hang for over a minute.
+    /// for that whole window every other accessor of the map blocked, `start_polling`
+    /// for unrelated registrations included.
     ///
     /// The speaker is an RFC 5737 TEST-NET-3 address, so the poll's connect attempt
     /// stalls without reaching any real device.
@@ -810,7 +534,6 @@ mod tests {
             // by the time we probe the lock.
             Duration::from_millis(20),
             Duration::from_secs(30),
-            false,
             5,
         ));
 
@@ -836,12 +559,20 @@ mod tests {
         // Give the stopper time to take the lock and begin awaiting shutdown.
         tokio::time::sleep(Duration::from_millis(200)).await;
 
-        // The load-bearing assertion: readers must not be blocked by the in-flight
-        // shutdown. With the guard held across the await these both block until the
-        // stalling poll finishes.
-        tokio::time::timeout(Duration::from_secs(2), scheduler.stats())
-            .await
-            .expect("stats() must not block on an in-flight stop_polling");
+        // The load-bearing assertion: other callers must not be blocked by the
+        // in-flight shutdown. With the guard held across the await these both block
+        // until the stalling poll finishes.
+        let other = SpeakerServicePair::new(
+            "203.0.113.63".parse().unwrap(),
+            sonos_api::Service::RenderingControl,
+        );
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            scheduler.start_polling(RegistrationId::new(2), other),
+        )
+        .await
+        .expect("start_polling() must not block on an in-flight stop_polling")
+        .unwrap();
         tokio::time::timeout(
             Duration::from_secs(2),
             scheduler.is_polling(registration_id),
@@ -880,7 +611,6 @@ mod tests {
             // sleep to actually be cut short.
             Duration::from_secs(60),
             Duration::from_secs(120),
-            false,
             5,
         );
 
@@ -937,7 +667,6 @@ mod tests {
             Duration::from_secs(5),
             // High enough that the cap never shortens the backoff.
             Duration::from_secs(300),
-            false,
             5,
         );
 
@@ -1003,8 +732,8 @@ mod tests {
     /// A polling event's `observed_at` must come from before its request, not after its
     /// response.
     ///
-    /// The scheduler used to call `EnrichedEvent::new`, which stamps "now" at
-    /// construction — after the SOAP round trip and after `state_to_event_data`. The
+    /// The scheduler used to stamp "now" at construction — after the SOAP round trip
+    /// and the change comparison. The
     /// event then looked one round trip newer than the state it actually described.
     ///
     /// Offline: the poller is faked, so nothing is sent to the TEST-NET-3 address.
@@ -1084,6 +813,26 @@ mod tests {
         );
     }
 
+    /// Dropping a task must stop its loop. A dropped `JoinHandle` only detaches the
+    /// task, and the loop notices a closed event channel only when it has a change to
+    /// send, so a task dropped with its scheduler kept polling for the life of the
+    /// runtime.
+    #[tokio::test]
+    async fn test_dropped_task_stops_polling() {
+        let (task, mut events, _timings) =
+            start_faked_task(Duration::from_millis(10), Duration::ZERO);
+        events.recv().await.expect("the task is polling");
+
+        drop(task);
+
+        // Every poll reports a change, so only a stopped loop lets the stream end.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("the polling loop outlived its task");
+    }
+
     /// The polling interval must stay at the configured value however many changes the
     /// task sees.
     ///
@@ -1112,7 +861,6 @@ mod tests {
             }
         }
 
-        assert_eq!(task.current_interval(), interval);
         task.shutdown().await.unwrap();
     }
 }

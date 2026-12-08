@@ -8,7 +8,7 @@ use axum::Router;
 use if_addrs::IfAddr;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info, trace, warn};
 
 use super::router::{EventRouter, NotificationPayload};
@@ -202,17 +202,17 @@ fn is_cgnat(addr: &Ipv4Addr) -> bool {
 ///     }
 /// }
 /// ```
+///
+/// Dropping the server shuts it down gracefully: the listener closes at once and
+/// in-flight requests are allowed to finish.
 pub struct CallbackServer {
-    /// The port the server is bound to
-    port: u16,
     /// The base URL for callback registration
     base_url: String,
     /// Event router for handling incoming events
     event_router: Arc<EventRouter>,
-    /// Shutdown signal sender
-    shutdown_tx: Option<mpsc::Sender<()>>,
-    /// Server task handle
-    server_handle: Option<tokio::task::JoinHandle<()>>,
+    /// Dropped with the server, which completes the serve task's graceful-shutdown
+    /// future.
+    _shutdown_tx: oneshot::Sender<()>,
 }
 
 impl CallbackServer {
@@ -279,21 +279,19 @@ impl CallbackServer {
         // Create event router
         let event_router = Arc::new(EventRouter::new(event_sender));
 
-        // Create shutdown channel
-        let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
+        // Nothing is ever sent: dropping the sender is the shutdown signal.
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
         // The socket is already listening, so connections queue in its backlog
         // from here on even before the spawned task first polls `accept`. No
         // ready signal is needed for callers to subscribe safely.
         info!(port, "callback server listening for UPnP events");
-        let server_handle = Self::start_server(listener, event_router.clone(), shutdown_rx);
+        Self::start_server(listener, event_router.clone(), shutdown_rx);
 
         Ok(Self {
-            port,
             base_url,
             event_router,
-            shutdown_tx: Some(shutdown_tx),
-            server_handle: Some(server_handle),
+            _shutdown_tx: shutdown_tx,
         })
     }
 
@@ -323,11 +321,6 @@ impl CallbackServer {
         &self.base_url
     }
 
-    /// Get the port the server is bound to.
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
     /// Get a reference to the event router.
     ///
     /// The router can be used to register and unregister subscription IDs
@@ -347,37 +340,6 @@ impl CallbackServer {
     /// ```
     pub fn router(&self) -> &Arc<EventRouter> {
         &self.event_router
-    }
-
-    /// Shutdown the callback server gracefully.
-    ///
-    /// Sends a shutdown signal to the HTTP server and waits for it to complete
-    /// any in-flight requests.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use tokio::sync::mpsc;
-    /// # use callback_server::{CallbackServer, NotificationPayload};
-    /// # #[tokio::main]
-    /// # async fn main() {
-    /// # let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
-    /// # let server = CallbackServer::new((3400, 3500), tx).await.unwrap();
-    /// server.shutdown().await.unwrap();
-    /// # }
-    /// ```
-    pub async fn shutdown(mut self) -> Result<(), String> {
-        // Send shutdown signal to HTTP server
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(()).await;
-        }
-
-        // Wait for server task to complete
-        if let Some(handle) = self.server_handle.take() {
-            let _ = handle.await;
-        }
-
-        Ok(())
     }
 
     /// Bind the first free port in `start..=end` on `0.0.0.0`.
@@ -427,8 +389,8 @@ impl CallbackServer {
     fn start_server(
         listener: tokio::net::TcpListener,
         event_router: Arc<EventRouter>,
-        mut shutdown_rx: mpsc::Receiver<()>,
-    ) -> tokio::task::JoinHandle<()> {
+        shutdown_rx: oneshot::Receiver<()>,
+    ) {
         tokio::spawn(async move {
             // One catch-all endpoint: any path, method gated to NOTIFY inside the
             // `NotifyRequest` extractor. `fallback` is what makes the path
@@ -442,13 +404,14 @@ impl CallbackServer {
 
             if let Err(e) = axum::serve(listener, app)
                 .with_graceful_shutdown(async move {
-                    shutdown_rx.recv().await;
+                    // Resolves when the server is dropped.
+                    let _ = shutdown_rx.await;
                 })
                 .await
             {
                 error!(error = %e, "callback server stopped with an error");
             }
-        })
+        });
     }
 
     /// Validate UPnP event notification headers.
@@ -681,6 +644,16 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicU16, Ordering};
 
+    /// The port `server` listens on, read back from its advertised URL.
+    fn port_of(server: &CallbackServer) -> u16 {
+        server
+            .base_url()
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .expect("base_url ends in a port")
+    }
+
     /// A port range the OS just told us is free.
     ///
     /// Tests used to hardcode 50000-50100. Two concurrent `cargo test --workspace`
@@ -738,13 +711,10 @@ mod tests {
         );
         let (a, b) = (a.expect("first server"), b.expect("second server"));
 
-        assert_ne!(a.port(), b.port());
-        for port in [a.port(), b.port()] {
+        assert_ne!(port_of(&a), port_of(&b));
+        for port in [port_of(&a), port_of(&b)] {
             assert!((range.0..=range.1).contains(&port));
         }
-
-        a.shutdown().await.unwrap();
-        b.shutdown().await.unwrap();
     }
 
     /// A taken port is skipped, not fatal: the server lands on the next one.
@@ -756,8 +726,7 @@ mod tests {
 
         let server = CallbackServer::new(range, tx).await.unwrap();
 
-        assert_eq!(server.port(), range.0 + 1);
-        server.shutdown().await.unwrap();
+        assert_eq!(port_of(&server), range.0 + 1);
     }
 
     #[tokio::test]
@@ -1006,31 +975,31 @@ mod tests {
         assert!(server.is_ok());
 
         let server = server.unwrap();
-        assert_eq!(server.port(), range.0);
-        assert!(server.base_url().contains(&server.port().to_string()));
+        assert_eq!(port_of(&server), range.0);
         // The advertised host is a real interface address, not a route probe result.
         assert!(server.base_url().starts_with("http://"));
-
-        // Cleanup
-        server.shutdown().await.unwrap();
     }
 
+    /// Dropping the server must stop it and release its port; there is no separate
+    /// shutdown call to forget.
     #[tokio::test]
-    async fn test_callback_server_register_unregister() {
+    async fn test_drop_shuts_the_server_down() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let server = CallbackServer::new(free_port_range(), tx).await.unwrap();
+        let port = port_of(&server);
+        assert!(
+            TcpListener::bind(("0.0.0.0", port)).is_err(),
+            "precondition"
+        );
 
-        let sub_id = "test-sub-123".to_string();
+        drop(server);
 
-        // Register subscription via router
-        server.router().register(sub_id.clone()).await;
-
-        // Unregister subscription via router
-        server.router().unregister(&sub_id).await;
-
-        // Plugin system has been removed
-
-        // Cleanup
-        server.shutdown().await.unwrap();
+        for _ in 0..100 {
+            if TcpListener::bind(("0.0.0.0", port)).is_ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("port {port} still bound after the server was dropped");
     }
 }

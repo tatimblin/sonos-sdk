@@ -18,27 +18,16 @@ sonos-api = { path = "../sonos-api", version = "0.11.3" }
 
 # Async runtime and utilities
 tokio = { workspace = true }
-# `Stream` (re-exported from `futures-core`, so `EventIterator`'s impl is the same
-# trait as `futures::Stream`) and `join_all` for the concurrent resubscribes, which
-# borrow the manager and so cannot go on a `'static` `JoinSet`.
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
-# Serialization and data handling
-# `serde_json` only: the polling strategies round-trip sonos-api State types
-# through JSON. Nothing in this crate derives, so `serde` itself is not a
-# direct dependency.
-serde_json = { workspace = true }
-
-# Error handling and utilities
+# Error handling
 thiserror = { workspace = true }
-async-trait = "0.1"
 
 # Logging
 tracing = { workspace = true }
 
 [dev-dependencies]
-# `Runtime::new()` in tests and a raw-socket test.
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
+# A raw-socket NOTIFY in the broker tests.
+tokio = { workspace = true, features = ["net", "io-util"] }
 
 [lints]
 workspace = true

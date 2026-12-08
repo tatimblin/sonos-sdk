@@ -4,8 +4,5 @@
 //! ManagedSubscription system and provides proactive firewall detection to enable immediate
 //! polling fallback when needed.
 
-pub mod event_detector;
-pub mod manager;
-
-pub use event_detector::EventDetector;
-pub use manager::{ManagedSubscriptionWrapper, ResubscribeOutcome, SubscriptionManager};
+pub(crate) mod event_detector;
+pub(crate) mod manager;

@@ -12,8 +12,16 @@ use tokio::sync::{mpsc, RwLock};
 use callback_server::{FirewallDetectionCoordinator, FirewallStatus};
 use tracing::debug;
 
-use crate::broker::PollingReason;
 use crate::registry::{RegistrationId, SpeakerServicePair};
+
+/// Why polling was activated for a registration
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PollingReason {
+    /// Firewall detection concluded that events from this device never arrive
+    FirewallBlocked,
+    /// Events stopped arriving for longer than the event timeout
+    EventTimeout,
+}
 
 /// An `Instant` the given duration in the past.
 ///
@@ -57,7 +65,7 @@ fn polling_retry_backoff(event_timeout: Duration, failures: u32) -> Duration {
 }
 
 /// Monitors event activity and detects when polling fallback is needed
-pub struct EventDetector {
+pub(crate) struct EventDetector {
     /// All monitored registrations in a single map
     registrations: Arc<RwLock<HashMap<RegistrationId, MonitoredRegistration>>>,
 
@@ -72,23 +80,23 @@ pub struct EventDetector {
 }
 
 /// Request to activate or deactivate polling for a registration
-#[derive(Debug, Clone)]
-pub struct PollingRequest {
-    pub registration_id: RegistrationId,
-    pub speaker_service_pair: SpeakerServicePair,
-    pub action: PollingAction,
-    pub reason: PollingReason,
+#[derive(Debug)]
+pub(crate) struct PollingRequest {
+    pub(crate) registration_id: RegistrationId,
+    pub(crate) speaker_service_pair: SpeakerServicePair,
+    pub(crate) action: PollingAction,
+    pub(crate) reason: PollingReason,
 }
 
-#[derive(Debug, Clone)]
-pub enum PollingAction {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PollingAction {
     Start,
     Stop,
 }
 
 impl EventDetector {
     /// Create a new EventDetector
-    pub fn new(event_timeout: Duration) -> Self {
+    pub(crate) fn new(event_timeout: Duration) -> Self {
         Self {
             registrations: Arc::new(RwLock::new(HashMap::new())),
             event_timeout,
@@ -98,12 +106,18 @@ impl EventDetector {
     }
 
     /// Set the firewall coordinator (must be called during initialization)
-    pub fn set_firewall_coordinator(&mut self, coordinator: Arc<FirewallDetectionCoordinator>) {
+    pub(crate) fn set_firewall_coordinator(
+        &mut self,
+        coordinator: Arc<FirewallDetectionCoordinator>,
+    ) {
         self.firewall_coordinator = Some(coordinator);
     }
 
     /// Set the polling request sender
-    pub fn set_polling_request_sender(&mut self, sender: mpsc::UnboundedSender<PollingRequest>) {
+    pub(crate) fn set_polling_request_sender(
+        &mut self,
+        sender: mpsc::UnboundedSender<PollingRequest>,
+    ) {
         self.polling_request_sender = Some(sender);
     }
 
@@ -118,7 +132,7 @@ impl EventDetector {
     /// If polling is currently active for this registration, receiving an event
     /// means UPnP has recovered, so a `PollingAction::Stop` request is emitted and
     /// the registration returns to event-driven monitoring.
-    pub async fn record_event(&self, registration_id: RegistrationId) {
+    pub(crate) async fn record_event(&self, registration_id: RegistrationId) {
         // Take the stop request out under the lock, send it after releasing.
         let stop_request = {
             let mut registrations = self.registrations.write().await;
@@ -152,22 +166,13 @@ impl EventDetector {
         }
     }
 
-    /// Check if a registration should start polling based on event timeout
-    pub async fn should_start_polling(&self, registration_id: RegistrationId) -> bool {
-        let registrations = self.registrations.read().await;
-        registrations
-            .get(&registration_id)
-            .map(|reg| reg.last_event_time.elapsed() > self.event_timeout)
-            .unwrap_or(false)
-    }
-
     /// Mark polling as active for a registration without going through the
     /// timeout path (e.g. polling started eagerly from firewall detection).
     ///
     /// Recording this is what makes the later `PollingAction::Stop` possible —
     /// otherwise the detector has no idea the registration is polling and would
     /// never emit a stop when events resume.
-    pub async fn mark_polling_active(
+    pub(crate) async fn mark_polling_active(
         &self,
         registration_id: RegistrationId,
         reason: PollingReason,
@@ -189,28 +194,17 @@ impl EventDetector {
         }
     }
 
-    /// Clear the polling-active marker without emitting a `Stop` request.
-    ///
-    /// Used when a requested polling start failed: leaving the marker set would
-    /// permanently suppress timeout detection for the registration, so it would
-    /// never get another chance at a polling fallback.
-    pub async fn clear_polling_active(&self, registration_id: RegistrationId) {
-        let mut registrations = self.registrations.write().await;
-        if let Some(reg) = registrations.get_mut(&registration_id) {
-            reg.polling_reason = None;
-        }
-    }
-
     /// Record that a requested polling start failed, and back off before timeout
     /// detection asks again.
     ///
-    /// Clears the polling marker like [`Self::clear_polling_active`] (so a later
-    /// attempt is possible), but also delays that attempt: without the delay a
+    /// Clears the polling marker (so a later attempt is possible; left set, it would
+    /// suppress timeout detection for the registration forever), but also delays
+    /// that attempt: without the delay a
     /// full concurrency cap was re-requested on every check, every
     /// `event_timeout / 3`, for every registration over the cap. Returns how many
     /// starts have now failed in a row, so the caller can report the first one
     /// loudly and the retries quietly; 0 if the registration is gone.
-    pub async fn polling_start_failed(&self, registration_id: RegistrationId) -> u32 {
+    pub(crate) async fn polling_start_failed(&self, registration_id: RegistrationId) -> u32 {
         let mut registrations = self.registrations.write().await;
         let Some(reg) = registrations.get_mut(&registration_id) else {
             return 0;
@@ -224,7 +218,7 @@ impl EventDetector {
     }
 
     /// Record that polling started, ending any run of failed starts.
-    pub async fn polling_started(&self, registration_id: RegistrationId) {
+    pub(crate) async fn polling_started(&self, registration_id: RegistrationId) {
         let mut registrations = self.registrations.write().await;
         if let Some(reg) = registrations.get_mut(&registration_id) {
             reg.polling_start_failures = 0;
@@ -233,7 +227,7 @@ impl EventDetector {
     }
 
     /// Evaluate firewall status and make immediate polling decision
-    pub async fn evaluate_firewall_status(
+    pub(crate) async fn evaluate_firewall_status(
         &self,
         registration_id: RegistrationId,
         pair: &SpeakerServicePair,
@@ -253,23 +247,8 @@ impl EventDetector {
                         reason: PollingReason::FirewallBlocked,
                     })
                 }
-                FirewallStatus::Accessible => {
-                    // Standard event monitoring
-                    None
-                }
-                FirewallStatus::Unknown => {
-                    // Use shorter timeout for unknown firewall status
-                    None
-                }
-                FirewallStatus::Error => {
-                    // Treat errors conservatively - start polling after delay
-                    Some(PollingRequest {
-                        registration_id,
-                        speaker_service_pair: pair.clone(),
-                        action: PollingAction::Start,
-                        reason: PollingReason::NetworkIssues,
-                    })
-                }
+                // Accessible, or still undecided: rely on timeout detection.
+                FirewallStatus::Accessible | FirewallStatus::Unknown => None,
             }
         } else {
             // No firewall detection available
@@ -279,7 +258,7 @@ impl EventDetector {
 
     /// Start monitoring event activity for all registered subscriptions.
     /// Returns the JoinHandle for the spawned monitoring task.
-    pub async fn start_monitoring(&self) -> tokio::task::JoinHandle<()> {
+    pub(crate) async fn start_monitoring(&self) -> tokio::task::JoinHandle<()> {
         let registrations = Arc::clone(&self.registrations);
         let event_timeout = self.event_timeout;
         let polling_request_sender = self.polling_request_sender.clone();
@@ -336,7 +315,7 @@ impl EventDetector {
     }
 
     /// Register a new subscription for monitoring with its speaker/service pair
-    pub async fn register_subscription(
+    pub(crate) async fn register_subscription(
         &self,
         registration_id: RegistrationId,
         pair: SpeakerServicePair,
@@ -355,112 +334,15 @@ impl EventDetector {
     }
 
     /// Unregister a subscription from monitoring
-    pub async fn unregister_subscription(&self, registration_id: RegistrationId) {
+    pub(crate) async fn unregister_subscription(&self, registration_id: RegistrationId) {
         let mut registrations = self.registrations.write().await;
         registrations.remove(&registration_id);
-    }
-
-    /// Get monitoring statistics
-    pub async fn stats(&self) -> EventDetectorStats {
-        let registrations = self.registrations.read().await;
-        let total_monitored = registrations.len();
-
-        let now = Instant::now();
-        let mut timeout_count = 0;
-        let mut recent_events_count = 0;
-
-        for reg in registrations.values() {
-            let elapsed = now.duration_since(reg.last_event_time);
-            if elapsed > self.event_timeout {
-                timeout_count += 1;
-            } else if elapsed <= Duration::from_secs(60) {
-                recent_events_count += 1;
-            }
-        }
-
-        EventDetectorStats {
-            total_monitored,
-            timeout_count,
-            recent_events_count,
-            event_timeout: self.event_timeout,
-        }
-    }
-}
-
-/// Statistics about event detection
-#[derive(Debug)]
-pub struct EventDetectorStats {
-    pub total_monitored: usize,
-    pub timeout_count: usize,
-    pub recent_events_count: usize,
-    pub event_timeout: Duration,
-}
-
-impl std::fmt::Display for EventDetectorStats {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Event Detector Stats:")?;
-        writeln!(f, "  Total monitored: {}", self.total_monitored)?;
-        writeln!(f, "  Timeout count: {}", self.timeout_count)?;
-        writeln!(f, "  Recent events: {}", self.recent_events_count)?;
-        writeln!(f, "  Event timeout: {:?}", self.event_timeout)?;
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn test_event_detector_creation() {
-        let detector = EventDetector::new(Duration::from_secs(30));
-
-        assert_eq!(detector.event_timeout, Duration::from_secs(30));
-    }
-
-    #[tokio::test]
-    async fn test_event_recording() {
-        let detector = EventDetector::new(Duration::from_secs(30));
-
-        let registration_id = RegistrationId::new(1);
-        let pair = SpeakerServicePair::new(
-            "192.168.1.100".parse().unwrap(),
-            sonos_api::Service::AVTransport,
-        );
-
-        // Initially should not suggest polling (not registered)
-        assert!(!detector.should_start_polling(registration_id).await);
-
-        // Register and record an event
-        detector.register_subscription(registration_id, pair).await;
-        detector.record_event(registration_id).await;
-
-        // Should still not suggest polling immediately after event
-        assert!(!detector.should_start_polling(registration_id).await);
-    }
-
-    #[tokio::test]
-    async fn test_subscription_registration() {
-        let detector = EventDetector::new(Duration::from_secs(30));
-
-        let registration_id = RegistrationId::new(1);
-        let pair = SpeakerServicePair::new(
-            "192.168.1.100".parse().unwrap(),
-            sonos_api::Service::AVTransport,
-        );
-
-        // Register subscription
-        detector.register_subscription(registration_id, pair).await;
-
-        let stats = detector.stats().await;
-        assert_eq!(stats.total_monitored, 1);
-
-        // Unregister subscription
-        detector.unregister_subscription(registration_id).await;
-
-        let stats = detector.stats().await;
-        assert_eq!(stats.total_monitored, 0);
-    }
 
     #[tokio::test]
     async fn test_register_and_unregister() {

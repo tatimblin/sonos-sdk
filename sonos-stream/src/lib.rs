@@ -2,48 +2,44 @@
 //!
 //! # Sonos Stream - Event Streaming and Subscription Management
 //!
-//! This crate provides a modern event streaming and subscription management system for Sonos devices.
-//! It integrates with SonosClient's subscription lifecycle management, provides transparent event/polling
-//! fallback, and exposes events through an optimized iterator interface designed for state management.
+//! Subscribes to Sonos UPnP services and turns what comes back into one stream of
+//! [`EnrichedEvent`]s, polling instead wherever events do not arrive.
 //!
 //! ## Key Features
 //!
-//! - **Transparent Event/Polling Switching**: Automatically switches between UPnP events and polling
-//!   based on firewall detection and event availability
-//! - **Proactive Firewall Detection**: Uses existing callback-server infrastructure to immediately
-//!   detect firewall blocking and start polling without delay
-//! - **Optimal State Management**: Provides both sync and async iterator interfaces, with sync being
-//!   best practice for local state management
-//! - **Changes Only Pattern**: Events contain only deltas, consumers handle initial state via queries
-//! - **Intelligent Fallback**: Automatically falls back to polling when events are unavailable
-//! - **Resource Efficient**: Shares HTTP clients and connection pools across operations
+//! - **Transparent Event/Polling Switching**: a registration that gets no UPnP events
+//!   (a failed SUBSCRIBE, a firewalled callback port, or silence past the event timeout)
+//!   is polled instead, and goes back to events as soon as one arrives
+//! - **Proactive Firewall Detection**: once a device is known to be firewalled, its
+//!   later registrations poll from the start
+//! - **One Event Shape**: a NOTIFY and a poll both produce sonos-api's State type for the
+//!   service. A NOTIFY fills the fields the speaker sent (every field in the first one
+//!   after a SUBSCRIBE, the changed ones after that). A poll fills every field it can
+//!   read and is emitted only when the state differs from the previous poll
+//! - **Subscription Upkeep**: subscriptions are renewed at half their granted timeout and
+//!   resubscribed when a speaker has forgotten them
 //!
 //! ## Basic Usage
 //!
 //! ```rust,ignore
-//! use sonos_stream::{EventBroker, BrokerConfig, Service};
+//! use sonos_stream::{EventBroker, Service};
 //!
-//! let mut broker = EventBroker::new(BrokerConfig::default()).await?;
+//! let mut broker = EventBroker::new().await?;
+//! let mut events = broker.event_iterator()?;
 //!
-//! // Register speakers with automatic duplicate protection
-//! let reg1 = broker.register_speaker_service("192.168.1.100".parse()?, Service::AVTransport).await?;
+//! // Registering the same pair twice returns the same ID.
+//! let id = broker
+//!     .register_speaker_service("192.168.1.100".parse()?, Service::AVTransport)
+//!     .await?;
 //!
-//! // Process events with optimal sync iterator for state management
-//! let mut events = broker.event_iterator();
-//! for event in events.iter() {
-//!     // Handle events - transparent switching between UPnP events and polling
+//! while let Some(event) = events.next_async().await {
+//!     // UPnP and polling events alike.
 //! }
+//!
+//! broker.unregister_speaker_service(id).await?;
 //! ```
 //!
-//! ## Architecture
-//!
-//! The crate is structured around several key components:
-//!
-//! - [`EventBroker`] - Main interface for registration and event streaming
-//! - [`registry`] - Speaker/service pair registration with duplicate protection
-//! - [`subscription`] - Integration with SonosClient's ManagedSubscription lifecycle
-//! - [`polling`] - Intelligent polling system with service-specific strategies
-//! - [`events`] - Event processing, enrichment, and iterator interfaces
+//! Dropping the broker stops it; see [`EventBroker`].
 
 // This workspace contains no `unsafe` code. Asserted here so a future
 // addition is a hard compile error, not a silent change in guarantees.
@@ -52,24 +48,19 @@
 // (a TUI draws on them).
 #![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
-pub mod broker;
-pub mod config;
-pub mod error;
+mod broker;
+mod config;
+mod error;
 pub mod events;
-pub mod polling;
-pub mod registry;
-pub mod subscription;
+mod polling;
+mod registry;
+mod subscription;
 
-// Re-export main types for easy access
-pub use broker::{EventBroker, PollingReason, RegistrationResult};
-pub use config::BrokerConfig;
-pub use error::{BrokerError, PollingError, RegistryError, SubscriptionError};
+pub use broker::EventBroker;
+pub use error::{BrokerError, PollingError, RegistryError};
 pub use events::iterator::EventIterator;
 pub use events::types::{EnrichedEvent, EventData, EventSource};
-pub use registry::{RegistrationId, SpeakerServicePair};
-
-// Re-export types from dependencies that users commonly need
-pub use callback_server::firewall_detection::FirewallStatus;
+pub use registry::RegistrationId;
 pub use sonos_api::Service;
 
 /// Held by every test that binds a fake speaker on `127.0.0.1:1400`. The SOAP client
@@ -80,21 +71,3 @@ pub(crate) static SPEAKER_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex
 
 #[cfg(test)]
 mod fake_speaker;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_crate_exports() {
-        // Ensure all main types are properly exported
-        let _config = BrokerConfig::default();
-
-        // Test that we can create RegistrationId and SpeakerServicePair
-        let _reg_id = RegistrationId::new(1);
-        let _pair = SpeakerServicePair {
-            speaker_ip: "192.168.1.100".parse().unwrap(),
-            service: Service::AVTransport,
-        };
-    }
-}
