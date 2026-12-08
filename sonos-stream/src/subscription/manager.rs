@@ -14,6 +14,7 @@ use sonos_api::{ApiError, ManagedSubscription, SonosClient};
 
 use crate::error::{SubscriptionError, SubscriptionResult};
 use crate::registry::{RegistrationId, SpeakerServicePair};
+use crate::subscription::event_detector::EventDetector;
 
 /// Run a blocking GENA call (SUBSCRIBE, RENEW, UNSUBSCRIBE) on tokio's blocking pool.
 ///
@@ -249,6 +250,10 @@ pub(crate) struct SubscriptionManager {
     /// SID are forwarded and the old one is released. `None` outside a broker.
     event_router: Option<Arc<EventRouter>>,
 
+    /// Told when a resubscribe replaces a SID (re-arming its first-NOTIFY check) and when
+    /// a subscription is lost because resubscribing failed. `None` outside a broker.
+    event_detector: Option<Arc<EventDetector>>,
+
     /// Signalled when a subscription is added, so the renewal loop recomputes its wake
     /// time instead of sleeping through a short grant it has not seen yet.
     subscription_added: Notify,
@@ -262,6 +267,7 @@ impl SubscriptionManager {
             callback_url,
             active_subscriptions: Arc::new(RwLock::new(HashMap::new())),
             event_router: None,
+            event_detector: None,
             subscription_added: Notify::new(),
         }
     }
@@ -273,6 +279,16 @@ impl SubscriptionManager {
     /// manager still swaps SIDs, but NOTIFYs for a new SID are never forwarded.
     pub(crate) fn with_event_router(mut self, router: Arc<EventRouter>) -> Self {
         self.event_router = Some(router);
+        self
+    }
+
+    /// Report SID replacements and lost subscriptions to `detector`.
+    ///
+    /// Silence after a subscription's first NOTIFY is idleness, so the detector cannot
+    /// see a lost subscription for itself: only this manager knows a resubscribe failed,
+    /// or that a new SID now has to prove it can deliver events.
+    pub(crate) fn with_event_detector(mut self, detector: Arc<EventDetector>) -> Self {
+        self.event_detector = Some(detector);
         self
     }
 
@@ -386,6 +402,12 @@ impl SubscriptionManager {
             old.speaker_service_pair.clone(),
         ));
         subscriptions.insert(old.registration_id, Arc::clone(&new_wrapper));
+        // Re-arm the first-NOTIFY check before the new SID is routed. The speaker sends
+        // the new SID's initial NOTIFY at once; recorded before the re-arm, it would be
+        // overwritten and the healthy subscription sent to polling.
+        if let Some(detector) = &self.event_detector {
+            detector.resubscribed(old.registration_id).await;
+        }
         // Swap the router while the map is still locked. A concurrent
         // `remove_subscription` then either ran first (so the swap above did not happen)
         // or runs after, sees the new SID and releases it.
@@ -535,9 +557,14 @@ impl SubscriptionManager {
                 Ok(ResubscribeOutcome::Replaced) => renewed_count += 1,
                 Ok(ResubscribeOutcome::Gone) => {}
                 Err(e) => {
+                    // The subscription is gone and nothing replaced it, so events cannot
+                    // arrive: tell the detector, which starts polling.
+                    if let Some(detector) = &self.event_detector {
+                        detector.subscription_lost(wrapper.registration_id).await;
+                    }
                     // Retried once the backoff (recorded when the RENEW failed) ends: the
-                    // dead SID stays in place and its next RENEW fails the same way. Debug, not warn, because the event detector
-                    // notices the silence and polling covers the gap meanwhile.
+                    // dead SID stays in place and its next RENEW fails the same way. Debug,
+                    // not warn, because polling covers the gap meanwhile.
                     tracing::debug!(
                         speaker_ip = %wrapper.speaker_service_pair.speaker_ip,
                         service = ?wrapper.speaker_service_pair.service,
@@ -577,6 +604,7 @@ mod tests {
     use super::*;
 
     use crate::fake_speaker::{FakeSpeaker, RenewReply};
+    use crate::subscription::event_detector::{PollingReason, PollingRequest};
     use sonos_api::Service;
 
     #[test]
@@ -611,17 +639,41 @@ mod tests {
         assert_eq!(renewal_failure_action(transient, true), Resubscribe);
     }
 
-    /// A manager wired to a router of its own, plus the receiver the router forwards to.
-    fn manager_with_router() -> (
+    /// A manager wired to a router of its own, and to `detector` if given, plus the
+    /// receiver the router forwards to.
+    fn manager_with_router(
+        detector: Option<Arc<EventDetector>>,
+    ) -> (
         Arc<SubscriptionManager>,
         Arc<EventRouter>,
         tokio::sync::mpsc::UnboundedReceiver<callback_server::NotificationPayload>,
     ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let router = Arc::new(EventRouter::new(tx));
-        let manager = SubscriptionManager::new("http://127.0.0.1:3400/callback".to_string())
+        let mut manager = SubscriptionManager::new("http://127.0.0.1:3400/callback".to_string())
             .with_event_router(Arc::clone(&router));
+        if let Some(detector) = detector {
+            manager = manager.with_event_detector(detector);
+        }
         (Arc::new(manager), router, rx)
+    }
+
+    /// A detector watching `registration_id`, which has already had its first NOTIFY,
+    /// plus the receiver for the polling requests it sends.
+    async fn detector_after_first_event(
+        registration_id: RegistrationId,
+        pair: SpeakerServicePair,
+    ) -> (
+        Arc<EventDetector>,
+        tokio::sync::mpsc::UnboundedReceiver<PollingRequest>,
+    ) {
+        let mut detector = EventDetector::new(Duration::from_secs(15));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        detector.set_polling_request_sender(tx);
+        let detector = Arc::new(detector);
+        detector.register_subscription(registration_id, pair).await;
+        detector.record_event(registration_id).await;
+        (detector, rx)
     }
 
     /// Whether `router` forwards a NOTIFY for `sid` (rather than buffering it as unknown).
@@ -699,9 +751,11 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let (manager, router, mut rx) = manager_with_router();
         let registration_id = RegistrationId::new(1);
         let pair = SpeakerServicePair::new("127.0.0.1".parse().unwrap(), Service::AVTransport);
+        let (detector, mut polling_requests) =
+            detector_after_first_event(registration_id, pair.clone()).await;
+        let (manager, router, mut rx) = manager_with_router(Some(Arc::clone(&detector)));
 
         let first = manager
             .create_subscription(registration_id, pair)
@@ -746,6 +800,69 @@ mod tests {
                 "UNSUBSCRIBE uuid:first",
             ]
         );
+
+        // The new SID has to deliver its own first NOTIFY. This one never does (the
+        // fake speaker sends none), so it falls back to polling once the wait is over,
+        // although the old SID had delivered events.
+        detector
+            .check_after_for_test(Duration::from_secs(3600))
+            .await;
+        let request = polling_requests
+            .try_recv()
+            .expect("a resubscribe must re-arm the first-NOTIFY check");
+        assert_eq!(request.reason, PollingReason::NoFirstEvent);
+    }
+
+    /// A subscription the speaker has dropped, whose resubscribe then fails, cannot
+    /// deliver events however long we wait, so the detector must hear of it and poll.
+    /// Silence alone no longer starts polling once a subscription has had a NOTIFY.
+    #[tokio::test]
+    #[allow(clippy::print_stderr)] // reports a skip under --nocapture
+    async fn test_failed_resubscribe_reports_subscription_lost() {
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        // One SID only: the resubscribe after the 412 is answered 500.
+        let Some(speaker) = FakeSpeaker::bind(&["uuid:only"], 2, RenewReply::PreconditionFailed)
+        else {
+            eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
+            return;
+        };
+        let registration_id = RegistrationId::new(1);
+        let pair = SpeakerServicePair::new("127.0.0.1".parse().unwrap(), Service::AVTransport);
+        let (detector, mut polling_requests) =
+            detector_after_first_event(registration_id, pair.clone()).await;
+        let manager = Arc::new(
+            SubscriptionManager::new("http://127.0.0.1:1/callback".to_string())
+                .with_event_detector(Arc::clone(&detector)),
+        );
+        manager
+            .create_subscription(registration_id, pair)
+            .await
+            .expect("the fake speaker accepts the SUBSCRIBE");
+        // Past half the 2 s grant, so the RENEW is due.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+
+        assert_eq!(manager.check_renewals().await, 0);
+        assert_eq!(
+            speaker.requests(),
+            [
+                "SUBSCRIBE uuid:only",
+                "SUBSCRIBE uuid:only",  // the RENEW, answered 412
+                "SUBSCRIBE UNSCRIPTED", // the resubscribe, answered 500
+            ]
+        );
+
+        // Due at once: no wait for a timeout.
+        detector.check_after_for_test(Duration::ZERO).await;
+        let request = polling_requests
+            .try_recv()
+            .expect("a failed resubscribe must report the subscription lost");
+        assert_eq!(request.registration_id, registration_id);
+        assert_eq!(request.reason, PollingReason::SubscriptionLost);
+
+        manager
+            .remove_subscription(registration_id)
+            .await
+            .expect("remove");
     }
 
     /// If the registration is removed while the replacement SUBSCRIBE is in flight, the
@@ -766,7 +883,7 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let (manager, router, mut rx) = manager_with_router();
+        let (manager, router, mut rx) = manager_with_router(None);
         let registration_id = RegistrationId::new(1);
         let pair = SpeakerServicePair::new("127.0.0.1".parse().unwrap(), Service::AVTransport);
 
