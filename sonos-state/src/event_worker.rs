@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use parking_lot::RwLock;
 
-use sonos_events::events::{EnrichedEvent, EventData, EventSource};
+use sonos_events::{EnrichedEvent, EventData, EventSource};
 
 use sonos_api::ServiceScope;
 
@@ -1280,7 +1280,7 @@ mod tests {
 
     /// A RenderingControl volume NOTIFY observed at `observed_at`.
     fn volume_event(ip: IpAddr, volume: u8, observed_at: std::time::Instant) -> EnrichedEvent {
-        use sonos_events::events::RenderingControlState;
+        use sonos_api::services::rendering_control::state::RenderingControlState;
         use sonos_events::{EventSource, RegistrationId};
 
         EnrichedEvent::observed_at(
@@ -1519,7 +1519,7 @@ mod tests {
 
     #[test]
     fn test_worker_survives_decoder_panic() {
-        use sonos_events::events::RenderingControlState;
+        use sonos_api::services::rendering_control::state::RenderingControlState;
         use sonos_events::{EnrichedEvent, EventSource, RegistrationId};
 
         let store = Arc::new(RwLock::new(StateStore::new()));

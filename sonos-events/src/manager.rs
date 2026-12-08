@@ -12,7 +12,7 @@ use std::time::Duration;
 use sublease::{Lease, Pool, TeardownError, Transport};
 use tokio::sync::mpsc as tokio_mpsc;
 
-use crate::events::EnrichedEvent;
+use crate::EnrichedEvent;
 use sonos_api::{Service, SpeakerId};
 
 use crate::manager_error::{EventManagerError, Result};

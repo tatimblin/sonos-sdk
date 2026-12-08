@@ -8,7 +8,9 @@ use std::net::IpAddr;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-use crate::{EnrichedEvent, EventBroker, EventIterator, RegistrationId};
+use crate::broker::EventBroker;
+use crate::events::iterator::EventIterator;
+use crate::{EnrichedEvent, RegistrationId};
 use sonos_api::Service;
 use tokio::sync::mpsc as tokio_mpsc;
 

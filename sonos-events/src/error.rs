@@ -2,7 +2,7 @@
 
 /// Main error type for the EventBroker
 #[derive(Debug, thiserror::Error)]
-pub enum BrokerError {
+pub(crate) enum BrokerError {
     #[error("Registry error: {0}")]
     Registry(#[from] RegistryError),
 
@@ -18,7 +18,7 @@ pub enum BrokerError {
 
 /// Errors related to speaker/service registry operations
 #[derive(Debug, thiserror::Error)]
-pub enum RegistryError {
+pub(crate) enum RegistryError {
     #[error("Registration not found: {0}")]
     NotFound(crate::RegistrationId),
 
@@ -28,7 +28,7 @@ pub enum RegistryError {
 
 /// Errors related to polling operations
 #[derive(Debug, thiserror::Error)]
-pub enum PollingError {
+pub(crate) enum PollingError {
     #[error("Network error during polling: {0}")]
     Network(String),
 

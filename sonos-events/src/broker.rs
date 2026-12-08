@@ -52,7 +52,7 @@ fn renewal_check_wait(next_due: Option<Duration>, ceiling: Duration) -> Duration
 /// UNSUBSCRIBE, blocking the runtime thread for that request. Unregister first to
 /// UNSUBSCRIBE off the runtime thread. The [`EventIterator`] ends once the events
 /// already queued have been delivered.
-pub struct EventBroker {
+pub(crate) struct EventBroker {
     /// Speaker/service registration registry
     registry: Arc<SpeakerServiceRegistry>,
 
@@ -150,7 +150,7 @@ impl EventBroker {
     /// Start a broker: bind the callback server and start the background tasks.
     ///
     /// Must be called within a Tokio runtime, which the broker's tasks then run on.
-    pub async fn new() -> BrokerResult<Self> {
+    pub(crate) async fn new() -> BrokerResult<Self> {
         Self::with_config(BrokerConfig::default()).await
     }
 
@@ -423,7 +423,7 @@ impl EventBroker {
     /// nothing else. Otherwise this subscribes to the service's UPnP events, falling
     /// back to polling when the SUBSCRIBE fails or the device is known to be
     /// firewalled.
-    pub async fn register_speaker_service(
+    pub(crate) async fn register_speaker_service(
         &self,
         speaker_ip: IpAddr,
         service: Service,
@@ -560,7 +560,7 @@ impl EventBroker {
     }
 
     /// Unregister a speaker/service pair: stop its polling, UNSUBSCRIBE, and forget it.
-    pub async fn unregister_speaker_service(
+    pub(crate) async fn unregister_speaker_service(
         &self,
         registration_id: RegistrationId,
     ) -> BrokerResult<()> {
@@ -711,7 +711,7 @@ impl EventBroker {
 
     /// Get an event iterator for consuming events
     /// This consumes the broker's event receiver, so it can only be called once
-    pub fn event_iterator(&mut self) -> BrokerResult<EventIterator> {
+    pub(crate) fn event_iterator(&mut self) -> BrokerResult<EventIterator> {
         let receiver = self
             .event_receiver
             .take()

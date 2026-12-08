@@ -17,7 +17,7 @@ const MAX_TRACKED_DEVICES: usize = 100;
 
 /// Status of firewall detection for a device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FirewallStatus {
+pub(crate) enum FirewallStatus {
     /// Detection has not finished, or never started
     #[default]
     Unknown,
@@ -44,7 +44,7 @@ type DeviceStates = Arc<RwLock<HashMap<IpAddr, DeviceFirewallState>>>;
 /// when the first subscription is created for a device and monitoring for event arrivals
 /// to determine connectivity status. A finished detection is cached for the
 /// coordinator's lifetime.
-pub struct FirewallDetectionCoordinator {
+pub(crate) struct FirewallDetectionCoordinator {
     /// Per-device detection states
     device_states: DeviceStates,
 
@@ -67,7 +67,7 @@ impl FirewallDetectionCoordinator {
     /// `event_wait_timeout` of its first subscription.
     ///
     /// Spawns the timeout monitor, so it must be called within a Tokio runtime.
-    pub fn new(event_wait_timeout: Duration) -> Self {
+    pub(crate) fn new(event_wait_timeout: Duration) -> Self {
         let device_states: DeviceStates = Arc::new(RwLock::new(HashMap::new()));
         let timeout_task = tokio::spawn(Self::monitor_timeouts(
             Arc::clone(&device_states),
@@ -85,7 +85,7 @@ impl FirewallDetectionCoordinator {
     ///
     /// Returns the cached status if detection already finished, otherwise starts
     /// (or restarts) detection and returns `Unknown` while it is in progress.
-    pub async fn on_first_subscription(&self, device_ip: IpAddr) -> FirewallStatus {
+    pub(crate) async fn on_first_subscription(&self, device_ip: IpAddr) -> FirewallStatus {
         let mut device_states = self.device_states.write().await;
 
         if let Some(state) = device_states.get(&device_ip) {
@@ -128,7 +128,7 @@ impl FirewallDetectionCoordinator {
     /// Called when any event is received from a device.
     ///
     /// If detection is in progress for this device, marks it as accessible.
-    pub async fn on_event_received(&self, device_ip: IpAddr) {
+    pub(crate) async fn on_event_received(&self, device_ip: IpAddr) {
         let mut device_states = self.device_states.write().await;
 
         if let Some(state) = device_states.get_mut(&device_ip) {
@@ -144,7 +144,7 @@ impl FirewallDetectionCoordinator {
     }
 
     /// Whether detection has started for a device (in progress or finished).
-    pub async fn is_tracking(&self, device_ip: IpAddr) -> bool {
+    pub(crate) async fn is_tracking(&self, device_ip: IpAddr) -> bool {
         self.device_states.read().await.contains_key(&device_ip)
     }
 
@@ -153,7 +153,7 @@ impl FirewallDetectionCoordinator {
     /// For when the subscription that started it failed: no event can arrive
     /// without a subscription, so letting the timer run would report a firewall
     /// that isn't there. A finished detection is kept.
-    pub async fn cancel_detection(&self, device_ip: IpAddr) {
+    pub(crate) async fn cancel_detection(&self, device_ip: IpAddr) {
         let mut device_states = self.device_states.write().await;
         if device_states
             .get(&device_ip)
@@ -168,7 +168,7 @@ impl FirewallDetectionCoordinator {
     }
 
     /// Get the current cached status for a device.
-    pub async fn get_device_status(&self, device_ip: IpAddr) -> FirewallStatus {
+    pub(crate) async fn get_device_status(&self, device_ip: IpAddr) -> FirewallStatus {
         self.device_states
             .read()
             .await

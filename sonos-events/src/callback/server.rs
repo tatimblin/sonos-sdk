@@ -180,32 +180,9 @@ fn is_cgnat(addr: &Ipv4Addr) -> bool {
 /// for receiving UPnP NOTIFY requests. It validates UPnP headers and routes
 /// events through an `EventRouter` to a channel.
 ///
-/// # Example
-///
-/// ```no_run
-/// use tokio::sync::mpsc;
-/// use sonos_events::callback::{CallbackServer, NotificationPayload};
-///
-/// #[tokio::main]
-/// async fn main() {
-///     let (tx, mut rx) = mpsc::unbounded_channel::<NotificationPayload>();
-///     
-///     let server = CallbackServer::new((3400, 3500), tx)
-///         .await
-///         .expect("Failed to create callback server");
-///     
-///     println!("Server listening at: {}", server.base_url());
-///     
-///     // Process notifications
-///     while let Some(notification) = rx.recv().await {
-///         println!("Received event for subscription: {}", notification.subscription_id);
-///     }
-/// }
-/// ```
-///
 /// Dropping the server shuts it down gracefully: the listener closes at once and
 /// in-flight requests are allowed to finish.
-pub struct CallbackServer {
+pub(crate) struct CallbackServer {
     /// The base URL for callback registration
     base_url: String,
     /// Event router for handling incoming events
@@ -241,20 +218,7 @@ impl CallbackServer {
     ///
     /// Returns the callback server instance or an error if no port could be bound
     /// or the local IP address could not be detected.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use tokio::sync::mpsc;
-    /// # use sonos_events::callback::{CallbackServer, NotificationPayload};
-    /// # #[tokio::main]
-    /// # async fn main() {
-    /// let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
-    /// let server = CallbackServer::new((3400, 3500), tx).await.unwrap();
-    /// println!("Unified callback server listening at: {}", server.base_url());
-    /// # }
-    /// ```
-    pub async fn new(
+    pub(crate) async fn new(
         port_range: (u16, u16),
         event_sender: mpsc::UnboundedSender<NotificationPayload>,
     ) -> Result<Self, String> {
@@ -303,21 +267,7 @@ impl CallbackServer {
     ///
     /// The format is `http://<local_ip>:<port>` and this same URL is used for
     /// all subscriptions, enabling the unified event stream processing pattern.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use tokio::sync::mpsc;
-    /// # use sonos_events::callback::{CallbackServer, NotificationPayload};
-    /// # #[tokio::main]
-    /// # async fn main() {
-    /// # let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
-    /// # let server = CallbackServer::new((3400, 3500), tx).await.unwrap();
-    /// let callback_url = server.base_url();
-    /// println!("Use this URL for all subscriptions: {}", callback_url);
-    /// # }
-    /// ```
-    pub fn base_url(&self) -> &str {
+    pub(crate) fn base_url(&self) -> &str {
         &self.base_url
     }
 
@@ -325,20 +275,7 @@ impl CallbackServer {
     ///
     /// The router can be used to register and unregister subscription IDs
     /// for event routing.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use tokio::sync::mpsc;
-    /// # use sonos_events::callback::{CallbackServer, NotificationPayload};
-    /// # #[tokio::main]
-    /// # async fn main() {
-    /// # let (tx, _rx) = mpsc::unbounded_channel::<NotificationPayload>();
-    /// # let server = CallbackServer::new((3400, 3500), tx).await.unwrap();
-    /// server.router().register("uuid:subscription-123".to_string()).await;
-    /// # }
-    /// ```
-    pub fn router(&self) -> &Arc<EventRouter> {
+    pub(crate) fn router(&self) -> &Arc<EventRouter> {
         &self.event_router
     }
 
@@ -381,7 +318,7 @@ impl CallbackServer {
     /// that interface's real netmask. Exposed so callers can tell whether
     /// [`Self::base_url`] is genuinely reachable from a given speaker; see the
     /// single-`base_url` limitation in `docs/specs/callback-server.md` §14.1.
-    pub fn local_ip_for_speaker(speaker_ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    pub(crate) fn local_ip_for_speaker(speaker_ip: Ipv4Addr) -> Option<Ipv4Addr> {
         select_interface(&usable_interfaces(), speaker_ip)
     }
 

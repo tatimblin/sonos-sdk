@@ -6,21 +6,4 @@
 
 pub(crate) mod iterator;
 pub(crate) mod processor;
-pub mod types;
-
-pub use types::{
-    // Re-export sonos-api state types for convenience
-    AVTransportState,
-    EnrichedEvent,
-    EventData,
-    EventSource,
-    GroupManagementState,
-    GroupRenderingControlState,
-    NetworkInfo,
-    RenderingControlState,
-    SatelliteInfo,
-    // Re-export topology sub-types
-    ZoneGroupInfo,
-    ZoneGroupMemberInfo,
-    ZoneGroupTopologyState,
-};
+pub(crate) mod types;

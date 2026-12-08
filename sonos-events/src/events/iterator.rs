@@ -7,7 +7,7 @@ use crate::events::types::EnrichedEvent;
 /// Receives every event the broker emits, UPnP and polling alike, in arrival order.
 ///
 /// Obtained once from [`EventBroker::event_iterator`](crate::EventBroker::event_iterator).
-pub struct EventIterator {
+pub(crate) struct EventIterator {
     receiver: mpsc::UnboundedReceiver<EnrichedEvent>,
 }
 
@@ -18,7 +18,7 @@ impl EventIterator {
 
     /// The next event, or `None` once the broker has been dropped and every
     /// buffered event has been delivered.
-    pub async fn next_async(&mut self) -> Option<EnrichedEvent> {
+    pub(crate) async fn next_async(&mut self) -> Option<EnrichedEvent> {
         self.receiver.recv().await
     }
 }

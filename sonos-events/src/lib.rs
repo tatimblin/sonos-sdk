@@ -46,10 +46,10 @@
 #![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 mod broker;
-pub mod callback;
+mod callback;
 mod config;
 mod error;
-pub mod events;
+mod events;
 mod firewall;
 mod manager;
 mod manager_error;
@@ -58,15 +58,10 @@ mod registry;
 mod subscription;
 mod worker;
 
-pub use broker::EventBroker;
-pub use error::{BrokerError, PollingError, RegistryError};
-pub use events::iterator::EventIterator;
 pub use events::types::{EnrichedEvent, EventData, EventSource};
-pub use firewall::{FirewallDetectionCoordinator, FirewallStatus};
 pub use manager::{SonosEventManager, WatchGuard, WatchRegistry};
 pub use manager_error::EventManagerError;
 pub use registry::RegistrationId;
-pub use sonos_api::Service;
 
 /// Held by every test that binds a fake speaker on `127.0.0.1:1400`. The SOAP client
 /// always targets port 1400, so those tests cannot pick their own port, and run in

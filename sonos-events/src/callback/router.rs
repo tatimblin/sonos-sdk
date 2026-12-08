@@ -38,7 +38,7 @@ const MAX_PENDING_EVENTS: usize = 256;
 /// via HTTP callback. It contains only the subscription ID, raw XML body, and
 /// when the notification arrived — no device-specific context.
 #[derive(Debug)]
-pub struct NotificationPayload {
+pub(crate) struct NotificationPayload {
     /// The subscription ID from the UPnP SID header
     pub subscription_id: String,
     /// The raw XML event body
@@ -121,7 +121,7 @@ impl RouterState {
 /// Events for unregistered SIDs are buffered briefly and replayed when
 /// `register()` is called, preventing the race between SUBSCRIBE response
 /// and initial UPnP NOTIFY delivery.
-pub struct EventRouter {
+pub(crate) struct EventRouter {
     state: Arc<RwLock<RouterState>>,
     /// Channel for sending notification payloads
     event_sender: mpsc::UnboundedSender<NotificationPayload>,
@@ -133,17 +133,7 @@ impl EventRouter {
     /// # Arguments
     ///
     /// * `event_sender` - Channel for sending notification payloads
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use tokio::sync::mpsc;
-    /// use sonos_events::callback::{EventRouter, NotificationPayload};
-    ///
-    /// let (tx, mut rx) = mpsc::unbounded_channel::<NotificationPayload>();
-    /// let router = EventRouter::new(tx);
-    /// ```
-    pub fn new(event_sender: mpsc::UnboundedSender<NotificationPayload>) -> Self {
+    pub(crate) fn new(event_sender: mpsc::UnboundedSender<NotificationPayload>) -> Self {
         Self {
             state: Arc::new(RwLock::new(RouterState {
                 subscriptions: HashSet::new(),
@@ -158,7 +148,7 @@ impl EventRouter {
     /// Adds the SID to the active set and replays any buffered events that
     /// arrived before registration (the SUBSCRIBE/NOTIFY race window).
     /// Also cleans up stale buffer entries older than `BUFFER_TTL`.
-    pub async fn register(&self, subscription_id: String) {
+    pub(crate) async fn register(&self, subscription_id: String) {
         let mut state = self.state.write().await;
         state.subscriptions.insert(subscription_id.clone());
 
@@ -193,7 +183,7 @@ impl EventRouter {
     ///
     /// Removes the SID from the active set and drains any buffered events
     /// for it, preventing stale replays on future re-registration.
-    pub async fn unregister(&self, subscription_id: &str) {
+    pub(crate) async fn unregister(&self, subscription_id: &str) {
         let mut state = self.state.write().await;
         state.subscriptions.remove(subscription_id);
         state.pending.retain(|(sid, _, _)| sid != subscription_id);
@@ -209,7 +199,7 @@ impl EventRouter {
     /// Buffering sweeps entries older than `BUFFER_TTL` and enforces a hard cap
     /// of `MAX_PENDING_EVENTS`, dropping the oldest entry on overflow. Without
     /// this, unrecognised SIDs could grow the buffer without bound.
-    pub async fn route_event(&self, subscription_id: String, event_xml: String) {
+    pub(crate) async fn route_event(&self, subscription_id: String, event_xml: String) {
         // Taken before acquiring the lock: waiting on a contended write lock is
         // not part of the observation, and stamping afterwards would push the
         // event's apparent observation time later than it really was.

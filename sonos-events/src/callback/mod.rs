@@ -4,5 +4,8 @@
 mod router;
 mod server;
 
-pub use router::{EventRouter, NotificationPayload};
-pub use server::CallbackServer;
+pub(crate) use router::{EventRouter, NotificationPayload};
+pub(crate) use server::CallbackServer;
+
+#[cfg(test)]
+mod end_to_end_tests;

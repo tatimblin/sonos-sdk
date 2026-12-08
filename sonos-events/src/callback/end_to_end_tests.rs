@@ -1,9 +1,9 @@
-//! Integration tests for the callback server.
+//! End-to-end tests for the callback server.
 //!
 //! These tests start a real HTTP server, send actual HTTP requests,
 //! and verify end-to-end functionality.
 
-use sonos_events::callback::{CallbackServer, NotificationPayload};
+use super::{CallbackServer, NotificationPayload};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -37,8 +37,6 @@ async fn test_callback_server_end_to_end() {
         .expect("Failed to create callback server");
 
     let base_url = server.base_url().to_string();
-
-    println!("Server started at: {base_url}");
 
     // Register a subscription
     let subscription_id = "test-subscription-123".to_string();
