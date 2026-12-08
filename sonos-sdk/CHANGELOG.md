@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.13.0...sonos-sdk-v0.13.1) - 2026-12-08
+
+### Fixed
+
+- *(events)* log a registration task that panics
+- *(events)* drop a poll result that lands after polling stopped
+
+### Other
+
+- describe the per-registration state machine and worker
+- *(events)* shutdown unsubscribes concurrently from the tasks
+- *(events)* run registrations as tasks; the worker drives the lease timer
+- *(events)* add the registration task that runs the machine
+- *(events)* add the per-registration state machine
+
 ## [0.13.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.12.1...sonos-sdk-v0.13.0) - 2026-12-08
 
 ### Other
