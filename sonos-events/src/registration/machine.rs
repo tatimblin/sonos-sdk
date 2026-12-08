@@ -221,6 +221,11 @@ impl Machine {
             )
     }
 
+    /// `Close` has been handled.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
+    }
+
     /// Closed, with no request left in flight: the task can end.
     pub(crate) fn is_finished(&self) -> bool {
         self.closing && !self.gena_busy && !self.poll_in_flight()
