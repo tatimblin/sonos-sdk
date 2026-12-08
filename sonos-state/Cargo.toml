@@ -20,9 +20,9 @@ quick-xml = { workspace = true, features = ["serialize"] }
 url = { workspace = true }
 
 # Workspace dependencies
-sonos-api = { path = "../sonos-api", version = "0.13.0" }
-sonos-events = { package = "sonos-sdk-events", path = "../sonos-events", version = "0.13.0" }
-sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.13.0" }
+sonos-api = { path = "../sonos-api", version = "0.13.1" }
+sonos-events = { package = "sonos-sdk-events", path = "../sonos-events", version = "0.13.1" }
+sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.13.1" }
 
 [features]
 # `StateManager::record_test_delivery`, for sonos-sdk's tests.
