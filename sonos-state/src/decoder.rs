@@ -882,7 +882,6 @@ mod tests {
                     }],
                 }],
             }],
-            vanished_devices: vec![],
         };
 
         let changes = decode_topology_event(&event);
@@ -946,7 +945,6 @@ mod tests {
                         .collect(),
                 }],
             }],
-            vanished_devices: vec![],
         }
     }
 
@@ -1362,7 +1360,6 @@ mod tests {
                 id: "RINCON_111111111111:0".to_string(),
                 members: vec![make_member("RINCON_111111111111", "Living Room")],
             }],
-            vanished_devices: vec![],
         };
 
         let result = decode_topology_event(&event);
@@ -1396,7 +1393,6 @@ mod tests {
                     make_member("RINCON_333333333333", "Bedroom"),
                 ],
             }],
-            vanished_devices: vec![],
         };
 
         let result = decode_topology_event(&event);
@@ -1456,7 +1452,6 @@ mod tests {
                     members: vec![make_member("RINCON_333333333333", "Bedroom")],
                 },
             ],
-            vanished_devices: vec![],
         };
 
         let result = decode_topology_event(&event);
@@ -1512,7 +1507,6 @@ mod tests {
         // Empty topology (no groups)
         let event = ZoneGroupTopologyState {
             zone_groups: vec![],
-            vanished_devices: vec![],
         };
 
         let result = decode_topology_event(&event);
@@ -1532,7 +1526,6 @@ mod tests {
                     make_member_with_boot_seq("RINCON_222222222222", "Kitchen", 17),
                 ],
             }],
-            vanished_devices: vec![],
         };
 
         let result = decode_topology_event(&event);
@@ -1563,7 +1556,6 @@ mod tests {
                 id: "RINCON_111111111111:0".to_string(),
                 members: vec![make_member("RINCON_111111111111", "Living Room")],
             }],
-            vanished_devices: vec![],
         };
 
         let result = decode_topology_event(&event);
@@ -1625,12 +1617,8 @@ mod property_tests {
 
     /// Strategy for generating a topology event with 1-3 groups
     fn topology_event_strategy() -> impl Strategy<Value = ZoneGroupTopologyState> {
-        proptest::collection::vec(zone_group_strategy(), 1..=3).prop_map(|zone_groups| {
-            ZoneGroupTopologyState {
-                zone_groups,
-                vanished_devices: vec![],
-            }
-        })
+        proptest::collection::vec(zone_group_strategy(), 1..=3)
+            .prop_map(|zone_groups| ZoneGroupTopologyState { zone_groups })
     }
 
     proptest! {

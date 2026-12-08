@@ -4,10 +4,9 @@
 //! replicating exactly what Sonos produces for sonos-stream consumption.
 
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 
-use crate::events::{xml_utils, EnrichedEvent, EventParser, EventSource};
-use crate::{ApiError, Result, Service};
+use crate::events::xml_utils;
+use crate::{ApiError, Result};
 
 /// Minimal AVTransport event - direct serde mapping from UPnP event XML
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,55 +253,9 @@ impl AVTransportEvent {
     }
 }
 
-/// Minimal parser implementation
-pub struct AVTransportEventParser;
-
-impl EventParser for AVTransportEventParser {
-    type EventData = AVTransportEvent;
-
-    fn parse_upnp_event(&self, xml: &str) -> Result<Self::EventData> {
-        AVTransportEvent::from_xml(xml)
-    }
-
-    fn service_type(&self) -> Service {
-        Service::AVTransport
-    }
-}
-
-/// Create enriched event for sonos-stream integration
-pub fn create_enriched_event(
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: AVTransportEvent,
-) -> EnrichedEvent<AVTransportEvent> {
-    EnrichedEvent::new(speaker_ip, Service::AVTransport, event_source, event_data)
-}
-
-/// Create enriched event with registration ID
-pub fn create_enriched_event_with_registration_id(
-    registration_id: u64,
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: AVTransportEvent,
-) -> EnrichedEvent<AVTransportEvent> {
-    EnrichedEvent::with_registration_id(
-        registration_id,
-        speaker_ip,
-        Service::AVTransport,
-        event_source,
-        event_data,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_av_transport_parser_service_type() {
-        let parser = AVTransportEventParser;
-        assert_eq!(parser.service_type(), Service::AVTransport);
-    }
 
     #[test]
     fn test_av_transport_event_creation() {
@@ -339,80 +292,6 @@ mod tests {
 
         assert_eq!(event.transport_state(), Some("PLAYING".to_string()));
         assert_eq!(event.transport_status(), Some("OK".to_string()));
-    }
-
-    #[test]
-    fn test_enriched_event_creation() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = AVTransportEvent {
-            property: AVTransportProperty {
-                last_change: AVTransportEventData {
-                    instance: AVTransportInstance {
-                        transport_state: Some(xml_utils::ValueAttribute {
-                            val: "PLAYING".to_string(),
-                        }),
-                        transport_status: None,
-                        speed: None,
-                        current_track_uri: None,
-                        track_duration: None,
-                        rel_time: None,
-                        abs_time: None,
-                        rel_count: None,
-                        play_mode: None,
-                        crossfade_mode: None,
-                        track_metadata: None,
-                        next_track_uri: None,
-                        next_track_metadata: None,
-                        queue_length: None,
-                    },
-                },
-            },
-        };
-
-        let enriched = create_enriched_event(ip, source, event_data);
-
-        assert_eq!(enriched.speaker_ip, ip);
-        assert_eq!(enriched.service, Service::AVTransport);
-        assert!(enriched.registration_id.is_none());
-    }
-
-    #[test]
-    fn test_enriched_event_with_registration_id() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = AVTransportEvent {
-            property: AVTransportProperty {
-                last_change: AVTransportEventData {
-                    instance: AVTransportInstance {
-                        transport_state: Some(xml_utils::ValueAttribute {
-                            val: "PLAYING".to_string(),
-                        }),
-                        transport_status: None,
-                        speed: None,
-                        current_track_uri: None,
-                        track_duration: None,
-                        rel_time: None,
-                        abs_time: None,
-                        rel_count: None,
-                        play_mode: None,
-                        crossfade_mode: None,
-                        track_metadata: None,
-                        next_track_uri: None,
-                        next_track_metadata: None,
-                        queue_length: None,
-                    },
-                },
-            },
-        };
-
-        let enriched = create_enriched_event_with_registration_id(42, ip, source, event_data);
-
-        assert_eq!(enriched.registration_id, Some(42));
     }
 
     #[test]

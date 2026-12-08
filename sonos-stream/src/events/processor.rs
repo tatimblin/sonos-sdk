@@ -52,7 +52,7 @@ impl EventProcessor {
         event_detector: Arc<EventDetector>,
     ) -> Self {
         Self {
-            api_processor: ApiEventProcessor::with_default_parsers(),
+            api_processor: ApiEventProcessor::new(),
             subscription_manager,
             event_sender,
             stats: Arc::new(RwLock::new(EventProcessorStats::new())),
@@ -139,19 +139,13 @@ impl EventProcessor {
         }
 
         // Parse the event using sonos-api event processor
-        let api_enriched_event = self
+        let api_event_data = self
             .api_processor
-            .process_upnp_event(
-                pair.speaker_ip, // speaker_ip is already an IpAddr
-                pair.service,
-                subscription_id.clone(),
-                event_xml,
-            )
+            .process_upnp_event(pair.service, event_xml)
             .map_err(|e| EventProcessingError::Parsing(format!("API processing failed: {e}")))?;
 
-        // Convert from sonos-api enriched event to sonos-stream compatible format
-        let event_data =
-            self.convert_api_event_data(&pair.service, api_enriched_event.event_data)?;
+        // Convert from sonos-api event data to sonos-stream compatible format
+        let event_data = self.convert_api_event_data(&pair.service, api_event_data)?;
 
         // Create enriched event compatible with existing sonos-stream code.
         // Stamped with the arrival instant, not "now": a NOTIFY that queued
@@ -371,16 +365,6 @@ impl EventProcessor {
         let stats = self.stats.read().await;
         stats.clone()
     }
-
-    /// Get list of supported service types
-    pub fn supported_services(&self) -> Vec<sonos_api::Service> {
-        self.api_processor.supported_services()
-    }
-
-    /// Check if a service type is supported
-    pub fn is_service_supported(&self, service: &sonos_api::Service) -> bool {
-        self.api_processor.supports_service(service)
-    }
 }
 
 /// Statistics about event processing (maintained for compatibility)
@@ -590,24 +574,6 @@ mod tests {
             event.observed_at < before_processing,
             "observed_at must precede the start of processing"
         );
-    }
-
-    #[test]
-    fn test_event_processor_creation() {
-        let (event_sender, _event_receiver) = mpsc::unbounded_channel();
-        let subscription_manager =
-            Arc::new(SubscriptionManager::new("http://callback.url".to_string()));
-        let detector = Arc::new(EventDetector::new(Duration::from_secs(30)));
-
-        let processor = EventProcessor::new(subscription_manager, event_sender, None, detector);
-
-        // Should have the supported services from sonos-api
-        assert_eq!(processor.supported_services().len(), 5); // AVTransport, RenderingControl, GroupRenderingControl, ZoneGroupTopology, GroupManagement
-        assert!(processor.is_service_supported(&sonos_api::Service::AVTransport));
-        assert!(processor.is_service_supported(&sonos_api::Service::RenderingControl));
-        assert!(processor.is_service_supported(&sonos_api::Service::GroupRenderingControl));
-        assert!(processor.is_service_supported(&sonos_api::Service::ZoneGroupTopology));
-        assert!(processor.is_service_supported(&sonos_api::Service::GroupManagement));
     }
 
     #[tokio::test]

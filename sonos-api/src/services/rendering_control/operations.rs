@@ -13,9 +13,9 @@
 //! - `get_eq` / `set_eq` - Get/set a home theater setting ([`EqType`]): sub and
 //!   surround levels, night mode, speech enhancement, audio delay
 
+use crate::operation::{define_operation_with_response, define_upnp_operation};
 use crate::operation::{parse_sonos_bool, response_text, validate_channel};
-use crate::{define_operation_with_response, define_upnp_operation, Validate};
-use paste::paste;
+use crate::Validate;
 
 // Operation with complex response parsing and channel validation
 define_operation_with_response! {
@@ -610,7 +610,7 @@ pub const SERVICE: crate::Service = crate::Service::RenderingControl;
 /// // Now RenderingControl events will be sent to your callback URL
 /// // Execute control operations separately:
 /// let vol_op = rendering_control::set_volume("Master".to_string(), 50).build()?;
-/// client.execute("192.168.1.100", vol_op)?;
+/// client.execute_enhanced("192.168.1.100", vol_op)?;
 /// ```
 pub fn subscribe(
     client: &crate::SonosClient,
@@ -730,32 +730,6 @@ mod tests {
             payload,
             "<InstanceID>0</InstanceID><Channel>Master</Channel><Adjustment>-5</Adjustment>"
         );
-    }
-
-    #[test]
-    fn test_service_level_subscription_helpers() {
-        // Test that subscription helper functions have correct signatures
-        let client = crate::SonosClient::new();
-
-        // Test subscribe function exists and has correct signature
-        let _subscribe_fn = || subscribe(&client, "192.168.1.100", "http://callback.url");
-
-        // Test subscribe_with_timeout function exists and has correct signature
-        let _subscribe_timeout_fn =
-            || subscribe_with_timeout(&client, "192.168.1.100", "http://callback.url", 3600);
-    }
-
-    #[test]
-    fn test_subscription_uses_correct_service() {
-        // Verify that our subscription helpers would use the correct service
-        let _client = crate::SonosClient::new();
-
-        // Verify SERVICE constant
-        assert_eq!(SERVICE, crate::Service::RenderingControl);
-
-        // The subscribe function should internally call client.subscribe(ip, SERVICE, callback_url)
-        // We can't test the actual call without mocking, but the function signature
-        // and SERVICE constant verification confirms correct integration
     }
 
     // =========================================================================

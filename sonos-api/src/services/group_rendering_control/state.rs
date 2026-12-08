@@ -27,12 +27,7 @@ pub struct GroupRenderingControlState {
 /// Calls GetGroupVolume (required), GetGroupMute (optional).
 /// GroupVolumeChangeable has no Get operation — always None when polled.
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<GroupRenderingControlState> {
-    let volume = client.execute_enhanced(
-        ip,
-        super::get_group_volume_operation()
-            .build()
-            .map_err(|e| crate::ApiError::ParseError(e.to_string()))?,
-    )?;
+    let volume = client.execute_enhanced(ip, super::get_group_volume_operation().build()?)?;
 
     let mute =
         crate::services::poll_optional(client, ip, super::get_group_mute_operation().build());

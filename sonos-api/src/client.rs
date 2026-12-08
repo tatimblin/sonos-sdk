@@ -1,7 +1,6 @@
 use crate::operation::{ComposableOperation, UPnPOperation};
-use crate::{ApiError, ManagedSubscription, Result, Service, SonosOperation};
+use crate::{ManagedSubscription, Result, Service};
 use soap_client::SoapClient;
-use std::time::Instant;
 
 /// A client for executing Sonos operations against actual devices
 ///
@@ -47,59 +46,10 @@ impl SonosClient {
         }
     }
 
-    /// Create a Sonos client with a custom SOAP client (for advanced use cases)
-    ///
-    /// Most applications should use `SonosClient::new()` instead. This method is
-    /// provided for cases where custom SOAP client configuration is needed.
-    pub fn with_soap_client(soap_client: SoapClient) -> Self {
-        Self { soap_client }
-    }
-
-    /// Execute a Sonos operation against a device
-    ///
-    /// This method takes any operation that implements `SonosOperation`,
-    /// constructs the appropriate SOAP request, sends it to the device,
-    /// and parses the response.
-    ///
-    /// # Arguments
-    /// * `ip` - The IP address of the Sonos device
-    /// * `request` - The operation request data
-    ///
-    /// # Returns
-    /// The parsed response data or an error
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// use sonos_api::client::SonosClient;
-    /// use sonos_api::services::av_transport::{GetTransportInfoOperation, GetTransportInfoRequest};
-    ///
-    /// let client = SonosClient::new();
-    /// let request = GetTransportInfoRequest { instance_id: 0 };
-    /// let response = client.execute::<GetTransportInfoOperation>("192.168.1.100", &request)?;
-    /// ```
-    pub fn execute<Op: SonosOperation>(
-        &self,
-        ip: &str,
-        request: &Op::Request,
-    ) -> Result<Op::Response> {
-        let service_info = Op::SERVICE.info();
-        let payload = Op::build_payload(request);
-
-        let xml = self.soap_client.call(
-            ip,
-            service_info.endpoint,
-            service_info.service_uri,
-            Op::ACTION,
-            &payload,
-        )?;
-
-        Op::parse_response(&xml)
-    }
-
     /// Execute an enhanced UPnP operation with composability features
     ///
-    /// This method executes a ComposableOperation that was built using the new
-    /// enhanced operation framework with validation and timeouts.
+    /// This method executes a ComposableOperation built with an operation
+    /// builder. The request is validated before anything is sent.
     ///
     /// # Arguments
     /// * `ip` - The IP address of the Sonos device
@@ -110,13 +60,10 @@ impl SonosClient {
     ///
     /// # Example
     /// ```rust,ignore
-    /// use sonos_api::operation::{OperationBuilder, ValidationLevel};
     /// use sonos_api::services::av_transport;
     ///
     /// let client = SonosClient::new();
-    /// let play_op = av_transport::play("1".to_string())
-    ///     .with_validation(ValidationLevel::Comprehensive)
-    ///     .build()?;
+    /// let play_op = av_transport::play("1".to_string()).build()?;
     ///
     /// let response = client.execute_enhanced("192.168.1.100", play_op)?;
     /// ```
@@ -125,24 +72,12 @@ impl SonosClient {
         ip: &str,
         operation: ComposableOperation<Op>,
     ) -> Result<Op::Response> {
-        // Apply timeout if specified
-        let start_time = Instant::now();
-
-        // Build payload (includes validation)
-        let payload = operation
-            .build_payload()
-            .map_err(|e| ApiError::ParseError(format!("Validation error: {e}")))?;
+        // Build payload (includes validation). A rejected argument surfaces as
+        // `ApiError::InvalidParameter` via `From<ValidationError>`.
+        let payload = operation.build_payload()?;
 
         let service_info = Op::SERVICE.info();
 
-        // Check timeout before call
-        if let Some(timeout) = operation.timeout() {
-            if start_time.elapsed() >= timeout {
-                return Err(ApiError::NetworkError("Operation timeout".to_string()));
-            }
-        }
-
-        // Execute SOAP call
         let xml = self.soap_client.call(
             ip,
             service_info.endpoint,
@@ -184,7 +119,7 @@ impl SonosClient {
     ///
     /// // Now execute control operations separately
     /// let play_op = av_transport::play("1".to_string()).build()?;
-    /// client.execute("192.168.1.100", play_op)?;
+    /// client.execute_enhanced("192.168.1.100", play_op)?;
     ///
     /// // The subscription will receive events about the state changes
     /// ```
@@ -282,65 +217,27 @@ impl Default for SonosClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operation::ValidationLevel;
+    use crate::services::rendering_control;
+    use crate::ApiError;
 
+    /// Skipping validation at build time only defers it: `execute_enhanced`
+    /// rejects the request before any network traffic, as `InvalidParameter`.
     #[test]
-    fn test_client_creation() {
-        let _client = SonosClient::new();
-        let _default_client = SonosClient::default();
-    }
+    fn test_execute_enhanced_reports_invalid_request_as_invalid_parameter() {
+        let op = rendering_control::set_volume_operation("Master".to_string(), 150)
+            .with_validation(ValidationLevel::None)
+            .build()
+            .expect("validation is skipped at build time");
 
-    #[test]
-    fn test_subscription_methods_signature() {
-        // Test that subscription methods have correct signatures
-        let _client = SonosClient::new();
-
-        // Test that the methods exist and have correct signatures by creating function pointers
-        let _subscribe_fn: fn(&SonosClient, &str, Service, &str) -> Result<ManagedSubscription> =
-            SonosClient::subscribe;
-
-        let _subscribe_timeout_fn: fn(
-            &SonosClient,
-            &str,
-            Service,
-            &str,
-            u32,
-        ) -> Result<ManagedSubscription> = SonosClient::subscribe_with_timeout;
-    }
-
-    #[test]
-    fn test_subscription_parameters() {
-        // Test that we can create the parameters needed for subscription calls
-        let _ip = "192.168.1.100";
-        let _service = Service::AVTransport;
-        let _callback_url = "http://callback.url";
-        let _timeout = 3600u32;
-
-        // Verify Service enum has the variants we need
-        assert_eq!(Service::AVTransport as i32, Service::AVTransport as i32);
-        assert_eq!(
-            Service::RenderingControl as i32,
-            Service::RenderingControl as i32
+        // TEST-NET-1 is never routed, so reaching the network would fail as a
+        // NetworkError, not the error asserted here.
+        let err = SonosClient::new()
+            .execute_enhanced("192.0.2.1", op)
+            .unwrap_err();
+        assert!(
+            matches!(err, ApiError::InvalidParameter(ref msg) if msg.contains("150")),
+            "got {err:?}"
         );
-    }
-
-    #[test]
-    fn test_subscription_delegates_to_create_managed() {
-        // Test that subscribe() correctly delegates to create_managed_subscription
-        let _client = SonosClient::new();
-
-        // We can't test the actual execution without a real device,
-        // but we can verify the methods compile and have correct signatures
-        let _subscription_fn = |client: &SonosClient| {
-            client.subscribe("192.168.1.100", Service::AVTransport, "http://callback")
-        };
-
-        let _timeout_subscription_fn = |client: &SonosClient| {
-            client.subscribe_with_timeout(
-                "192.168.1.100",
-                Service::AVTransport,
-                "http://callback",
-                1800,
-            )
-        };
     }
 }

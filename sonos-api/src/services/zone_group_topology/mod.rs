@@ -8,7 +8,7 @@
 //! use sonos_api::services::zone_group_topology;
 //!
 //! let topology_op = zone_group_topology::get_zone_group_state().build()?;
-//! let response = client.execute("192.168.1.100", topology_op)?;
+//! let response = client.execute_enhanced("192.168.1.100", topology_op)?;
 //! ```
 //!
 //! # Event Subscriptions
@@ -18,12 +18,9 @@
 //!
 //! # Event Handling
 //! ```rust,ignore
-//! use sonos_api::services::zone_group_topology::events::{ZoneGroupTopologyEventParser, create_enriched_event};
-//! use sonos_api::events::EventSource;
+//! use sonos_api::services::zone_group_topology::ZoneGroupTopologyEvent;
 //!
-//! let parser = ZoneGroupTopologyEventParser;
-//! let event_data = parser.parse_upnp_event(xml_content)?;
-//! let enriched = create_enriched_event(speaker_ip, event_source, event_data);
+//! let state = ZoneGroupTopologyEvent::from_xml(xml_content)?.into_state();
 //! ```
 
 pub mod events;
@@ -33,10 +30,9 @@ pub mod state;
 // Re-export operations for convenience
 pub use operations::*;
 
-// Re-export event types and parsers
+// Re-export event types
 pub use events::{
-    create_enriched_event, create_enriched_event_with_registration_id, parse_zone_group_state_xml,
-    NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo, ZoneGroupTopologyEvent,
-    ZoneGroupTopologyEventParser,
+    parse_zone_group_state_xml, NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+    ZoneGroupTopologyEvent,
 };
 pub use state::ZoneGroupTopologyState;

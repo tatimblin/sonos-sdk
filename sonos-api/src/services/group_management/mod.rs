@@ -8,7 +8,7 @@
 //! use sonos_api::services::group_management;
 //!
 //! let add_op = group_management::add_member("RINCON_123".to_string(), 1).build()?;
-//! client.execute("192.168.1.100", add_op)?;
+//! client.execute_enhanced("192.168.1.100", add_op)?;
 //! ```
 //!
 //! # Event Subscriptions
@@ -18,12 +18,9 @@
 //!
 //! # Event Handling
 //! ```rust,ignore
-//! use sonos_api::services::group_management::events::{GroupManagementEventParser, create_enriched_event};
-//! use sonos_api::events::EventSource;
+//! use sonos_api::services::group_management::GroupManagementEvent;
 //!
-//! let parser = GroupManagementEventParser;
-//! let event_data = parser.parse_upnp_event(xml_content)?;
-//! let enriched = create_enriched_event(speaker_ip, event_source, event_data);
+//! let state = GroupManagementEvent::from_xml(xml_content)?.into_state();
 //! ```
 //!
 //! # Important Notes
@@ -36,11 +33,8 @@ pub mod state;
 // Re-export operations for convenience
 pub use operations::*;
 
-// Re-export event types and parsers
-pub use events::{
-    create_enriched_event, create_enriched_event_with_registration_id, GroupManagementEvent,
-    GroupManagementEventParser,
-};
+// Re-export event types
+pub use events::GroupManagementEvent;
 pub use state::GroupManagementState;
 
 /// Service constant for GroupManagement
@@ -72,24 +66,5 @@ mod tests {
     #[test]
     fn test_module_service_constant() {
         assert_eq!(SERVICE, crate::Service::GroupManagement);
-    }
-
-    #[test]
-    fn test_subscribe_function_exists() {
-        // Verify subscribe function signature compiles correctly
-        // This is a compile-time check - the function exists with correct types
-        let _: fn(&crate::SonosClient, &str, &str) -> crate::Result<crate::ManagedSubscription> =
-            subscribe;
-    }
-
-    #[test]
-    fn test_subscribe_with_timeout_function_exists() {
-        // Verify subscribe_with_timeout function signature compiles correctly
-        let _: fn(
-            &crate::SonosClient,
-            &str,
-            &str,
-            u32,
-        ) -> crate::Result<crate::ManagedSubscription> = subscribe_with_timeout;
     }
 }

@@ -478,7 +478,6 @@ mod tests {
         // ZoneGroupTopology round-trip
         let zgt_state = sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState {
             zone_groups: vec![],
-            vanished_devices: vec![],
         };
         let json = serde_json::to_string(&zgt_state).unwrap();
         let event_data = poller

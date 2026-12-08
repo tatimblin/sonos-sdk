@@ -8,7 +8,7 @@
 //! use sonos_api::services::group_rendering_control;
 //!
 //! let vol_op = group_rendering_control::set_group_volume(75).build()?;
-//! client.execute("192.168.1.100", vol_op)?;
+//! client.execute_enhanced("192.168.1.100", vol_op)?;
 //! ```
 //!
 //! # Event Subscriptions

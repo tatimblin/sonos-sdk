@@ -8,7 +8,7 @@
 //! use sonos_api::services::av_transport;
 //!
 //! let play_op = av_transport::play("1".to_string()).build()?;
-//! client.execute("192.168.1.100", play_op)?;
+//! client.execute_enhanced("192.168.1.100", play_op)?;
 //! ```
 //!
 //! # Event Subscriptions
@@ -18,12 +18,9 @@
 //!
 //! # Event Handling
 //! ```rust,ignore
-//! use sonos_api::services::av_transport::events::{AVTransportEventParser, create_enriched_event};
-//! use sonos_api::events::EventSource;
+//! use sonos_api::services::av_transport::AVTransportEvent;
 //!
-//! let parser = AVTransportEventParser;
-//! let event_data = parser.parse_upnp_event(xml_content)?;
-//! let enriched = create_enriched_event(speaker_ip, event_source, event_data);
+//! let state = AVTransportEvent::from_xml(xml_content)?.into_state();
 //! ```
 
 pub mod events;
@@ -33,9 +30,6 @@ pub mod state;
 // Re-export operations for convenience
 pub use operations::*;
 
-// Re-export event types and parsers
-pub use events::{
-    create_enriched_event, create_enriched_event_with_registration_id, AVTransportEvent,
-    AVTransportEventParser,
-};
+// Re-export event types
+pub use events::AVTransportEvent;
 pub use state::AVTransportState;

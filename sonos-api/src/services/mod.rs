@@ -21,7 +21,7 @@
 //! ```
 
 pub mod av_transport;
-pub mod events;
+pub(crate) mod events;
 pub mod group_management;
 pub mod group_rendering_control;
 pub mod rendering_control;
@@ -40,7 +40,7 @@ pub(crate) fn poll_optional<Op: UPnPOperation>(
     operation: std::result::Result<ComposableOperation<Op>, ValidationError>,
 ) -> Option<Op::Response> {
     let result = operation
-        .map_err(|e| crate::ApiError::ParseError(e.to_string()))
+        .map_err(crate::ApiError::from)
         .and_then(|op| client.execute_enhanced(ip, op));
     match result {
         Ok(response) => Some(response),

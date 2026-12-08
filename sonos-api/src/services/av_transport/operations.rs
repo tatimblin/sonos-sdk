@@ -3,8 +3,8 @@
 //! This module contains all UPnP operations for the AVTransport service,
 //! which controls playback, queue management, and transport settings.
 
-use crate::{define_operation_with_response, define_upnp_operation, Validate};
-use paste::paste;
+use crate::operation::{define_operation_with_response, define_upnp_operation};
+use crate::Validate;
 
 // =============================================================================
 // BASIC PLAYBACK CONTROL
@@ -803,7 +803,7 @@ mod tests {
     fn test_play_operation_builder() {
         let op = play_operation("1".to_string()).build().unwrap();
         assert_eq!(op.request().speed, "1");
-        assert_eq!(op.metadata().action, "Play");
+        assert_eq!(op.action(), "Play");
     }
 
     #[test]
@@ -835,25 +835,25 @@ mod tests {
     #[test]
     fn test_pause_operation_builder() {
         let op = pause_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "Pause");
+        assert_eq!(op.action(), "Pause");
     }
 
     #[test]
     fn test_stop_operation_builder() {
         let op = stop_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "Stop");
+        assert_eq!(op.action(), "Stop");
     }
 
     #[test]
     fn test_next_operation_builder() {
         let op = next_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "Next");
+        assert_eq!(op.action(), "Next");
     }
 
     #[test]
     fn test_previous_operation_builder() {
         let op = previous_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "Previous");
+        assert_eq!(op.action(), "Previous");
     }
 
     // --- Seek Tests ---
@@ -865,7 +865,7 @@ mod tests {
             .unwrap();
         assert_eq!(op.request().unit, "TRACK_NR");
         assert_eq!(op.request().target, "5");
-        assert_eq!(op.metadata().action, "Seek");
+        assert_eq!(op.action(), "Seek");
     }
 
     #[test]
@@ -902,25 +902,25 @@ mod tests {
     #[test]
     fn test_get_transport_info_builder() {
         let op = get_transport_info_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetTransportInfo");
+        assert_eq!(op.action(), "GetTransportInfo");
     }
 
     #[test]
     fn test_get_position_info_builder() {
         let op = get_position_info_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetPositionInfo");
+        assert_eq!(op.action(), "GetPositionInfo");
     }
 
     #[test]
     fn test_get_media_info_builder() {
         let op = get_media_info_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetMediaInfo");
+        assert_eq!(op.action(), "GetMediaInfo");
     }
 
     #[test]
     fn test_get_transport_settings_builder() {
         let op = get_transport_settings_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetTransportSettings");
+        assert_eq!(op.action(), "GetTransportSettings");
     }
 
     // --- Crossfade and Play Mode Tests ---
@@ -928,14 +928,14 @@ mod tests {
     #[test]
     fn test_get_crossfade_mode_builder() {
         let op = get_crossfade_mode_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetCrossfadeMode");
+        assert_eq!(op.action(), "GetCrossfadeMode");
     }
 
     #[test]
     fn test_set_crossfade_mode_builder() {
         let op = set_crossfade_mode_operation(true).build().unwrap();
         assert!(op.request().crossfade_mode);
-        assert_eq!(op.metadata().action, "SetCrossfadeMode");
+        assert_eq!(op.action(), "SetCrossfadeMode");
     }
 
     #[test]
@@ -961,7 +961,7 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(op.request().new_play_mode, "SHUFFLE");
-        assert_eq!(op.metadata().action, "SetPlayMode");
+        assert_eq!(op.action(), "SetPlayMode");
     }
 
     #[test]
@@ -987,7 +987,7 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(op.request().new_sleep_timer_duration, "0:30:00");
-        assert_eq!(op.metadata().action, "ConfigureSleepTimer");
+        assert_eq!(op.action(), "ConfigureSleepTimer");
     }
 
     #[test]
@@ -995,7 +995,7 @@ mod tests {
         let op = get_remaining_sleep_timer_duration_operation()
             .build()
             .unwrap();
-        assert_eq!(op.metadata().action, "GetRemainingSleepTimerDuration");
+        assert_eq!(op.action(), "GetRemainingSleepTimerDuration");
     }
 
     // --- Queue Tests ---
@@ -1003,13 +1003,13 @@ mod tests {
     #[test]
     fn test_remove_all_tracks_from_queue_builder() {
         let op = remove_all_tracks_from_queue_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "RemoveAllTracksFromQueue");
+        assert_eq!(op.action(), "RemoveAllTracksFromQueue");
     }
 
     #[test]
     fn test_backup_queue_builder() {
         let op = backup_queue_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "BackupQueue");
+        assert_eq!(op.action(), "BackupQueue");
     }
 
     // Element names below are the UPnP SCPD argument names. Snake_case field names
@@ -1094,7 +1094,7 @@ mod tests {
         let op = become_coordinator_of_standalone_group_operation()
             .build()
             .unwrap();
-        assert_eq!(op.metadata().action, "BecomeCoordinatorOfStandaloneGroup");
+        assert_eq!(op.action(), "BecomeCoordinatorOfStandaloneGroup");
     }
 
     // --- Alarm Tests ---
@@ -1105,13 +1105,13 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(op.request().duration, "0:10:00");
-        assert_eq!(op.metadata().action, "SnoozeAlarm");
+        assert_eq!(op.action(), "SnoozeAlarm");
     }
 
     #[test]
     fn test_get_running_alarm_properties_builder() {
         let op = get_running_alarm_properties_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetRunningAlarmProperties");
+        assert_eq!(op.action(), "GetRunningAlarmProperties");
     }
 
     // --- Service Tests ---
@@ -1119,13 +1119,5 @@ mod tests {
     #[test]
     fn test_service_constant() {
         assert_eq!(SERVICE, crate::Service::AVTransport);
-    }
-
-    #[test]
-    fn test_subscription_helpers() {
-        let client = crate::SonosClient::new();
-        let _subscribe_fn = || subscribe(&client, "192.168.1.100", "http://callback.url");
-        let _subscribe_timeout_fn =
-            || subscribe_with_timeout(&client, "192.168.1.100", "http://callback.url", 3600);
     }
 }

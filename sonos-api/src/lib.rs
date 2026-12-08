@@ -13,25 +13,19 @@
 //! These are completely separate and independent concepts that work together to provide
 //! both control and monitoring capabilities.
 //!
-//! # Enhanced Operation Framework
+//! # Operations
 //!
-//! The operation framework provides declarative UPnP operations with validation and
-//! timeouts:
+//! Each service module exposes a builder function per UPnP action. Building
+//! validates the request; `execute_enhanced` sends it:
 //!
 //! ```rust,ignore
 //! use sonos_api::{SonosClient, services::av_transport, services::rendering_control};
-//! use sonos_api::operation::ValidationLevel;
 //!
 //! let client = SonosClient::new();
 //!
-//! // Simple operation execution
-//! let play_op = av_transport::play("1".to_string())
-//!     .with_validation(ValidationLevel::Comprehensive)
-//!     .build()?;
-//!
+//! let play_op = av_transport::play("1".to_string()).build()?;
 //! client.execute_enhanced("192.168.1.100", play_op)?;
 //!
-//! // Operations run one at a time
 //! let volume_op = rendering_control::set_volume("Master".to_string(), 75).build()?;
 //! client.execute_enhanced("192.168.1.100", volume_op)?;
 //! ```
@@ -161,28 +155,16 @@
 pub mod client;
 pub mod error;
 pub mod events;
-pub mod operation; // Enhanced operation framework
+pub mod operation;
 pub mod service;
-pub mod services; // Enhanced services
-pub mod subscription; // New event handling framework
+pub mod services;
+pub mod subscription;
 pub mod types;
 
-// Common types shared across the workspace
-pub use types::{GroupId, SpeakerId};
-
-// Legacy exports for backward compatibility
 pub use client::SonosClient;
 pub use error::{ApiError, Result};
-pub use operation::SonosOperation; // Legacy trait
+pub use events::EventProcessor;
+pub use operation::{OperationBuilder, UPnPOperation, Validate, ValidationError, ValidationLevel};
 pub use service::{Service, ServiceInfo, ServiceScope};
 pub use subscription::ManagedSubscription;
-
-// New enhanced operation framework exports
-pub use operation::{
-    OperationBuilder, OperationMetadata, UPnPOperation, Validate, ValidationError, ValidationLevel,
-};
-
-// New event handling framework exports
-pub use events::{EnrichedEvent, EventParser, EventParserRegistry, EventProcessor, EventSource};
-
-// Enhanced services are available through the services module
+pub use types::{GroupId, SpeakerId};

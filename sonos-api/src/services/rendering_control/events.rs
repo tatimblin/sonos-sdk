@@ -5,10 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::IpAddr;
 
-use crate::events::{xml_utils, EnrichedEvent, EventParser, EventSource};
-use crate::{ApiError, Result, Service};
+use crate::events::xml_utils;
+use crate::{ApiError, Result};
 
 /// Minimal RenderingControl event - direct serde mapping from UPnP event XML
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,51 +251,6 @@ impl RenderingControlEvent {
     }
 }
 
-/// Minimal parser implementation
-pub struct RenderingControlEventParser;
-
-impl EventParser for RenderingControlEventParser {
-    type EventData = RenderingControlEvent;
-
-    fn parse_upnp_event(&self, xml: &str) -> Result<Self::EventData> {
-        RenderingControlEvent::from_xml(xml)
-    }
-
-    fn service_type(&self) -> Service {
-        Service::RenderingControl
-    }
-}
-
-/// Create enriched event for sonos-stream integration
-pub fn create_enriched_event(
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: RenderingControlEvent,
-) -> EnrichedEvent<RenderingControlEvent> {
-    EnrichedEvent::new(
-        speaker_ip,
-        Service::RenderingControl,
-        event_source,
-        event_data,
-    )
-}
-
-/// Create enriched event with registration ID
-pub fn create_enriched_event_with_registration_id(
-    registration_id: u64,
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: RenderingControlEvent,
-) -> EnrichedEvent<RenderingControlEvent> {
-    EnrichedEvent::with_registration_id(
-        registration_id,
-        speaker_ip,
-        Service::RenderingControl,
-        event_source,
-        event_data,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,12 +261,6 @@ mod tests {
             val: val.to_string(),
             channel: "Master".to_string(),
         }
-    }
-
-    #[test]
-    fn test_rendering_control_parser_service_type() {
-        let parser = RenderingControlEventParser;
-        assert_eq!(parser.service_type(), Service::RenderingControl);
     }
 
     #[test]
@@ -449,74 +397,6 @@ mod tests {
         assert_eq!(event.lf_volume(), Some("80".to_string()));
         assert_eq!(event.rf_volume(), Some("85".to_string()));
         assert_eq!(event.lf_mute(), Some("1".to_string()));
-    }
-
-    #[test]
-    fn test_enriched_event_creation() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = RenderingControlEvent {
-            property: RenderingControlProperty {
-                last_change: RenderingControlEventData {
-                    instance: RenderingControlInstance {
-                        volumes: vec![ChannelValueAttribute {
-                            val: "50".to_string(),
-                            channel: "Master".to_string(),
-                        }],
-                        mutes: vec![ChannelValueAttribute {
-                            val: "0".to_string(),
-                            channel: "Master".to_string(),
-                        }],
-                        bass: vec![],
-                        treble: vec![],
-                        loudness: vec![],
-                        balance: vec![],
-                        ..Default::default()
-                    },
-                },
-            },
-        };
-
-        let enriched = create_enriched_event(ip, source, event_data);
-
-        assert_eq!(enriched.speaker_ip, ip);
-        assert_eq!(enriched.service, Service::RenderingControl);
-        assert!(enriched.registration_id.is_none());
-    }
-
-    #[test]
-    fn test_enriched_event_with_registration_id() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = RenderingControlEvent {
-            property: RenderingControlProperty {
-                last_change: RenderingControlEventData {
-                    instance: RenderingControlInstance {
-                        volumes: vec![ChannelValueAttribute {
-                            val: "50".to_string(),
-                            channel: "Master".to_string(),
-                        }],
-                        mutes: vec![ChannelValueAttribute {
-                            val: "0".to_string(),
-                            channel: "Master".to_string(),
-                        }],
-                        bass: vec![],
-                        treble: vec![],
-                        loudness: vec![],
-                        balance: vec![],
-                        ..Default::default()
-                    },
-                },
-            },
-        };
-
-        let enriched = create_enriched_event_with_registration_id(42, ip, source, event_data);
-
-        assert_eq!(enriched.registration_id, Some(42));
     }
 
     #[test]
