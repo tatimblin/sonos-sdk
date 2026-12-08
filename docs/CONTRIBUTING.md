@@ -14,6 +14,19 @@ This guide covers the development workflow, CI/CD pipeline, and release process 
 - **Components**: `rustfmt`, `clippy` — declared in `rust-toolchain.toml`, so rustup
   installs them with the pinned toolchain
 - **Cargo.lock**: committed — always use `--locked` for reproducible builds
+- **Cargo.lock merge driver** (one-time per clone): `.gitattributes` routes `Cargo.lock`
+  through a merge driver named `cargo-lock`, so define it to keep our side of the lockfile:
+
+  ```bash
+  git config merge.cargo-lock.name "Keep our Cargo.lock; cargo fills in the rest"
+  git config merge.cargo-lock.driver true
+  ```
+
+  After a merge, cherry-pick or rebase, the next `cargo` command (without `--locked`) adds
+  only what the other side's manifests need and drops what they removed, then commit that.
+  Do **not** use a driver that runs `cargo generate-lockfile` or a bare `cargo update`: both
+  re-resolve every dependency to its newest version, which once pulled `aws-lc-sys` (C plus
+  cmake) into the graph. Update a single dependency with `cargo update -p <crate>`.
 
 ## Development Workflow
 
