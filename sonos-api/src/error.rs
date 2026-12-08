@@ -1,4 +1,4 @@
-use soap_client::SoapError;
+use crate::soap::SoapError;
 use thiserror::Error;
 
 /// High-level API errors for Sonos operations
@@ -7,6 +7,7 @@ use thiserror::Error;
 /// SOAP communication details and provide meaningful error information for common
 /// failure scenarios when controlling Sonos devices.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ApiError {
     /// Network communication error
     ///
@@ -44,6 +45,16 @@ pub enum ApiError {
     /// This covers subscription failures, renewal failures, expired subscriptions, etc.
     #[error("Subscription error: {0}")]
     SubscriptionError(String),
+
+    /// A UPnP event request (SUBSCRIBE, renewal or UNSUBSCRIBE) was answered
+    /// with an HTTP error status.
+    ///
+    /// `412 Precondition Failed` on a renewal means the speaker no longer knows
+    /// the subscription ID, typically because it rebooted, so the caller should
+    /// subscribe again. SOAP control calls never return this variant: a device
+    /// refusal there is a [`SoapFault`](Self::SoapFault).
+    #[error("HTTP status {0}")]
+    HttpStatus(u16),
 }
 
 impl ApiError {
@@ -56,16 +67,16 @@ impl ApiError {
 /// Type alias for results that can return an ApiError
 pub type Result<T> = std::result::Result<T, ApiError>;
 
-/// Convert from SoapError to ApiError
+/// Convert from the transport's error to ApiError
 impl From<SoapError> for ApiError {
     fn from(error: SoapError) -> Self {
         match error {
             SoapError::Network(msg) => ApiError::NetworkError(msg),
+            SoapError::Status(status) => ApiError::HttpStatus(status),
             SoapError::Parse(msg) => ApiError::ParseError(msg),
             // The device's `<errorDescription>` is intentionally dropped here:
             // widening the public `SoapFault` variant to carry it would be a
-            // breaking change to this semver-checked crate. The description
-            // remains available on `SoapError::Fault` for internal consumers.
+            // breaking change. It is logged by the SOAP layer at `debug`.
             SoapError::Fault { code, .. } => ApiError::SoapFault(code),
         }
     }
@@ -118,6 +129,9 @@ mod tests {
         let soap_error = SoapError::Parse("invalid XML".to_string());
         let api_error: ApiError = soap_error.into();
         assert!(matches!(api_error, ApiError::ParseError(_)));
+
+        let api_error: ApiError = SoapError::Status(412).into();
+        assert!(matches!(api_error, ApiError::HttpStatus(412)));
 
         let soap_error = SoapError::Fault {
             code: 500,

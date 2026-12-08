@@ -1,26 +1,27 @@
-//! Internal implementation detail of [`sonos-sdk`](https://crates.io/crates/sonos-sdk). Not intended for direct use.
+//! SOAP and GENA transport: the only code in `sonos-api` that touches the network.
 //!
-//! Private SOAP client for UPnP device communication
+//! - **Control**: [`SoapClient::call`] posts a SOAP action and returns the response
+//!   body as text, after rejecting faults and malformed envelopes. Response *shape*
+//!   is service-specific and is parsed by the operation, not here.
+//! - **Eventing**: [`SoapClient::subscribe`], [`SoapClient::renew`] and
+//!   [`SoapClient::unsubscribe`] send the UPnP GENA `SUBSCRIBE`/`UNSUBSCRIBE`
+//!   requests, which are plain HTTP rather than SOAP.
 //!
-//! This crate provides a minimal SOAP client specifically designed for
-//! communicating with UPnP devices like Sonos speakers. It also supports
-//! UPnP event subscriptions using SUBSCRIBE/UNSUBSCRIBE methods.
-
-// This workspace contains no `unsafe` code. Asserted here so a future
-// addition is a hard compile error, not a silent change in guarantees.
-#![forbid(unsafe_code)]
-// Library code logs through `tracing`; stdout and stderr belong to the host app
-// (a TUI draws on them).
-#![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+//! Every method takes a full URL; [`device_url`] builds one for a speaker.
 
 mod error;
 
-pub use error::SoapError;
+pub(crate) use error::SoapError;
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::Duration;
+use ureq::http::{Method, Request, Response};
+use ureq::Body;
+
+/// The port every Sonos speaker serves UPnP on.
+const SONOS_PORT: u16 = 1400;
 
 /// Element name carrying UPnP fault details, as spelled in the UPnP Device
 /// Architecture specification.
@@ -33,61 +34,61 @@ const UPNP_ERROR_ELEMENT_LEGACY: &str = "UpnPError";
 /// UPnP error code reported when a fault body is present but unparseable.
 const UNKNOWN_FAULT_CODE: u16 = 500;
 
+/// The URL of `path` (no leading slash) on the speaker at `ip`.
+pub(crate) fn device_url(ip: &str, path: &str) -> String {
+    format!("http://{ip}:{SONOS_PORT}/{path}")
+}
+
 /// Response from a UPnP subscription request
 #[derive(Debug, Clone)]
-pub struct SubscriptionResponse {
+pub(crate) struct SubscriptionResponse {
     /// Subscription ID returned by the device
-    pub sid: String,
+    pub(crate) sid: String,
     /// Actual timeout granted by the device (in seconds)
-    pub timeout_seconds: u32,
+    pub(crate) timeout_seconds: u32,
 }
 
-/// A minimal SOAP client for UPnP device communication
+/// A minimal SOAP and GENA client.
 ///
-/// Uses Arc internally for efficient sharing of the underlying HTTP client
-/// and connection pool across multiple instances.
+/// Cloning is cheap: every clone shares the singleton's HTTP connection pool.
 #[derive(Debug, Clone)]
-pub struct SoapClient {
-    agent: Arc<ureq::Agent>,
+pub(crate) struct SoapClient {
+    agent: ureq::Agent,
 }
 
-/// Global shared SOAP client instance for maximum resource efficiency
+/// The one shared client, so every caller shares one connection pool.
 static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient {
-    agent: Arc::new(
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(10))
+    agent: ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_response(Some(Duration::from_secs(10)))
+            .timeout_recv_body(Some(Duration::from_secs(10)))
+            // A UPnP fault arrives as HTTP 500 with the reason in the body, so
+            // every status must come back as a response whose body can be read.
+            .http_status_as_error(false)
+            // GENA's SUBSCRIBE and UNSUBSCRIBE are not standard HTTP methods.
+            .allow_non_standard_methods(true)
             .build(),
     ),
 });
 
 impl SoapClient {
-    /// Get the global shared SOAP client instance
-    ///
-    /// This provides a singleton-like pattern for maximum resource efficiency.
-    /// All clients returned by this method share the same underlying HTTP agent
-    /// and connection pool, reducing memory usage and improving performance.
-    pub fn get() -> &'static Self {
+    /// The process-wide client.
+    pub(crate) fn get() -> &'static Self {
         &SHARED_SOAP_CLIENT
     }
 
-    /// Send a SOAP request and return the raw response body.
+    /// Send a SOAP action and return the raw response body.
     ///
-    /// The body is handed back as text rather than a parsed DOM: response *shape*
-    /// is service-specific and belongs to `sonos-api`, while this crate is only
-    /// responsible for transport and for distinguishing a device refusal (a SOAP
-    /// fault) from a successful answer. That check still happens here, so a
-    /// returned `Ok(String)` is guaranteed to be an envelope carrying
+    /// A returned `Ok(String)` is guaranteed to be an envelope carrying
     /// `<{action}Response>` and no `<Fault>`.
-    pub fn call(
+    pub(crate) fn call(
         &self,
-        ip: &str,
-        endpoint: &str,
+        url: &str,
         service_uri: &str,
         action: &str,
         payload: &str,
     ) -> Result<String, SoapError> {
-        // Inline SOAP envelope construction - no separate module needed
         let body = format!(
             r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
                 <s:Body>
@@ -97,18 +98,16 @@ impl SoapClient {
                 </s:Body>
             </s:Envelope>"#
         );
-
-        let url = format!("http://{ip}:1400/{endpoint}");
         let soap_action = format!("\"{service_uri}#{action}\"");
 
-        tracing::trace!(%ip, action, %body, "soap request");
+        tracing::trace!(url, action, %body, "soap request");
 
-        let result = self.send(&url, &soap_action, &body, action);
+        let result = self.send(url, &soap_action, &body, action);
         match &result {
-            Ok(xml) => tracing::trace!(%ip, action, %xml, "soap response"),
+            Ok(xml) => tracing::trace!(url, action, %xml, "soap response"),
             // Returned to the caller, but the error itself names neither the
             // speaker nor the action; this line is where that pairing is kept.
-            Err(e) => tracing::debug!(%ip, endpoint, action, error = %e, "soap call failed"),
+            Err(e) => tracing::debug!(url, action, error = %e, "soap call failed"),
         }
         result
     }
@@ -121,73 +120,49 @@ impl SoapClient {
         body: &str,
         action: &str,
     ) -> Result<String, SoapError> {
-        let response = self
+        let mut response = self
             .agent
             .post(url)
-            .set("Content-Type", "text/xml; charset=\"utf-8\"")
-            .set("SOAPACTION", soap_action)
-            .send_string(body)
-            .map_err(|e| map_ureq_error(e, action))?;
-
-        let xml_text = response
-            .into_string()
-            .map_err(|e| SoapError::Network(e.to_string()))?;
-
-        // Reject faults and malformed envelopes before handing the body upstream.
-        if let Err(e) = check_response(&xml_text, action) {
-            tracing::trace!(action, xml = %xml_text, "rejected soap response body");
-            return Err(e);
-        }
-
-        Ok(xml_text)
+            .header("Content-Type", "text/xml; charset=\"utf-8\"")
+            .header("SOAPACTION", soap_action)
+            .send(body)
+            .map_err(network)?;
+        let status = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| SoapError::Network(format!("HTTP {status}: failed to read body: {e}")))?;
+        control_result(status, text, action)
     }
 
-    /// Subscribe to UPnP events for a specific service endpoint
+    /// Subscribe `callback_url` to the events at `url`.
     ///
-    /// # Arguments
-    /// * `ip` - Device IP address
-    /// * `port` - Device port (typically 1400)
-    /// * `event_endpoint` - Event endpoint path (e.g., "MediaRenderer/AVTransport/Event")
-    /// * `callback_url` - URL where events should be sent
-    /// * `timeout_seconds` - Requested subscription timeout in seconds
-    ///
-    /// # Returns
-    /// A `SubscriptionResponse` containing the SID and actual timeout
-    pub fn subscribe(
+    /// Returns the SID and the timeout the device actually granted.
+    pub(crate) fn subscribe(
         &self,
-        ip: &str,
-        port: u16,
-        event_endpoint: &str,
+        url: &str,
         callback_url: &str,
         timeout_seconds: u32,
     ) -> Result<SubscriptionResponse, SoapError> {
-        let url = format!("http://{ip}:{port}/{event_endpoint}");
-        let host = format!("{ip}:{port}");
-
         let response = self
-            .agent
-            .request("SUBSCRIBE", &url)
-            .set("HOST", &host)
-            .set("CALLBACK", &format!("<{callback_url}>"))
-            .set("NT", "upnp:event")
-            .set("TIMEOUT", &format!("Second-{timeout_seconds}"))
-            .call()
-            .map_err(|e| map_subscription_error("SUBSCRIBE", e))
-            .and_then(|response| require_success("SUBSCRIBE", &response).map(|()| response))
-            .inspect_err(|e| {
-                tracing::debug!(%ip, event_endpoint, error = %e, "upnp subscribe failed");
-            })?;
+            .gena(
+                "SUBSCRIBE",
+                url,
+                &[
+                    ("CALLBACK", &format!("<{callback_url}>")),
+                    ("NT", "upnp:event"),
+                    ("TIMEOUT", &format!("Second-{timeout_seconds}")),
+                ],
+            )
+            .inspect_err(|e| tracing::debug!(url, error = %e, "upnp subscribe failed"))?;
 
-        // Extract SID from response headers
-        let sid = response
-            .header("SID")
+        let sid = header(&response, "SID")
             .ok_or_else(|| {
                 SoapError::Parse("Missing SID header in SUBSCRIBE response".to_string())
             })?
             .to_string();
-
-        let timeout_seconds = granted_timeout(&response, timeout_seconds);
-        tracing::debug!(%ip, event_endpoint, %sid, timeout_seconds, "upnp subscription created");
+        let timeout_seconds = granted_timeout(header(&response, "TIMEOUT"), timeout_seconds);
+        tracing::debug!(url, %sid, timeout_seconds, "upnp subscription created");
 
         Ok(SubscriptionResponse {
             sid,
@@ -195,105 +170,71 @@ impl SoapClient {
         })
     }
 
-    /// Renew an existing UPnP subscription
-    ///
-    /// # Arguments
-    /// * `ip` - Device IP address
-    /// * `port` - Device port (typically 1400)
-    /// * `event_endpoint` - Event endpoint path
-    /// * `sid` - Subscription ID to renew
-    /// * `timeout_seconds` - Requested renewal timeout in seconds
-    ///
-    /// # Returns
-    /// The actual timeout granted by the device
-    pub fn renew_subscription(
+    /// Renew subscription `sid` at `url`. Returns the timeout the device granted.
+    pub(crate) fn renew(
         &self,
-        ip: &str,
-        port: u16,
-        event_endpoint: &str,
+        url: &str,
         sid: &str,
         timeout_seconds: u32,
     ) -> Result<u32, SoapError> {
-        let url = format!("http://{ip}:{port}/{event_endpoint}");
-        let host = format!("{ip}:{port}");
-
         let response = self
-            .agent
-            .request("SUBSCRIBE", &url)
-            .set("HOST", &host)
-            .set("SID", sid)
-            .set("TIMEOUT", &format!("Second-{timeout_seconds}"))
-            .call()
-            .map_err(|e| map_subscription_error("SUBSCRIBE renewal", e))
-            .and_then(|response| require_success("SUBSCRIBE renewal", &response).map(|()| response))
-            .inspect_err(|e| {
-                tracing::debug!(%ip, event_endpoint, sid, error = %e, "upnp renewal failed");
-            })?;
+            .gena(
+                "SUBSCRIBE",
+                url,
+                &[
+                    ("SID", sid),
+                    ("TIMEOUT", &format!("Second-{timeout_seconds}")),
+                ],
+            )
+            .inspect_err(|e| tracing::debug!(url, sid, error = %e, "upnp renewal failed"))?;
 
-        let timeout_seconds = granted_timeout(&response, timeout_seconds);
-        tracing::debug!(%ip, event_endpoint, sid, timeout_seconds, "upnp subscription renewed");
-
+        let timeout_seconds = granted_timeout(header(&response, "TIMEOUT"), timeout_seconds);
+        tracing::debug!(url, sid, timeout_seconds, "upnp subscription renewed");
         Ok(timeout_seconds)
     }
 
-    /// Unsubscribe from UPnP events
-    ///
-    /// # Arguments
-    /// * `ip` - Device IP address
-    /// * `port` - Device port (typically 1400)
-    /// * `event_endpoint` - Event endpoint path
-    /// * `sid` - Subscription ID to cancel
-    pub fn unsubscribe(
+    /// Cancel subscription `sid` at `url`.
+    pub(crate) fn unsubscribe(&self, url: &str, sid: &str) -> Result<(), SoapError> {
+        self.gena("UNSUBSCRIBE", url, &[("SID", sid)])
+            .inspect_err(|e| tracing::debug!(url, sid, error = %e, "upnp unsubscribe failed"))?;
+        tracing::debug!(url, sid, "upnp subscription cancelled");
+        Ok(())
+    }
+
+    /// Send one bodiless GENA request and require a 2xx answer.
+    fn gena(
         &self,
-        ip: &str,
-        port: u16,
-        event_endpoint: &str,
-        sid: &str,
-    ) -> Result<(), SoapError> {
-        let url = format!("http://{ip}:{port}/{event_endpoint}");
-        let host = format!("{ip}:{port}");
+        method: &'static str,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Response<Body>, SoapError> {
+        let method = Method::from_bytes(method.as_bytes()).expect("GENA method names are valid");
+        let mut request = Request::builder().method(method).uri(url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request
+            .body(())
+            .map_err(|e| SoapError::Network(e.to_string()))?;
 
-        self.agent
-            .request("UNSUBSCRIBE", &url)
-            .set("HOST", &host)
-            .set("SID", sid)
-            .call()
-            .map_err(|e| map_subscription_error("UNSUBSCRIBE", e))
-            .and_then(|response| require_success("UNSUBSCRIBE", &response))
-            .inspect_err(|e| {
-                tracing::debug!(%ip, event_endpoint, sid, error = %e, "upnp unsubscribe failed");
-            })?;
-
-        tracing::debug!(%ip, event_endpoint, sid, "upnp subscription cancelled");
-
-        Ok(())
+        let response = self.agent.run(request).map_err(network)?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            Ok(response)
+        } else {
+            Err(SoapError::Status(status))
+        }
     }
 }
 
-/// Whether an HTTP status should be treated as success.
-///
-/// `ureq` already converts any status >= 400 into `Error::Status`, so the only
-/// codes reaching a `Result::Ok` are 1xx-3xx. A strict `== 200` check would
-/// therefore reject spec-legal successes such as `201 Created`, never actual
-/// failures.
-fn is_success(status: u16) -> bool {
-    (200..300).contains(&status)
+/// A transport failure: unreachable host, timeout, refused connection.
+fn network(error: ureq::Error) -> SoapError {
+    SoapError::Network(error.to_string())
 }
 
-/// Reject a subscription response whose status is not a success.
-///
-/// The message keeps the same `"{operation} failed: HTTP {status}"` shape as
-/// [`map_subscription_error`], so a status surfaced by `ureq` as an error and one
-/// that arrived on the success path read identically to callers.
-fn require_success(operation: &str, response: &ureq::Response) -> Result<(), SoapError> {
-    if is_success(response.status()) {
-        Ok(())
-    } else {
-        Err(SoapError::Network(format!(
-            "{operation} failed: HTTP {}",
-            response.status()
-        )))
-    }
+/// A response header as text, if present and valid UTF-8.
+fn header<'a>(response: &'a Response<Body>, name: &str) -> Option<&'a str> {
+    response.headers().get(name)?.to_str().ok()
 }
 
 /// Read the timeout the device actually granted from the `TIMEOUT` header.
@@ -302,66 +243,44 @@ fn require_success(operation: &str, response: &ureq::Response) -> Result<(), Soa
 /// the header wins when it parses; anything else (absent, `infinite`, malformed)
 /// falls back to `requested` rather than failing, since a non-compliant header is
 /// not a reason to abandon a working subscription.
-fn granted_timeout(response: &ureq::Response, requested: u32) -> u32 {
-    response
-        .header("TIMEOUT")
+fn granted_timeout(header: Option<&str>, requested: u32) -> u32 {
+    header
         .and_then(|s| s.strip_prefix("Second-")?.parse::<u32>().ok())
         .unwrap_or(requested)
 }
 
-/// Map a `ureq` error from a SOAP control request into a [`SoapError`].
+/// Turn a SOAP control response into the body or the error it represents.
 ///
-/// UPnP devices report action failures as **HTTP 500 with a SOAP fault body**.
-/// `ureq` surfaces any status >= 400 as `Error::Status(code, Response)`, so the
-/// fault body must be read out of the response here; otherwise every device
-/// rejection is indistinguishable from an unreachable speaker.
-fn map_ureq_error(error: ureq::Error, action: &str) -> SoapError {
-    match error {
-        ureq::Error::Status(status, response) => match response.into_string() {
-            // A parseable envelope tells us why the device refused.
-            Ok(body) => {
-                // The raw fault, for codes the parsed description does not explain.
-                tracing::trace!(action, status, %body, "soap error response body");
-                match check_response(&body, action) {
-                    // Not a fault after all - the device sent an error status with a
-                    // non-fault body. Report it as a transport failure.
-                    Ok(()) => SoapError::Network(format!("HTTP {status}")),
-                    Err(SoapError::Fault { code, description }) => {
-                        SoapError::Fault { code, description }
-                    }
-                    // The body was not a usable SOAP envelope at all. Keep it in the
-                    // message: for an error status it is the only diagnostic there is.
-                    Err(_) => SoapError::Network(format!("HTTP {status}: {body}")),
-                }
+/// UPnP devices report action failures as **HTTP 500 with a SOAP fault body**, so
+/// an error status is not enough on its own: the body says why the device refused.
+fn control_result(status: u16, body: String, action: &str) -> Result<String, SoapError> {
+    if (200..300).contains(&status) {
+        // Reject faults and malformed envelopes before handing the body upstream.
+        return match check_response(&body, action) {
+            Ok(()) => Ok(body),
+            Err(e) => {
+                tracing::trace!(action, xml = %body, "rejected soap response body");
+                Err(e)
             }
-            Err(e) => SoapError::Network(format!("HTTP {status}: failed to read body: {e}")),
-        },
-        ureq::Error::Transport(transport) => SoapError::Network(transport.to_string()),
+        };
     }
-}
-
-/// Map a `ureq` error from a SUBSCRIBE/UNSUBSCRIBE request into a [`SoapError`].
-///
-/// Subscription endpoints do not return SOAP envelopes, so there is no fault to
-/// parse. The HTTP status is still the actionable detail (e.g. `412 Precondition
-/// Failed` for an expired SID), so it is preserved in the message rather than
-/// collapsed into an opaque `ureq` string.
-fn map_subscription_error(operation: &str, error: ureq::Error) -> SoapError {
-    match error {
-        ureq::Error::Status(status, _) => {
-            SoapError::Network(format!("{operation} failed: HTTP {status}"))
-        }
-        ureq::Error::Transport(transport) => {
-            SoapError::Network(format!("{operation} failed: {transport}"))
-        }
-    }
+    // The raw fault, for codes the parsed description does not explain.
+    tracing::trace!(action, status, %body, "soap error response body");
+    Err(match check_response(&body, action) {
+        // Not a fault after all: an error status with a non-fault body.
+        Ok(()) => SoapError::Network(format!("HTTP {status}")),
+        Err(fault @ SoapError::Fault { .. }) => fault,
+        // Not a usable SOAP envelope at all. Keep the body in the message: for an
+        // error status it is the only diagnostic there is.
+        Err(_) => SoapError::Network(format!("HTTP {status}: {body}")),
+    })
 }
 
 /// What a SOAP response body turned out to be.
 ///
 /// Mirrors the outcomes of the previous DOM-based `extract_response`, kept as a
 /// distinct type because the success path and the HTTP-error path map the same
-/// outcomes to different [`SoapError`]s (see [`map_ureq_error`]).
+/// outcomes to different [`SoapError`]s (see [`control_result`]).
 #[derive(Debug)]
 enum EnvelopeScan {
     /// `<{action}Response>` is present and there is no fault.
@@ -628,13 +547,6 @@ mod tests {
 
         // Both should point to the same static instance
         assert!(std::ptr::eq(client1, client2));
-
-        // Clones should have the same Arc reference count
-        let cloned1 = client1.clone();
-        let cloned2 = client2.clone();
-
-        // All clones should share the same underlying agent
-        assert!(Arc::ptr_eq(&cloned1.agent, &cloned2.agent));
     }
 
     #[test]
@@ -798,10 +710,7 @@ mod tests {
                 </s:Body>
             </s:Envelope>"#;
 
-        let response = ureq::Response::new(500, "Internal Server Error", fault_body).unwrap();
-        let error = ureq::Error::Status(500, response);
-
-        match map_ureq_error(error, "SetVolume") {
+        match control_result(500, fault_body.to_string(), "SetVolume").unwrap_err() {
             SoapError::Fault { code, description } => {
                 assert_eq!(code, 402);
                 assert_eq!(description.as_deref(), Some("Invalid Args"));
@@ -814,34 +723,8 @@ mod tests {
     /// a transport-level failure.
     #[test]
     fn test_status_error_without_fault_body_yields_network() {
-        let response = ureq::Response::new(503, "Service Unavailable", "device busy").unwrap();
-        let error = ureq::Error::Status(503, response);
-
-        match map_ureq_error(error, "Play") {
+        match control_result(503, "device busy".to_string(), "Play").unwrap_err() {
             SoapError::Network(msg) => assert!(msg.contains("503"), "unexpected message: {msg}"),
-            other => panic!("Expected SoapError::Network, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_is_success_accepts_non_200_success_codes() {
-        // ureq errors on >= 400, so these checks only ever see 1xx-3xx.
-        assert!(is_success(200));
-        assert!(is_success(201));
-        assert!(!is_success(302));
-    }
-
-    #[test]
-    fn test_require_success_preserves_status_and_operation() {
-        let ok = ureq::Response::new(200, "OK", "").unwrap();
-        assert!(require_success("SUBSCRIBE", &ok).is_ok());
-
-        let redirect = ureq::Response::new(302, "Found", "").unwrap();
-        match require_success("UNSUBSCRIBE", &redirect).unwrap_err() {
-            SoapError::Network(msg) => {
-                assert!(msg.contains("UNSUBSCRIBE"), "unexpected message: {msg}");
-                assert!(msg.contains("302"), "unexpected message: {msg}");
-            }
             other => panic!("Expected SoapError::Network, got {other:?}"),
         }
     }
@@ -850,15 +733,7 @@ mod tests {
     /// shape falls back to what was requested rather than failing.
     #[test]
     fn test_granted_timeout_parsing_and_fallback() {
-        let with = |header: Option<&str>| {
-            let mut raw = "HTTP/1.1 200 OK\r\n".to_string();
-            if let Some(value) = header {
-                raw.push_str(&format!("TIMEOUT: {value}\r\n"));
-            }
-            raw.push_str("\r\n");
-            let response: ureq::Response = raw.parse().unwrap();
-            granted_timeout(&response, 1800)
-        };
+        let with = |header: Option<&str>| granted_timeout(header, 1800);
 
         assert_eq!(with(Some("Second-600")), 600);
         assert_eq!(with(Some("Second-infinite")), 1800);
@@ -992,17 +867,147 @@ mod tests {
         }
     }
 
+    /// A 2xx answer with a fault-free envelope is the body; a fault inside a 2xx
+    /// answer is still a fault.
     #[test]
-    fn test_subscription_error_preserves_http_status() {
-        let response = ureq::Response::new(412, "Precondition Failed", "").unwrap();
-        let error = ureq::Error::Status(412, response);
+    fn test_control_result_success_status() {
+        let ok = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:PlayResponse/></s:Body></s:Envelope>"#;
+        assert_eq!(control_result(200, ok.to_string(), "Play").unwrap(), ok);
 
-        match map_subscription_error("SUBSCRIBE", error) {
-            SoapError::Network(msg) => {
-                assert!(msg.contains("SUBSCRIBE"), "unexpected message: {msg}");
-                assert!(msg.contains("412"), "unexpected message: {msg}");
+        let fault = r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><detail><UPnPError><errorCode>701</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>"#;
+        assert!(matches!(
+            control_result(200, fault.to_string(), "Play"),
+            Err(SoapError::Fault { code: 701, .. })
+        ));
+    }
+
+    /// A one-shot HTTP server on an ephemeral port: answers each of the next
+    /// `responses.len()` connections with the next canned response, and hands back
+    /// the request heads it read.
+    fn serve(responses: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for response in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                heads.push(head);
+                (&stream).write_all(response.as_bytes()).unwrap();
             }
-            other => panic!("Expected SoapError::Network, got {other:?}"),
+            heads
+        });
+        (base, handle)
+    }
+
+    /// The GENA verbs go out as `SUBSCRIBE`/`UNSUBSCRIBE` with their headers, and
+    /// the SID and granted timeout come back from the response headers.
+    #[test]
+    fn test_gena_requests_over_http() {
+        let (base, server) = serve(vec![
+            "HTTP/1.1 200 OK\r\nSID: uuid:abc\r\nTIMEOUT: Second-300\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTIMEOUT: Second-600\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        let client = SoapClient::get();
+        let url = format!("{base}/MediaRenderer/AVTransport/Event");
+
+        let subscribed = client
+            .subscribe(&url, "http://10.0.0.2:3400/cb", 1800)
+            .unwrap();
+        assert_eq!(subscribed.sid, "uuid:abc");
+        assert_eq!(subscribed.timeout_seconds, 300);
+        assert_eq!(client.renew(&url, "uuid:abc", 1800).unwrap(), 600);
+        client.unsubscribe(&url, "uuid:abc").unwrap();
+
+        let heads = server.join().unwrap();
+        let lower: Vec<String> = heads.iter().map(|h| h.to_ascii_lowercase()).collect();
+        assert!(heads[0].starts_with("SUBSCRIBE /MediaRenderer/AVTransport/Event HTTP/1.1"));
+        assert!(lower[0].contains("callback: <http://10.0.0.2:3400/cb>"));
+        assert!(lower[0].contains("nt: upnp:event"));
+        assert!(lower[0].contains("timeout: second-1800"));
+        assert!(lower[0].contains("host: 127.0.0.1:"));
+        assert!(heads[1].starts_with("SUBSCRIBE "));
+        assert!(lower[1].contains("sid: uuid:abc"));
+        assert!(!lower[1].contains("callback:"));
+        assert!(heads[2].starts_with("UNSUBSCRIBE "));
+        assert!(lower[2].contains("sid: uuid:abc"));
+    }
+
+    /// A GENA error status is typed, so a caller can tell `412 Precondition Failed`
+    /// (the speaker forgot the SID) from a transport failure without reading text.
+    #[test]
+    fn test_gena_error_status_is_typed() {
+        let (base, server) = serve(vec![
+            "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        ]);
+        let client = SoapClient::get();
+        let url = format!("{base}/Event");
+
+        assert!(matches!(
+            client.renew(&url, "uuid:gone", 1800),
+            Err(SoapError::Status(412))
+        ));
+        // A 200 without a SID is not a subscription.
+        assert!(matches!(
+            client.subscribe(&url, "http://10.0.0.2:3400/cb", 1800),
+            Err(SoapError::Parse(_))
+        ));
+        server.join().unwrap();
+    }
+
+    /// A SOAP fault arrives as HTTP 500 with the reason in the body. The body must
+    /// be read so callers see `Fault`, not a bare status.
+    #[test]
+    fn test_call_reads_fault_body_from_error_status() {
+        let (base, server) = serve(vec![concat!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 269\r\n\r\n",
+            r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>402</errorCode><errorDescription>Invalid Args</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"#
+        )]);
+
+        let result = SoapClient::get().call(
+            &format!("{base}/MediaRenderer/RenderingControl/Control"),
+            "urn:schemas-upnp-org:service:RenderingControl:1",
+            "SetVolume",
+            "<InstanceID>0</InstanceID>",
+        );
+        match result {
+            Err(SoapError::Fault { code, description }) => {
+                assert_eq!(code, 402);
+                assert_eq!(description.as_deref(), Some("Invalid Args"));
+            }
+            other => panic!("Expected SoapError::Fault, got {other:?}"),
         }
+        let heads = server.join().unwrap();
+        assert!(heads[0].starts_with("POST /MediaRenderer/RenderingControl/Control HTTP/1.1"));
+        assert!(heads[0]
+            .to_ascii_lowercase()
+            .contains("soapaction: \"urn:schemas-upnp-org:service:renderingcontrol:1#setvolume\""));
+    }
+
+    #[test]
+    fn test_device_url() {
+        assert_eq!(
+            device_url("192.168.1.5", "MediaRenderer/AVTransport/Control"),
+            "http://192.168.1.5:1400/MediaRenderer/AVTransport/Control"
+        );
     }
 }

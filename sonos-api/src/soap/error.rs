@@ -1,13 +1,18 @@
-//! Error types for the SOAP client
+//! Errors from the SOAP and GENA transport
 
 use thiserror::Error;
 
-/// Errors that can occur during SOAP communication
+/// Errors that can occur during SOAP or GENA communication
 #[derive(Debug, Error)]
-pub enum SoapError {
+pub(crate) enum SoapError {
     /// Network or HTTP communication error
     #[error("Network/HTTP error: {0}")]
     Network(String),
+
+    /// A GENA request (SUBSCRIBE, renewal or UNSUBSCRIBE) was answered with a
+    /// non-2xx status, such as `412 Precondition Failed` for an unknown SID.
+    #[error("HTTP status {0}")]
+    Status(u16),
 
     /// XML parsing error
     #[error("XML parsing error: {0}")]

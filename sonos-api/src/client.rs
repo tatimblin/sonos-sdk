@@ -1,6 +1,6 @@
 use crate::operation::{ComposableOperation, UPnPOperation};
+use crate::soap::{device_url, SoapClient};
 use crate::{ManagedSubscription, Result, Service};
-use soap_client::SoapClient;
 
 /// A client for executing Sonos operations against actual devices
 ///
@@ -79,8 +79,7 @@ impl SonosClient {
         let service_info = Op::SERVICE.info();
 
         let xml = self.soap_client.call(
-            ip,
-            service_info.endpoint,
+            &device_url(ip, service_info.endpoint),
             service_info.service_uri,
             Op::ACTION,
             &payload,

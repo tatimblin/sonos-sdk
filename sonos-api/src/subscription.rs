@@ -7,8 +7,8 @@ use crate::services::events::{
     RenewOperation, RenewRequest, RenewResponse, SubscribeOperation, SubscribeRequest,
     UnsubscribeOperation, UnsubscribeRequest, UnsubscribeResponse,
 };
+use crate::soap::SoapClient;
 use crate::{ApiError, Result, Service};
-use soap_client::SoapClient;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -227,7 +227,9 @@ impl ManagedSubscription {
     /// `Ok(())` if renewal succeeded, `Err(ApiError)` if it failed.
     ///
     /// # Errors
-    /// - `ApiError::SubscriptionExpired` if the subscription has already expired
+    /// - `ApiError::SubscriptionError` if the subscription was already cancelled
+    /// - `ApiError::HttpStatus(412)` if the speaker no longer knows the SID, for
+    ///   example after a reboot: subscribe again
     /// - Network or device errors from the renewal request
     pub fn renew(&self) -> Result<()> {
         let current_timeout = {

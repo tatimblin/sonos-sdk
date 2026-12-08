@@ -1026,10 +1026,9 @@ dependencies = [
  "quick-xml",
  "serde",
  "sonos-sdk-discovery",
- "sonos-sdk-soap-client",
  "thiserror",
  "tracing",
- "ureq 2.12.1",
+ "ureq",
 ]
 
 [[package]]
@@ -1059,7 +1058,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
- "ureq 3.4.0",
+ "ureq",
  "url",
 ]
 
@@ -1075,16 +1074,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "sonos-sdk-soap-client"
-version = "0.13.2"
-dependencies = [
- "quick-xml",
- "thiserror",
- "tracing",
- "ureq 2.12.1",
 ]
 
 [[package]]
@@ -1371,18 +1360,6 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
-
-[[package]]
-name = "ureq"
-version = "2.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
-dependencies = [
- "base64 0.22.1",
- "log",
- "once_cell",
- "url",
-]
 
 [[package]]
 name = "ureq"

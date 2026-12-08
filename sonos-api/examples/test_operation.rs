@@ -102,21 +102,26 @@ fn main() {
     println!("SOAPAction: {soap_action}");
     println!("Body:\n{soap_body}\n");
 
-    // Send the request
-    let client = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(10))
-        .build();
+    // Send the request. Every status comes back as a response, so an HTTP 500
+    // still shows the SOAP fault body.
+    let client = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(10)))
+            .http_status_as_error(false)
+            .build(),
+    );
 
     match client
         .post(&url)
-        .set("Content-Type", "text/xml; charset=utf-8")
-        .set("SOAPAction", &soap_action)
-        .send_string(&soap_body)
+        .header("Content-Type", "text/xml; charset=utf-8")
+        .header("SOAPAction", &soap_action)
+        .send(&soap_body)
     {
-        Ok(response) => {
-            let status = response.status();
+        Ok(mut response) => {
+            let status = response.status().as_u16();
             let body = response
-                .into_string()
+                .body_mut()
+                .read_to_string()
                 .unwrap_or_else(|e| format!("Error reading body: {e}"));
 
             println!("=== Response ===");

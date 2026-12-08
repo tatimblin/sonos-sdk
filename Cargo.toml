@@ -3,7 +3,6 @@ members = [
     "sonos-discovery",
     "sonos-state",
     "sonos-events",
-    "soap-client",
     "sonos-api",
     "sonos-sdk",
 ]
@@ -61,10 +60,12 @@ proptest = "1.4"
 # `default-features = false` the `http2` feature is off, so `h2` leaves the
 # graph entirely. reqwest 0.12 declares rust-version 1.64, well under this
 # workspace's 1.85 floor.
-#
-# `ureq` is deliberately *not* centralized here: soap-client pins 2.x while
-# sonos-discovery uses 3.x (see those manifests for why).
 reqwest = { version = "0.12", default-features = false }
+
+# Blocking HTTP for SOAP and GENA (sonos-api) and device descriptions
+# (sonos-discovery). `default-features = false`: speakers are plain HTTP, so no
+# TLS stack (see the bans in deny.toml).
+ureq = { version = "3.4", default-features = false }
 
 # Lint policy for every member crate (`[lints] workspace = true`).
 #
@@ -139,5 +140,4 @@ negative_feature_names = "warn"
 #   clippy::print_stderr (246)  — examples and CLI legitimately print
 #   clippy::let_underscore_must_use (97)
 #   clippy::float_cmp (6)       — all in tests, comparing exact 0.0/1.0/0.8
-#   clippy::multiple_crate_versions (12) — mostly upstream, plus the
-#                                 intentional ureq 2.x/3.x split
+#   clippy::multiple_crate_versions — upstream duplicates
