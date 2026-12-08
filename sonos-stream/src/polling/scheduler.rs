@@ -9,15 +9,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Notify, RwLock};
 use tokio::task::JoinHandle;
-use tracing::{debug, error, trace};
+use tracing::{debug, info, trace, warn};
 
 use crate::error::{PollingError, PollingResult};
 use crate::events::types::{EnrichedEvent, EventData, EventSource};
 use crate::polling::strategies::DeviceStatePoller;
 use crate::registry::{RegistrationId, SpeakerServicePair};
 
-/// Consecutive failed polls after which a task gives up.
-const MAX_CONSECUTIVE_ERRORS: u32 = 5;
+/// How long a polling task waits before its next poll, after `errors` failed polls in a
+/// row.
+///
+/// `interval` while polls succeed; after a failure, `interval * 2^errors`, capped at
+/// `max_interval` (never below `interval`). A task never gives up: a speaker that is
+/// unplugged or rebooting comes back, and a task that stopped after a few failures left
+/// its registration with no event source for the rest of the process.
+fn next_poll_delay(interval: Duration, max_interval: Duration, errors: u32) -> Duration {
+    interval
+        .saturating_mul(1 << errors.min(16))
+        .min(max_interval.max(interval))
+}
 
 /// Shutdown signal for a polling task: a flag plus a wakeup.
 ///
@@ -98,7 +108,8 @@ impl Drop for PollingTask {
 impl PollingTask {
     /// Create and start a new polling task
     ///
-    /// The task polls every `interval`. `max_interval` caps the error backoff.
+    /// The task polls every `interval`. `max_interval` caps the error backoff
+    /// (see [`next_poll_delay`]).
     pub(crate) fn start(
         registration_id: RegistrationId,
         speaker_service_pair: SpeakerServicePair,
@@ -147,9 +158,12 @@ impl PollingTask {
         let mut error_count: u32 = 0;
 
         loop {
-            // Sleep for the interval, but wake immediately on shutdown rather than
-            // making a stop wait out the whole interval.
-            if shutdown_signal.sleep_or_shutdown(interval).await {
+            // Sleep until the next poll (the interval, or the error backoff), but wake
+            // immediately on shutdown rather than making a stop wait out the sleep.
+            if shutdown_signal
+                .sleep_or_shutdown(next_poll_delay(interval, max_interval, error_count))
+                .await
+            {
                 debug!(
                     speaker_ip = %pair.speaker_ip,
                     service = ?pair.service,
@@ -168,14 +182,22 @@ impl PollingTask {
             // a slow speaker that round trip is seconds — long enough to wrongly
             // supersede a genuinely fresher UPnP event or local write.
             //
-            // Deliberately *not* hoisted above the interval sleep: the sleep is not part
-            // of the request, and stamping before it would make a legitimately newer poll
-            // look older than it is and get dropped as stale.
+            // Deliberately *not* hoisted above the sleep: the sleep is not part of the
+            // request, and stamping before it would make a legitimately newer poll look
+            // older than it is and get dropped as stale.
             let observed_at = Instant::now();
 
             match device_poller.poll(&pair).await {
                 Ok(current_state) => {
-                    error_count = 0;
+                    if error_count > 0 {
+                        info!(
+                            speaker_ip = %pair.speaker_ip,
+                            service = ?pair.service,
+                            failed_polls = error_count,
+                            "polling recovered"
+                        );
+                        error_count = 0;
+                    }
 
                     if last_state.as_ref() == Some(&current_state) {
                         continue;
@@ -210,44 +232,25 @@ impl PollingTask {
                     }
                 }
                 Err(e) => {
-                    error_count += 1;
-
-                    // Retried with backoff; only giving up below is worth more than debug.
-                    debug!(
-                        speaker_ip = %pair.speaker_ip,
-                        service = ?pair.service,
-                        attempt = error_count,
-                        error = %e,
-                        "polling error, will retry"
-                    );
-
-                    if error_count >= MAX_CONSECUTIVE_ERRORS {
-                        error!(
+                    error_count = error_count.saturating_add(1);
+                    // Warn once as the task starts failing; the retries, which go on
+                    // for as long as the speaker is unreachable, stay at debug.
+                    if error_count == 1 {
+                        warn!(
                             speaker_ip = %pair.speaker_ip,
                             service = ?pair.service,
-                            attempts = error_count,
                             error = %e,
-                            "too many consecutive polling errors, stopping polling; \
-                             no further updates for this service"
+                            retry_at_most_every = ?max_interval.max(interval),
+                            "polling failed; retrying with backoff until the speaker answers"
                         );
-                        break;
-                    }
-
-                    // Exponential backoff up to max interval. This sleep used to be
-                    // unguarded entirely, making it the single worst contributor to
-                    // shutdown latency: up to `max_interval` (30s by default) on top of
-                    // everything else.
-                    let backoff_interval = interval * (2_u32.pow(error_count.min(6)));
-                    if shutdown_signal
-                        .sleep_or_shutdown(backoff_interval.min(max_interval))
-                        .await
-                    {
+                    } else {
                         debug!(
                             speaker_ip = %pair.speaker_ip,
                             service = ?pair.service,
-                            "polling task shutting down during error backoff"
+                            attempt = error_count,
+                            error = %e,
+                            "polling still failing, will retry"
                         );
-                        break;
                     }
                 }
             }
@@ -263,7 +266,7 @@ impl PollingTask {
     /// Stop the task and wait for its loop to exit.
     ///
     /// Signals shutdown *and* wakes any sleep in progress, so this await is bounded by
-    /// the in-flight poll rather than by a full interval plus error backoff.
+    /// the in-flight poll rather than by a full interval or error backoff.
     pub(crate) async fn shutdown(mut self) -> PollingResult<()> {
         self.shutdown_signal.request();
         (&mut self.task_handle).await.map_err(|e| {
@@ -345,9 +348,7 @@ impl PollingScheduler {
 
         tasks.insert(registration_id, task);
 
-        // Debug, not info: idle services start polling after `event_timeout`
-        // without events and stop on the next one, so this cycles in normal
-        // operation. Real fallbacks are reported at info by the broker.
+        // Debug: the broker reports each fallback at info, with its reason.
         debug!(
             speaker_ip = %pair.speaker_ip,
             service = ?pair.service,
@@ -401,6 +402,7 @@ impl PollingScheduler {
 mod tests {
     use super::*;
     use crate::events::types::RenderingControlState;
+    use sonos_api::services::group_management::state::GroupManagementState;
     use sonos_api::Service;
     use std::sync::atomic::AtomicU32;
     use std::sync::Mutex;
@@ -639,62 +641,6 @@ mod tests {
         assert!(!scheduler.is_polling(registration_id).await);
     }
 
-    /// Shutdown must also interrupt the **error-backoff** sleep, which was previously
-    /// unguarded entirely and is the worst single contributor to shutdown latency.
-    ///
-    /// Distinct from `test_shutdown_interrupts_pending_sleep`: the stop is issued once
-    /// the first poll has already *failed*, so the loop is parked in the backoff sleep
-    /// rather than in its interval sleep. Reverting only the backoff guard leaves that
-    /// other test passing, so this is the one that pins it.
-    ///
-    /// The timings are set so the backoff is unmistakably long. Backoff is
-    /// `current_interval * 2^error_count` capped at `max_polling_interval`, so it scales
-    /// off the *base* interval — a short base interval yields a backoff of milliseconds
-    /// and would make this test vacuous. With a 5s base: the interval sleep runs
-    /// t=0..5s, the poll fails at t≈10s (5s ureq connect timeout against an unreachable
-    /// address), and the backoff then covers t≈10..20s. The stop is issued at t=11s, so
-    /// an unguarded backoff makes it wait ~9s while a guarded one returns at once.
-    ///
-    /// **Timing-sensitive**, deliberately loosely bounded: the 6s assertion timeout sits
-    /// between those two outcomes with margin on both sides. Offline throughout — RFC
-    /// 5737 TEST-NET-3, so the poll fails by connect timeout without reaching a device.
-    #[tokio::test]
-    async fn test_shutdown_interrupts_error_backoff() {
-        let (event_sender, _event_receiver) = mpsc::unbounded_channel();
-        let scheduler = PollingScheduler::new(
-            event_sender,
-            // Backoff derives from this, so it must not be tiny.
-            Duration::from_secs(5),
-            // High enough that the cap never shortens the backoff.
-            Duration::from_secs(300),
-            5,
-        );
-
-        let registration_id = RegistrationId::new(1);
-        let pair = SpeakerServicePair::new(
-            "203.0.113.62".parse().unwrap(),
-            sonos_api::Service::AVTransport,
-        );
-
-        scheduler
-            .start_polling(registration_id, pair)
-            .await
-            .unwrap();
-
-        // Past the first poll's failure (t≈10s), so the loop is in error backoff.
-        tokio::time::sleep(Duration::from_secs(11)).await;
-
-        tokio::time::timeout(
-            Duration::from_secs(6),
-            scheduler.stop_polling(registration_id),
-        )
-        .await
-        .expect("shutdown must interrupt the error-backoff sleep rather than waiting it out")
-        .expect("stop_polling should succeed");
-
-        assert!(!scheduler.is_polling(registration_id).await);
-    }
-
     /// The shutdown request must be observable even when it is issued while the polling
     /// loop is *not* parked in a sleep.
     ///
@@ -862,5 +808,69 @@ mod tests {
         }
 
         task.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn test_next_poll_delay_backs_off_to_the_cap() {
+        let delays: Vec<u64> = (0..6)
+            .map(|errors| {
+                next_poll_delay(Duration::from_secs(5), Duration::from_secs(30), errors).as_secs()
+            })
+            .collect();
+        assert_eq!(delays, [5, 10, 20, 30, 30, 30]);
+        // No overflow however long the speaker stays away.
+        assert_eq!(
+            next_poll_delay(Duration::from_secs(5), Duration::from_secs(30), u32::MAX),
+            Duration::from_secs(30)
+        );
+        // A cap below the interval never makes a failing task poll faster.
+        assert_eq!(
+            next_poll_delay(Duration::from_secs(5), Duration::from_secs(1), 3),
+            Duration::from_secs(5)
+        );
+    }
+
+    /// A polling task must keep retrying through any run of failures. It used to
+    /// stop for good after five in a row, leaving its registration with no event
+    /// source until the process restarted; a speaker that rebooted or was briefly
+    /// unplugged never updated again.
+    #[tokio::test]
+    async fn test_polling_survives_a_long_run_of_failures() {
+        const FAILURES: u32 = 8;
+        let polls = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&polls);
+        let poller = DeviceStatePoller::Fake(Box::new(move || {
+            let n = counter.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move {
+                if n < FAILURES {
+                    Err(PollingError::Network("speaker unreachable".into()))
+                } else {
+                    Ok(EventData::GroupManagement(GroupManagementState {
+                        group_coordinator_is_local: None,
+                        local_group_uuid: None,
+                        reset_volume_after: None,
+                        virtual_line_in_group_id: None,
+                        volume_av_transport_uri: None,
+                    }))
+                }
+            })
+        }));
+        let (event_sender, mut events) = mpsc::unbounded_channel();
+        let task = PollingTask::start(
+            RegistrationId::new(1),
+            SpeakerServicePair::new("203.0.113.71".parse().unwrap(), Service::GroupManagement),
+            Duration::from_millis(1),
+            Duration::from_millis(5),
+            Arc::new(poller),
+            event_sender,
+        );
+
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("the task gave up instead of retrying until the speaker answered")
+            .expect("polling event");
+        task.shutdown().await.unwrap();
+        assert!(matches!(event.event_data, EventData::GroupManagement(_)));
+        assert_eq!(polls.load(Ordering::Relaxed), FAILURES + 1);
     }
 }
