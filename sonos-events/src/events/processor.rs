@@ -181,7 +181,7 @@ impl EventProcessor {
 ///
 /// Each match arm downcasts the type-erased event and calls `into_state()`
 /// to produce the canonical State type used by EventData.
-fn convert_api_event_data(
+pub(crate) fn convert_api_event_data(
     service: sonos_api::Service,
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
 ) -> EventProcessingResult<EventData> {

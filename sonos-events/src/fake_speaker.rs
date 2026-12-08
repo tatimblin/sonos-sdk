@@ -2,9 +2,10 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// How the fake speaker answers a RENEW (a SUBSCRIBE carrying a `SID`).
 #[derive(Clone, Copy)]
@@ -17,102 +18,102 @@ pub(crate) enum RenewReply {
     ServerError,
 }
 
-/// A scripted speaker on `127.0.0.1:1400`, answering one GENA request per connection.
+/// What the fake speaker does, beyond answering.
+pub(crate) struct Script {
+    /// SIDs handed out by successive SUBSCRIBEs. Once they run out, a SUBSCRIBE gets a
+    /// `500`, logged as `"SUBSCRIBE UNSCRIPTED"`.
+    pub(crate) sids: Vec<&'static str>,
+    /// The grant for the first SUBSCRIBE; later ones get 1800 s.
+    pub(crate) first_grant: u32,
+    pub(crate) renew: RenewReply,
+    /// The first this-many SUBSCRIBEs get a `500`, logged as `"SUBSCRIBE REFUSED"`,
+    /// before any SID is handed out.
+    pub(crate) refuse_subscribes: usize,
+    /// Requests whose path contains this are accepted and never answered until
+    /// [`FakeSpeaker::release`] or drop, logged as `"STALLED <path>"`. `""` stalls
+    /// everything.
+    pub(crate) stall: Option<&'static str>,
+}
+
+impl Script {
+    /// Answers SUBSCRIBEs with `sids`, the first granted `first_grant` seconds, and
+    /// RENEWs per `renew`.
+    pub(crate) fn new(sids: &[&'static str], first_grant: u32, renew: RenewReply) -> Self {
+        Self {
+            sids: sids.to_vec(),
+            first_grant,
+            renew,
+            refuse_subscribes: 0,
+            stall: None,
+        }
+    }
+}
+
+struct State {
+    sids: VecDeque<String>,
+    granted: u32,
+    renew: RenewReply,
+    refuse_subscribes: usize,
+}
+
+/// Released stalls, shared with every connection thread.
+type Gate = Arc<(Mutex<bool>, Condvar)>;
+
+/// A scripted speaker on `127.0.0.1:1400`. Each connection is served on its own thread,
+/// so a stalled request holds up nothing else.
 ///
-/// A SUBSCRIBE without a `SID` header gets the next SID from `sids` (or, once they run out,
-/// a `500` logged as `"SUBSCRIBE UNSCRIPTED"`); the first is granted
-/// `first_grant` seconds and any later one 1800. A RENEW is answered per [`RenewReply`].
-/// An UNSUBSCRIBE gets `200`. Each request is logged as `"METHOD sid"` with the time it
-/// arrived.
+/// A SUBSCRIBE without a `SID` header gets the next SID from the script; a RENEW (with
+/// a `SID`) is answered per [`RenewReply`]; an UNSUBSCRIBE gets `200`. Each request is
+/// logged as `"METHOD sid"` with the time it arrived.
 pub(crate) struct FakeSpeaker {
     log: Arc<Mutex<Vec<(Instant, String)>>>,
     /// The `CALLBACK` URL of the latest SUBSCRIBE that carried one.
     callback: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
+    gate: Gate,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeSpeaker {
     /// `None` when port 1400 is taken, in which case the caller skips. Callers hold
     /// `crate::SPEAKER_PORT_LOCK`.
-    pub(crate) fn bind(sids: &[&str], first_grant: u32, renew: RenewReply) -> Option<Self> {
+    pub(crate) fn bind(sids: &[&'static str], first_grant: u32, renew: RenewReply) -> Option<Self> {
+        Self::bind_script(Script::new(sids, first_grant, renew))
+    }
+
+    /// As [`bind`](Self::bind), with the full [`Script`].
+    pub(crate) fn bind_script(script: Script) -> Option<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:1400").ok()?;
         let log = Arc::new(Mutex::new(Vec::new()));
         let callback = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
-        let mut sids: VecDeque<String> = sids.iter().map(|s| s.to_string()).collect();
-        let mut granted = first_grant;
+        let gate: Gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let state = Arc::new(Mutex::new(State {
+            sids: script.sids.iter().map(|s| s.to_string()).collect(),
+            granted: script.first_grant,
+            renew: script.renew,
+            refuse_subscribes: script.refuse_subscribes,
+        }));
+        let stall = script.stall;
 
         let thread = std::thread::spawn({
             let log = Arc::clone(&log);
             let callback = Arc::clone(&callback);
             let stop = Arc::clone(&stop);
+            let gate = Arc::clone(&gate);
             move || {
                 for stream in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
-                    let Ok(mut stream) = stream else { continue };
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let mut method = String::new();
-                    let mut sid = None;
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                        let trimmed = line.trim_end();
-                        if trimmed.is_empty() {
-                            break;
-                        }
-                        if method.is_empty() {
-                            method = trimmed.split(' ').next().unwrap_or("").to_string();
-                        } else if let Some((name, value)) = trimmed.split_once(':') {
-                            if name.eq_ignore_ascii_case("SID") {
-                                sid = Some(value.trim().to_string());
-                            } else if name.eq_ignore_ascii_case("CALLBACK") {
-                                let url =
-                                    value.trim().trim_start_matches('<').trim_end_matches('>');
-                                *callback.lock().unwrap() = Some(url.to_string());
-                            }
-                        }
-                        line.clear();
-                    }
-
-                    let response = match (method.as_str(), &sid, renew) {
-                        ("SUBSCRIBE", None, _) if sids.is_empty() => {
-                            // Answered and logged rather than panicking, so a test that
-                            // counts requests sees an unexpected SUBSCRIBE instead of a
-                            // silently dead speaker thread.
-                            sid = Some("UNSCRIPTED".into());
-                            "HTTP/1.1 500 Internal Server Error\r\n".into()
-                        }
-                        ("SUBSCRIBE", None, _) => {
-                            let new_sid = sids.pop_front().expect("checked non-empty above");
-                            let response = format!(
-                                "HTTP/1.1 200 OK\r\nSID: {new_sid}\r\n\
-                                 TIMEOUT: Second-{granted}\r\n"
-                            );
-                            granted = 1800;
-                            sid = Some(new_sid);
-                            response
-                        }
-                        ("SUBSCRIBE", Some(_), RenewReply::PreconditionFailed) => {
-                            "HTTP/1.1 412 Precondition Failed\r\n".into()
-                        }
-                        ("SUBSCRIBE", Some(_), RenewReply::ServerError) => {
-                            "HTTP/1.1 500 Internal Server Error\r\n".into()
-                        }
-                        ("SUBSCRIBE", Some(sid), RenewReply::Grant(secs)) => {
-                            format!("HTTP/1.1 200 OK\r\nSID: {sid}\r\nTIMEOUT: Second-{secs}\r\n")
-                        }
-                        _ => "HTTP/1.1 200 OK\r\n".into(),
-                    };
-                    log.lock().unwrap().push((
-                        Instant::now(),
-                        format!("{method} {}", sid.as_deref().unwrap_or("-")),
-                    ));
-                    let _ = stream.write_all(
-                        format!("{response}Content-Length: 0\r\nConnection: close\r\n\r\n")
-                            .as_bytes(),
-                    );
+                    let Ok(stream) = stream else { continue };
+                    let log = Arc::clone(&log);
+                    let callback = Arc::clone(&callback);
+                    let gate = Arc::clone(&gate);
+                    let state = Arc::clone(&state);
+                    std::thread::spawn(move || {
+                        serve(stream, stall, &state, &log, &callback, &gate);
+                    });
                 }
             }
         });
@@ -121,6 +122,7 @@ impl FakeSpeaker {
             log,
             callback,
             stop,
+            gate,
             thread: Some(thread),
         })
     }
@@ -140,13 +142,125 @@ impl FakeSpeaker {
     pub(crate) fn timed_requests(&self) -> Vec<(Instant, String)> {
         self.log.lock().unwrap().clone()
     }
+
+    /// Wait until a request matching `pred` has arrived, for up to `within`.
+    pub(crate) async fn wait_for(&self, within: Duration, pred: impl Fn(&str) -> bool) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if self.requests().iter().any(|r| pred(r)) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        false
+    }
+
+    /// Let stalled requests go: their connections close unanswered.
+    pub(crate) fn release(&self) {
+        let (released, wake) = &*self.gate;
+        *released.lock().unwrap() = true;
+        wake.notify_all();
+    }
+}
+
+fn serve(
+    mut stream: TcpStream,
+    stall: Option<&'static str>,
+    state: &Mutex<State>,
+    log: &Mutex<Vec<(Instant, String)>>,
+    callback: &Mutex<Option<String>>,
+    gate: &Gate,
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut method = String::new();
+    let mut path = String::new();
+    let mut sid = None;
+    let mut line = String::new();
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        if method.is_empty() {
+            let mut parts = trimmed.split(' ');
+            method = parts.next().unwrap_or("").to_string();
+            path = parts.next().unwrap_or("").to_string();
+        } else if let Some((name, value)) = trimmed.split_once(':') {
+            if name.eq_ignore_ascii_case("SID") {
+                sid = Some(value.trim().to_string());
+            } else if name.eq_ignore_ascii_case("CALLBACK") {
+                let url = value.trim().trim_start_matches('<').trim_end_matches('>');
+                *callback.lock().unwrap() = Some(url.to_string());
+            }
+        }
+        line.clear();
+    }
+
+    if stall.is_some_and(|stalled| path.contains(stalled)) {
+        log.lock()
+            .unwrap()
+            .push((Instant::now(), format!("STALLED {path}")));
+        // Hold the connection open, unanswered, until released. Dropping it then hands
+        // the client an immediate EOF, so a test need not wait out the read timeout.
+        let (released, wake) = &**gate;
+        let mut released = released.lock().unwrap();
+        while !*released {
+            released = wake.wait(released).unwrap();
+        }
+        return;
+    }
+
+    let response = {
+        let mut state = state.lock().unwrap();
+        match (method.as_str(), &sid, state.renew) {
+            ("SUBSCRIBE", None, _) if state.refuse_subscribes > 0 => {
+                state.refuse_subscribes -= 1;
+                sid = Some("REFUSED".into());
+                "HTTP/1.1 500 Internal Server Error\r\n".into()
+            }
+            ("SUBSCRIBE", None, _) => match state.sids.pop_front() {
+                // Answered and logged rather than panicking, so a test that counts
+                // requests sees an unexpected SUBSCRIBE instead of a dead thread.
+                None => {
+                    sid = Some("UNSCRIPTED".into());
+                    "HTTP/1.1 500 Internal Server Error\r\n".into()
+                }
+                Some(new_sid) => {
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nSID: {new_sid}\r\nTIMEOUT: Second-{}\r\n",
+                        state.granted
+                    );
+                    state.granted = 1800;
+                    sid = Some(new_sid);
+                    response
+                }
+            },
+            ("SUBSCRIBE", Some(_), RenewReply::PreconditionFailed) => {
+                "HTTP/1.1 412 Precondition Failed\r\n".into()
+            }
+            ("SUBSCRIBE", Some(_), RenewReply::ServerError) => {
+                "HTTP/1.1 500 Internal Server Error\r\n".into()
+            }
+            ("SUBSCRIBE", Some(sid), RenewReply::Grant(secs)) => {
+                format!("HTTP/1.1 200 OK\r\nSID: {sid}\r\nTIMEOUT: Second-{secs}\r\n")
+            }
+            _ => "HTTP/1.1 200 OK\r\n".into(),
+        }
+    };
+    log.lock().unwrap().push((
+        Instant::now(),
+        format!("{method} {}", sid.as_deref().unwrap_or("-")),
+    ));
+    let _ = stream
+        .write_all(format!("{response}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
 }
 
 impl Drop for FakeSpeaker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.release();
         // Wake the blocked `accept` so the thread sees the flag.
-        let _ = std::net::TcpStream::connect("127.0.0.1:1400");
+        let _ = TcpStream::connect("127.0.0.1:1400");
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
