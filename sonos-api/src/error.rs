@@ -44,13 +44,6 @@ pub enum ApiError {
     /// This covers subscription failures, renewal failures, expired subscriptions, etc.
     #[error("Subscription error: {0}")]
     SubscriptionError(String),
-
-    /// Device operation error
-    ///
-    /// This error covers device-specific issues like not being a group coordinator,
-    /// unsupported operations, or invalid device states.
-    #[error("Device error: {0}")]
-    DeviceError(String),
 }
 
 impl ApiError {
@@ -100,9 +93,6 @@ impl From<crate::operation::ValidationError> for ApiError {
             crate::operation::ValidationError::Custom { parameter, message } => {
                 ApiError::InvalidParameter(format!("Parameter '{parameter}': {message}"))
             }
-            crate::operation::ValidationError::MissingParameter { parameter } => {
-                ApiError::InvalidParameter(format!("Required parameter '{parameter}' is missing"))
-            }
         }
     }
 }
@@ -129,7 +119,10 @@ mod tests {
         let api_error: ApiError = soap_error.into();
         assert!(matches!(api_error, ApiError::ParseError(_)));
 
-        let soap_error = SoapError::fault(500);
+        let soap_error = SoapError::Fault {
+            code: 500,
+            description: None,
+        };
         let api_error: ApiError = soap_error.into();
         assert!(matches!(api_error, ApiError::SoapFault(500)));
 

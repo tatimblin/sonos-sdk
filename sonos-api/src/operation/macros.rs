@@ -23,7 +23,6 @@
 ///     parse: |_xml| Ok(()),
 /// }
 /// ```
-#[macro_export]
 macro_rules! define_upnp_operation {
     (
         operation: $op_struct:ident,
@@ -36,7 +35,7 @@ macro_rules! define_upnp_operation {
         payload: |$req_param:ident| $payload_expr:expr,
         parse: |$xml_param:ident| $parse_expr:expr $(,)?
     ) => {
-        paste! {
+        ::paste::paste! {
             #[derive(serde::Serialize, Clone, Debug, PartialEq)]
             pub struct [<$op_struct Request>] {
                 $(pub $field: $field_type,)*
@@ -136,7 +135,6 @@ macro_rules! define_upnp_operation {
 /// When present, `request_xml_mapping:` must list every request field (enforced by an
 /// exhaustive destructuring of the generated request struct) and its order determines
 /// the order arguments are written to the SOAP body.
-#[macro_export]
 macro_rules! define_operation_with_response {
     // Variant with explicit request element names.
     (
@@ -156,7 +154,7 @@ macro_rules! define_operation_with_response {
             $($xml_field:ident: $xml_path:literal),* $(,)?
         } $(,)?
     ) => {
-        paste! {
+        ::paste::paste! {
             #[derive(serde::Serialize, Clone, Debug, PartialEq)]
             pub struct [<$op_struct Request>] {
                 $(pub $field: $field_type,)*
@@ -229,7 +227,7 @@ macro_rules! define_operation_with_response {
             $($xml_field:ident: $xml_path:literal),* $(,)?
         } $(,)?
     ) => {
-        paste! {
+        ::paste::paste! {
             #[derive(serde::Serialize, Clone, Debug, PartialEq)]
             pub struct [<$op_struct Request>] {
                 $(pub $field: $field_type,)*
@@ -293,14 +291,5 @@ macro_rules! define_operation_with_response {
     };
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_macro_compilation() {
-        // Test that our macros compile without errors
-        // This is mainly a compilation test to ensure the macro syntax is correct
-
-        // Note: Actual usage tests would go in the services modules where the macros are used
-        // since we can't easily test macro expansion here without a more complex test setup
-    }
-}
+pub(crate) use define_operation_with_response;
+pub(crate) use define_upnp_operation;

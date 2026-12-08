@@ -1,57 +1,21 @@
-//! Event handling framework for Sonos UPnP services
+//! Event parsing for Sonos UPnP services
 //!
-//! This module provides a comprehensive event handling system that consolidates
-//! event processing logic from across the Sonos SDK. Each service handles its
-//! own event types and parsing logic, while this framework provides common
-//! infrastructure for event processing, routing, and management.
+//! Each service module (av_transport, rendering_control, etc.) defines its own
+//! event type with a `from_xml` constructor and an `into_state` conversion in an
+//! `events` submodule. [`EventProcessor`] dispatches a notification body to the
+//! right one when the service is only known at runtime.
 //!
-//! # Architecture
-//!
-//! - **Service-specific events**: Each service module (av_transport, rendering_control, etc.)
-//!   defines its own event types and parsing logic in an `events` submodule
-//! - **Common framework**: This module provides generic event processing infrastructure
-//! - **Type safety**: Events are strongly typed per service while maintaining flexibility
-//!
-//! # Usage
-//!
-//! ## Service-specific event handling
-//! ```rust,ignore
-//! use sonos_api::services::av_transport;
-//! use sonos_api::events::EventSource;
-//!
-//! // Parse an AVTransport event
-//! let parser = av_transport::events::AVTransportEventParser;
-//! let event_data = parser.parse_upnp_event(xml_content)?;
-//!
-//! // Create enriched event
-//! let enriched = av_transport::events::create_enriched_event(
-//!     speaker_ip,
-//!     EventSource::UPnPNotification { subscription_id: "uuid:123".to_string() },
-//!     event_data
-//! );
-//! ```
-//!
-//! ## Generic event processing
 //! ```rust,ignore
 //! use sonos_api::{events::EventProcessor, Service};
 //!
-//! // Dispatches on the service; no parser registration needed
 //! let processor = EventProcessor::new();
-//! let enriched = processor.process_upnp_event(
-//!     speaker_ip,
-//!     Service::AVTransport,
-//!     "uuid:123".to_string(),
-//!     xml_content,
-//! )?;
+//! let event = processor.process_upnp_event(Service::AVTransport, xml_content)?;
+//! let event = event
+//!     .downcast::<sonos_api::services::av_transport::AVTransportEvent>()
+//!     .expect("AVTransport parses to AVTransportEvent");
 //! ```
 
-pub mod processor;
-pub mod types;
-pub mod xml_utils;
+mod processor;
+pub(crate) mod xml_utils;
 
-// Re-export common types for convenience
 pub use processor::EventProcessor;
-pub use types::{EnrichedEvent, EventParser, EventParserDyn, EventParserRegistry, EventSource};
-pub use xml_utils::{
-    deserialize_nested, parse, DidlItem, DidlLite, DidlResource, NestedAttribute, ValueAttribute,
-};

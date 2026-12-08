@@ -65,12 +65,7 @@ pub struct AVTransportState {
 /// Calls GetTransportInfo (required), GetPositionInfo, GetTransportSettings,
 /// GetCrossfadeMode and GetMediaInfo (optional — fall back to None on failure).
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
-    let transport = client.execute_enhanced(
-        ip,
-        super::get_transport_info_operation()
-            .build()
-            .map_err(|e| crate::ApiError::ParseError(e.to_string()))?,
-    )?;
+    let transport = client.execute_enhanced(ip, super::get_transport_info_operation().build()?)?;
 
     let position =
         crate::services::poll_optional(client, ip, super::get_position_info_operation().build());

@@ -127,20 +127,4 @@ mod scope_tests {
             ServiceScope::PerCoordinator
         );
     }
-
-    #[test]
-    fn test_all_services_have_scope() {
-        // Ensure new services added to enum get scope assignments
-        let services = [
-            Service::AVTransport,
-            Service::RenderingControl,
-            Service::GroupRenderingControl,
-            Service::ZoneGroupTopology,
-            Service::GroupManagement,
-        ];
-
-        for service in services {
-            let _scope = service.scope(); // Should not panic
-        }
-    }
 }

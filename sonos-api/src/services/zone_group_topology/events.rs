@@ -4,10 +4,9 @@
 //! replicating exactly what Sonos produces for sonos-stream consumption.
 
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 
-use crate::events::{xml_utils, EnrichedEvent, EventParser, EventSource};
-use crate::{ApiError, Result, Service};
+use crate::events::xml_utils;
+use crate::{ApiError, Result};
 
 /// Minimal ZoneGroupTopology event - direct serde mapping from UPnP event XML
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,13 +273,7 @@ impl ZoneGroupTopologyEvent {
     pub fn into_state(&self) -> super::state::ZoneGroupTopologyState {
         super::state::ZoneGroupTopologyState {
             zone_groups: self.zone_groups(),
-            vanished_devices: self.vanished_devices(),
         }
-    }
-
-    /// Get vanished devices from the topology event
-    pub fn vanished_devices(&self) -> Vec<String> {
-        Vec::new() // Simplified for now
     }
 
     /// Parse from UPnP event XML using serde
@@ -293,60 +286,9 @@ impl ZoneGroupTopologyEvent {
     }
 }
 
-/// Minimal parser implementation
-pub struct ZoneGroupTopologyEventParser;
-
-impl EventParser for ZoneGroupTopologyEventParser {
-    type EventData = ZoneGroupTopologyEvent;
-
-    fn parse_upnp_event(&self, xml: &str) -> Result<Self::EventData> {
-        ZoneGroupTopologyEvent::from_xml(xml)
-    }
-
-    fn service_type(&self) -> Service {
-        Service::ZoneGroupTopology
-    }
-}
-
-/// Create enriched event for sonos-stream integration
-pub fn create_enriched_event(
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: ZoneGroupTopologyEvent,
-) -> EnrichedEvent<ZoneGroupTopologyEvent> {
-    EnrichedEvent::new(
-        speaker_ip,
-        Service::ZoneGroupTopology,
-        event_source,
-        event_data,
-    )
-}
-
-/// Create enriched event with registration ID
-pub fn create_enriched_event_with_registration_id(
-    registration_id: u64,
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: ZoneGroupTopologyEvent,
-) -> EnrichedEvent<ZoneGroupTopologyEvent> {
-    EnrichedEvent::with_registration_id(
-        registration_id,
-        speaker_ip,
-        Service::ZoneGroupTopology,
-        event_source,
-        event_data,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_zone_group_topology_parser_service_type() {
-        let parser = ZoneGroupTopologyEventParser;
-        assert_eq!(parser.service_type(), Service::ZoneGroupTopology);
-    }
 
     #[test]
     fn test_zone_group_topology_event_creation() {
@@ -391,42 +333,6 @@ mod tests {
         let zone_groups = event.zone_groups();
         assert_eq!(zone_groups.len(), 1);
         assert_eq!(zone_groups[0].coordinator, "RINCON_123456789");
-    }
-
-    #[test]
-    fn test_enriched_event_creation() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = ZoneGroupTopologyEvent {
-            properties: vec![ZoneGroupTopologyProperty {
-                zone_group_state: None,
-            }],
-        };
-
-        let enriched = create_enriched_event(ip, source, event_data);
-
-        assert_eq!(enriched.speaker_ip, ip);
-        assert_eq!(enriched.service, Service::ZoneGroupTopology);
-        assert!(enriched.registration_id.is_none());
-    }
-
-    #[test]
-    fn test_enriched_event_with_registration_id() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = ZoneGroupTopologyEvent {
-            properties: vec![ZoneGroupTopologyProperty {
-                zone_group_state: None,
-            }],
-        };
-
-        let enriched = create_enriched_event_with_registration_id(42, ip, source, event_data);
-
-        assert_eq!(enriched.registration_id, Some(42));
     }
 }
 #[cfg(test)]

@@ -4,8 +4,8 @@
 //! It tracks which speakers are grouped together, coordinator relationships,
 //! and network topology information.
 
-use crate::{define_operation_with_response, Validate};
-use paste::paste;
+use crate::operation::define_operation_with_response;
+use crate::Validate;
 
 // Get the current zone group topology
 define_operation_with_response! {
@@ -69,22 +69,11 @@ mod tests {
     #[test]
     fn test_get_zone_group_state_operation() {
         let op = get_zone_group_state_operation().build().unwrap();
-        assert_eq!(op.metadata().action, "GetZoneGroupState");
+        assert_eq!(op.action(), "GetZoneGroupState");
     }
 
     #[test]
     fn test_service_constant() {
         assert_eq!(SERVICE, crate::Service::ZoneGroupTopology);
-    }
-
-    #[test]
-    fn test_subscription_helpers() {
-        let client = crate::SonosClient::new();
-
-        // Test that functions exist with correct signatures
-        let _subscribe_fn = || subscribe(&client, "192.168.1.100", "http://callback.url");
-
-        let _subscribe_timeout_fn =
-            || subscribe_with_timeout(&client, "192.168.1.100", "http://callback.url", 3600);
     }
 }

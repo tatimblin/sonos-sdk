@@ -77,9 +77,7 @@ pub struct HomeTheaterState {
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlState> {
     let volume = client.execute_enhanced(
         ip,
-        super::get_volume_operation("Master".to_string())
-            .build()
-            .map_err(|e| crate::ApiError::ParseError(e.to_string()))?,
+        super::get_volume_operation("Master".to_string()).build()?,
     )?;
 
     let mute = crate::services::poll_optional(

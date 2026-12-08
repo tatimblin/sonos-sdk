@@ -4,10 +4,8 @@
 //! replicating exactly what Sonos produces for sonos-stream consumption.
 
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 
-use crate::events::{EnrichedEvent, EventParser, EventSource};
-use crate::{ApiError, Result, Service};
+use crate::{ApiError, Result};
 
 /// GroupManagement event - direct serde mapping from UPnP event XML
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,60 +96,9 @@ impl GroupManagementEvent {
     }
 }
 
-/// Parser implementation for GroupManagement events
-pub struct GroupManagementEventParser;
-
-impl EventParser for GroupManagementEventParser {
-    type EventData = GroupManagementEvent;
-
-    fn parse_upnp_event(&self, xml: &str) -> Result<Self::EventData> {
-        GroupManagementEvent::from_xml(xml)
-    }
-
-    fn service_type(&self) -> Service {
-        Service::GroupManagement
-    }
-}
-
-/// Create enriched event for sonos-stream integration
-pub fn create_enriched_event(
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: GroupManagementEvent,
-) -> EnrichedEvent<GroupManagementEvent> {
-    EnrichedEvent::new(
-        speaker_ip,
-        Service::GroupManagement,
-        event_source,
-        event_data,
-    )
-}
-
-/// Create enriched event with registration ID
-pub fn create_enriched_event_with_registration_id(
-    registration_id: u64,
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: GroupManagementEvent,
-) -> EnrichedEvent<GroupManagementEvent> {
-    EnrichedEvent::with_registration_id(
-        registration_id,
-        speaker_ip,
-        Service::GroupManagement,
-        event_source,
-        event_data,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_group_management_parser_service_type() {
-        let parser = GroupManagementEventParser;
-        assert_eq!(parser.service_type(), Service::GroupManagement);
-    }
 
     #[test]
     fn test_group_management_event_creation() {
@@ -219,50 +166,6 @@ mod tests {
 
         assert_eq!(event.group_coordinator_is_local(), Some(true));
         assert_eq!(event.reset_volume_after(), Some(true));
-    }
-
-    #[test]
-    fn test_enriched_event_creation() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = GroupManagementEvent {
-            properties: vec![GroupManagementProperty {
-                group_coordinator_is_local: Some("1".to_string()),
-                local_group_uuid: None,
-                reset_volume_after: None,
-                virtual_line_in_group_id: None,
-                volume_av_transport_uri: None,
-            }],
-        };
-
-        let enriched = create_enriched_event(ip, source, event_data);
-
-        assert_eq!(enriched.speaker_ip, ip);
-        assert_eq!(enriched.service, Service::GroupManagement);
-        assert!(enriched.registration_id.is_none());
-    }
-
-    #[test]
-    fn test_enriched_event_with_registration_id() {
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let source = EventSource::UPnPNotification {
-            subscription_id: "uuid:123".to_string(),
-        };
-        let event_data = GroupManagementEvent {
-            properties: vec![GroupManagementProperty {
-                group_coordinator_is_local: None,
-                local_group_uuid: None,
-                reset_volume_after: None,
-                virtual_line_in_group_id: None,
-                volume_av_transport_uri: None,
-            }],
-        };
-
-        let enriched = create_enriched_event_with_registration_id(42, ip, source, event_data);
-
-        assert_eq!(enriched.registration_id, Some(42));
     }
 
     #[test]

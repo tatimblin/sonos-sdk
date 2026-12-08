@@ -9,9 +9,9 @@
 //! - `report_track_buffering_result` - Report track buffering status
 //! - `set_source_area_ids` - Set source area identifiers
 
+use crate::operation::define_upnp_operation;
 use crate::operation::{parse_sonos_bool, response_string};
-use crate::{define_upnp_operation, Validate};
-use paste::paste;
+use crate::Validate;
 use serde::{Deserialize, Serialize};
 
 // =============================================================================
@@ -185,8 +185,7 @@ mod tests {
             .unwrap();
         assert_eq!(op.request().member_id, "RINCON_123");
         assert_eq!(op.request().boot_seq, 42);
-        assert_eq!(op.metadata().action, "AddMember");
-        assert_eq!(op.metadata().service, "GroupManagement");
+        assert_eq!(op.action(), "AddMember");
     }
 
     #[test]
@@ -254,8 +253,7 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(op.request().member_id, "RINCON_456");
-        assert_eq!(op.metadata().action, "RemoveMember");
-        assert_eq!(op.metadata().service, "GroupManagement");
+        assert_eq!(op.action(), "RemoveMember");
     }
 
     #[test]
@@ -278,8 +276,7 @@ mod tests {
             .unwrap();
         assert_eq!(op.request().member_id, "RINCON_789");
         assert_eq!(op.request().result_code, 0);
-        assert_eq!(op.metadata().action, "ReportTrackBufferingResult");
-        assert_eq!(op.metadata().service, "GroupManagement");
+        assert_eq!(op.action(), "ReportTrackBufferingResult");
     }
 
     #[test]
@@ -302,8 +299,7 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(op.request().desired_source_area_ids, "area1,area2");
-        assert_eq!(op.metadata().action, "SetSourceAreaIds");
-        assert_eq!(op.metadata().service, "GroupManagement");
+        assert_eq!(op.action(), "SetSourceAreaIds");
     }
 
     #[test]

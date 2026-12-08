@@ -2,16 +2,16 @@
 //!
 //! This module provides the core framework for UPnP operations with advanced features:
 //! - Operations built once and executed with `SonosClient::execute_enhanced`
-//! - Dual validation strategy (boundary vs comprehensive)
+//! - Request validation before any network traffic
 //! - Fluent builder pattern for operation construction
 //! - Strong type safety with minimal boilerplate
 
 mod builder;
-pub mod macros;
+mod macros;
 
 pub use builder::*;
+pub(crate) use macros::{define_operation_with_response, define_upnp_operation};
 
-// Legacy SonosOperation trait for backward compatibility
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
@@ -19,51 +19,6 @@ use std::str::FromStr;
 
 use crate::error::ApiError;
 use crate::service::Service;
-
-/// Base trait for all Sonos API operations (LEGACY)
-///
-/// This trait defines the common interface that all Sonos UPnP operations must implement.
-/// It provides type safety through associated types and ensures consistent patterns
-/// for request/response handling across all operations.
-///
-/// **Note**: This is the legacy trait. New code should use `UPnPOperation` instead.
-pub trait SonosOperation {
-    /// The request type for this operation, must be serializable
-    type Request: Serialize;
-
-    /// The response type for this operation, must be deserializable
-    type Response: for<'de> Deserialize<'de>;
-
-    /// The UPnP service this operation belongs to
-    const SERVICE: Service;
-
-    /// The SOAP action name for this operation
-    const ACTION: &'static str;
-
-    /// Build the SOAP payload from the request data
-    ///
-    /// This method should construct the XML payload that goes inside the SOAP envelope.
-    /// The payload should contain all the parameters needed for the UPnP action.
-    ///
-    /// # Arguments
-    /// * `request` - The typed request data
-    ///
-    /// # Returns
-    /// A string containing the XML payload (without SOAP envelope)
-    fn build_payload(request: &Self::Request) -> String;
-
-    /// Parse the SOAP response XML into the typed response
-    ///
-    /// This method extracts the relevant data from the SOAP response XML and
-    /// converts it into the strongly-typed response structure.
-    ///
-    /// # Arguments
-    /// * `xml` - The raw SOAP response body
-    ///
-    /// # Returns
-    /// The typed response data or an error if parsing fails
-    fn parse_response(xml: &str) -> Result<Self::Response, ApiError>;
-}
 
 /// Validation error types
 #[derive(Debug, thiserror::Error)]
@@ -82,9 +37,6 @@ pub enum ValidationError {
         value: String,
         reason: String,
     },
-
-    #[error("Required parameter '{parameter}' is missing")]
-    MissingParameter { parameter: String },
 
     #[error("Parameter '{parameter}' failed validation: {message}")]
     Custom { parameter: String, message: String },
@@ -145,10 +97,9 @@ pub trait Validate {
 
 /// Enhanced UPnP operation trait
 ///
-/// This trait extends the original SonosOperation concept with:
-/// - Validation: flexible validation strategy with boundary and comprehensive levels
-/// - Metadata: operations can declare dependencies (recorded in `OperationMetadata`)
-///   and batch compatibility; nothing in this crate schedules on either yet
+/// Every operation declares its service, action, payload builder and response
+/// parser. `build_payload` validates the request first, so an invalid request
+/// fails without a network round trip.
 pub trait UPnPOperation {
     /// The request type for this operation, must be serializable and validatable
     type Request: Serialize + Validate;
@@ -185,53 +136,6 @@ pub trait UPnPOperation {
     /// # Returns
     /// The typed response data or an error if parsing fails
     fn parse_response(xml: &str) -> Result<Self::Response, ApiError>;
-
-    /// Get the list of operations this operation depends on
-    ///
-    /// Recorded in `OperationMetadata`. No executor in this crate orders
-    /// operations by it.
-    ///
-    /// # Returns
-    /// A slice of action names that must be executed before this operation
-    fn dependencies() -> &'static [&'static str] {
-        &[]
-    }
-
-    /// Check if this operation can be batched with another operation
-    ///
-    /// Some operations may have conflicts or dependencies that prevent
-    /// them from being executed in parallel.
-    ///
-    /// # Type Parameters
-    /// * `T` - Another UPnP operation type to check compatibility with
-    ///
-    /// # Returns
-    /// True if the operations can be safely executed in parallel
-    fn can_batch_with<T: UPnPOperation>() -> bool {
-        true // Default: most operations can be batched
-    }
-
-    /// Get human-readable operation metadata
-    ///
-    /// This is useful for debugging, logging, and SDK development
-    fn metadata() -> OperationMetadata {
-        OperationMetadata {
-            service: Self::SERVICE.name(),
-            action: Self::ACTION,
-            dependencies: Self::dependencies(),
-        }
-    }
-}
-
-/// Metadata about a UPnP operation
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OperationMetadata {
-    /// The service name (e.g., "AVTransport")
-    pub service: &'static str,
-    /// The action name (e.g., "Play")
-    pub action: &'static str,
-    /// List of operations this operation depends on
-    pub dependencies: &'static [&'static str],
 }
 
 /// Read the text content of a named argument out of a SOAP response body.
@@ -312,7 +216,7 @@ pub fn response_text(xml: &str, name: &str) -> Option<String> {
 /// This is the exact behavior of the old
 /// `get_child(..).get_text().parse().ok().unwrap_or_default()` chain that every
 /// macro-generated `parse_response` used, kept in one place.
-pub fn response_field<T: FromStr + Default>(xml: &str, name: &str) -> T {
+pub(crate) fn response_field<T: FromStr + Default>(xml: &str, name: &str) -> T {
     response_text(xml, name)
         .and_then(|s| s.parse().ok())
         .unwrap_or_default()
@@ -347,7 +251,7 @@ pub fn parse_sonos_bool(xml: &str, name: &str) -> bool {
 /// the numeric-reference arms inside quick-xml's shared `_escape` helper (which exist
 /// for `xs:list` delimiters) are unreachable from here. That matters because SOAP
 /// payloads carry track titles and URIs where `&#32;` would corrupt the value.
-pub fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
     quick_xml::escape::escape(s).into_owned()
 }
 
@@ -355,7 +259,7 @@ pub fn xml_escape(s: &str) -> String {
 ///
 /// Used by `define_operation_with_response!` to derive the UPnP element name for
 /// single-word request arguments (`channel` -> `Channel`).
-pub fn capitalize_first(s: &str) -> String {
+pub(crate) fn capitalize_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
         None => String::new(),
@@ -376,7 +280,7 @@ pub fn capitalize_first(s: &str) -> String {
 /// # Panics
 ///
 /// Panics (at compile time, when used in a `const` context) if `name` contains `_`.
-pub const fn assert_derivable_arg_name(name: &str) {
+pub(crate) const fn assert_derivable_arg_name(name: &str) {
     let bytes = name.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

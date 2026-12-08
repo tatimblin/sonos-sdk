@@ -20,7 +20,7 @@
 //!
 //! // Volume
 //! let op = rendering_control::set_volume("Master".to_string(), 75).build()?;
-//! client.execute("192.168.1.100", op)?;
+//! client.execute_enhanced("192.168.1.100", op)?;
 //!
 //! // Mute
 //! let op = rendering_control::get_mute("Master".to_string()).build()?;
@@ -29,7 +29,7 @@
 //!
 //! // Bass / Treble
 //! let op = rendering_control::set_bass(5).build()?;
-//! client.execute("192.168.1.100", op)?;
+//! client.execute_enhanced("192.168.1.100", op)?;
 //! ```
 //!
 //! # Event Subscriptions
@@ -39,12 +39,9 @@
 //!
 //! # Event Handling
 //! ```rust,ignore
-//! use sonos_api::services::rendering_control::events::{RenderingControlEventParser, create_enriched_event};
-//! use sonos_api::events::EventSource;
+//! use sonos_api::services::rendering_control::RenderingControlEvent;
 //!
-//! let parser = RenderingControlEventParser;
-//! let event_data = parser.parse_upnp_event(xml_content)?;
-//! let enriched = create_enriched_event(speaker_ip, event_source, event_data);
+//! let state = RenderingControlEvent::from_xml(xml_content)?.into_state();
 //! ```
 
 pub mod events;
@@ -54,9 +51,6 @@ pub mod state;
 // Re-export operations for convenience
 pub use operations::*;
 
-// Re-export event types and parsers
-pub use events::{
-    create_enriched_event, create_enriched_event_with_registration_id, RenderingControlEvent,
-    RenderingControlEventParser,
-};
+// Re-export event types
+pub use events::RenderingControlEvent;
 pub use state::{HomeTheaterState, RenderingControlState};

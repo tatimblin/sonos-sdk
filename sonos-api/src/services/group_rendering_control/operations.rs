@@ -12,8 +12,8 @@
 //! - `snapshot_group_volume` - Snapshot volume ratios for proportional changes
 
 use crate::operation::parse_sonos_bool;
-use crate::{define_operation_with_response, define_upnp_operation, Validate};
-use paste::paste;
+use crate::operation::{define_operation_with_response, define_upnp_operation};
+use crate::Validate;
 
 // =============================================================================
 // GET GROUP VOLUME
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn test_get_group_volume_builder() {
         let op = get_group_volume().build().unwrap();
-        assert_eq!(op.metadata().action, "GetGroupVolume");
+        assert_eq!(op.action(), "GetGroupVolume");
         assert_eq!(op.request().instance_id, 0);
     }
 
@@ -247,7 +247,7 @@ mod tests {
         let op = set_group_volume(75).build().unwrap();
         assert_eq!(op.request().desired_volume, 75);
         assert_eq!(op.request().instance_id, 0);
-        assert_eq!(op.metadata().action, "SetGroupVolume");
+        assert_eq!(op.action(), "SetGroupVolume");
     }
 
     #[test]
@@ -255,13 +255,13 @@ mod tests {
         let op = set_relative_group_volume(10).build().unwrap();
         assert_eq!(op.request().adjustment, 10);
         assert_eq!(op.request().instance_id, 0);
-        assert_eq!(op.metadata().action, "SetRelativeGroupVolume");
+        assert_eq!(op.action(), "SetRelativeGroupVolume");
     }
 
     #[test]
     fn test_get_group_mute_builder() {
         let op = get_group_mute().build().unwrap();
-        assert_eq!(op.metadata().action, "GetGroupMute");
+        assert_eq!(op.action(), "GetGroupMute");
         assert_eq!(op.request().instance_id, 0);
     }
 
@@ -270,13 +270,13 @@ mod tests {
         let op = set_group_mute(true).build().unwrap();
         assert!(op.request().desired_mute);
         assert_eq!(op.request().instance_id, 0);
-        assert_eq!(op.metadata().action, "SetGroupMute");
+        assert_eq!(op.action(), "SetGroupMute");
     }
 
     #[test]
     fn test_snapshot_group_volume_builder() {
         let op = snapshot_group_volume().build().unwrap();
-        assert_eq!(op.metadata().action, "SnapshotGroupVolume");
+        assert_eq!(op.action(), "SnapshotGroupVolume");
         assert_eq!(op.request().instance_id, 0);
     }
 
@@ -432,20 +432,5 @@ mod tests {
     #[test]
     fn test_service_constant() {
         assert_eq!(SERVICE, crate::Service::GroupRenderingControl);
-    }
-
-    #[test]
-    fn test_subscribe_function_signature() {
-        let client = crate::SonosClient::new();
-        // Verify subscribe function has correct signature (compiles)
-        let _subscribe_fn = || subscribe(&client, "192.168.1.100", "http://callback.url");
-    }
-
-    #[test]
-    fn test_subscribe_with_timeout_function_signature() {
-        let client = crate::SonosClient::new();
-        // Verify subscribe_with_timeout function has correct signature (compiles)
-        let _subscribe_fn =
-            || subscribe_with_timeout(&client, "192.168.1.100", "http://callback.url", 3600);
     }
 }
