@@ -519,7 +519,7 @@ mod tests {
             })
             .collect();
 
-        let results: Vec<_> = futures::future::join_all(handles)
+        let results: Vec<_> = futures_util::future::join_all(handles)
             .await
             .into_iter()
             .collect::<Result<Vec<_>, _>>()

@@ -830,8 +830,8 @@ router's active set for the process lifetime.
 | `callback-server` | HTTP server for UPnP callbacks | Handles complex HTTP/firewall detection |
 | `sonos-api` | UPnP operations and event parsing | Type-safe Sonos API, shared with consumers |
 | `sonos-discovery` | `Device` for the examples | **Dev-dependency only**; the library itself does not use it |
-| `tokio` | Async runtime | Background tasks, unbounded channels, `RwLock`/`Mutex`/`Notify`, timers |
-| `futures` | `Stream` for `EventIterator` | Lets a consumer treat the iterator as a `Stream` alongside the sync interface |
+| `tokio` | Async runtime | Background tasks, unbounded channels, `RwLock`/`Mutex`/`Notify`, timers. Features `rt`, `sync`, `time`, `macros` (the workspace set); tests and examples add `rt-multi-thread`, `net` and `io-util` as dev-dependencies |
+| `futures-util` | `Stream` for `EventIterator`; `join_all` for concurrent resubscribes | `Stream` lets a consumer treat the iterator as a stream alongside the sync interface; it is the `futures-core` trait, the same one `futures::Stream` names. `join_all` because the resubscribe futures borrow the manager, which rules out a `'static` `JoinSet`. Default features off (`alloc` only); `axum` already pulls it in, so the `futures` facade it replaced was pure extra weight |
 | `async-trait` | `ServicePoller` | The trait has an `async fn`, which needs desugaring on the 1.98 floor |
 | `serde_json` | Polling state round-trip | `ServicePoller::poll_state` returns JSON that `state_to_event_data` parses back into a typed `EventData`. Nothing here derives, so `serde` is not a direct dependency |
 | `thiserror` | Error derives | Five error enums (§7.1) |

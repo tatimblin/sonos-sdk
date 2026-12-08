@@ -35,8 +35,12 @@ serde_json = "1.0"
 # Members that deserialize with serde add `features = ["serialize"]`.
 quick-xml = "0.31"
 
-# Async runtime
-tokio = { version = "1.0", features = ["full"] }
+# Async runtime. Only what the shipped code needs: sonos-stream, sonos-event-manager
+# and callback-server spawn tasks (`rt`), use channels/locks/`Notify` (`sync`),
+# timers (`time`) and `select!` (`macros`). The event worker builds a current-thread
+# runtime, so `rt-multi-thread` is not needed. callback-server adds `net` for its
+# listener; tests and examples add `rt-multi-thread`/`io-util` as dev-dependencies.
+tokio = { version = "1.0", features = ["rt", "sync", "time", "macros"] }
 
 # Errors, logging, networking primitives
 thiserror = "2.0"
