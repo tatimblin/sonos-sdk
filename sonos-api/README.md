@@ -42,8 +42,8 @@ Operations are not called directly. A request is wrapped in an `OperationBuilder
 a `ValidationLevel` and produces a `ComposableOperation`; that is what
 `SonosClient::execute_enhanced` sends to a device.
 
-`parse_response` takes the raw SOAP response body as `&str`. `soap-client` returns text
-rather than a parsed DOM: it handles transport and SOAP-fault detection, so an `Ok` body is
+`parse_response` takes the raw SOAP response body as `&str`. The crate's private `soap`
+transport returns text rather than a parsed DOM: it handles SOAP-fault detection, so an `Ok` body is
 guaranteed to be a fault-free `<{action}Response>` envelope, while response *shape* is
 service-specific and belongs here.
 
@@ -232,21 +232,23 @@ match client.execute_enhanced("192.168.1.100", operation) {
     Err(ApiError::SoapFault(code)) => eprintln!("Device returned error code: {code}"),
     Err(ApiError::InvalidParameter(msg)) => eprintln!("Invalid parameter: {msg}"),
     Err(ApiError::SubscriptionError(msg)) => eprintln!("Subscription error: {msg}"),
+    // `ApiError` is `#[non_exhaustive]`. `HttpStatus` comes only from subscribe, renew
+    // and unsubscribe, so a control call like this one never returns it.
+    Err(e) => eprintln!("Other error: {e}"),
 }
 ```
 
 ## Integration with Other Crates
 
-This crate sits in the middle of the Sonos SDK workspace:
+This crate sits under `sonos-events` and `sonos-sdk` in the workspace and depends on no other workspace crate:
 
-- **soap-client**: Handles the actual SOAP communication and networking
 - **sonos-discovery**: Discovers devices on the network
 - **sonos-events** (internal): Manages event subscriptions, the callback server and the polling fallback, using this crate's `subscribe()` and event parsing
 
 The typical flow is:
 1. Use `sonos-discovery` to find devices
 2. Use `sonos-api` to construct requests and parse responses
-3. `soap-client` sends the requests over the network
+3. `SonosClient` sends them over the network through the crate's private `soap` module, which shares one HTTP connection pool across every client
 4. For real-time updates, use `sonos-sdk`'s `watch()`, which runs on `sonos-events`
 
 ## Design Principles

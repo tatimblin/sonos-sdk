@@ -24,7 +24,6 @@ cargo build -p sonos-api
 cargo build -p sonos-sdk-discovery      # sonos-discovery/
 cargo build -p sonos-sdk-state          # sonos-state/
 cargo build -p sonos-sdk-events         # sonos-events/
-cargo build -p sonos-sdk-soap-client    # soap-client/
 
 # Release build
 cargo build --release
@@ -40,7 +39,6 @@ cargo test --workspace --features sonos-sdk/test-support --locked
 cargo test -p sonos-api
 cargo test -p sonos-sdk-discovery
 cargo test -p sonos-sdk-events
-cargo test -p sonos-sdk-soap-client
 cargo test -p sonos-sdk --features test-support
 
 # Run tests with output
@@ -96,7 +94,13 @@ cargo check
   RenderingControl (11 ops: Get/Set Volume, Mute, Bass, Treble, Loudness +
   SetRelativeVolume), GroupRenderingControl (6 ops), GroupManagement (4 ops),
   ZoneGroupTopology (1 op)
-- Stateless design - no connection or state management
+- Stateless design - no device state; each operation is independent
+- Owns the HTTP transport as the private `soap` module (`sonos-api/src/soap/`): one
+  process-wide `SoapClient` over a shared `ureq` 3 agent (5 s connect, 10 s response,
+  10 s body). `call()` returns the raw response body as a `String` after rejecting SOAP
+  faults and malformed envelopes (a quick-xml scan), so callers can trust an `Ok`.
+  GENA SUBSCRIBE/renew/UNSUBSCRIBE answered with a non-2xx status return
+  `ApiError::HttpStatus(u16)`; `ApiError` is `#[non_exhaustive]`
 
 #### Internal Crates (Workspace-only)
 
@@ -150,13 +154,6 @@ cargo check
   sends them straight to the consumer's `std::sync::mpsc::Sender`;
   `SonosEventManager::new()` returns the receiver with the manager
 
-**soap-client** - Low-level SOAP transport (smallest crate)
-- Private crate handling HTTP/SOAP transport using ureq (blocking HTTP)
-- `call()` returns the raw response body as a `String`; response *shape* is `sonos-api`'s
-  business. Fault detection stays here (quick-xml scan) so callers can trust an `Ok`
-- Singleton pattern with shared HTTP connection pool
-- Used internally by other crates, not meant for direct use
-
 ### Key Design Patterns
 
 **UPnPOperation Trait** - Central abstraction for all operations:
@@ -180,11 +177,11 @@ fails without a network round trip. Operations are declared through the
 `UPnPOperation` impl, and a snake_case builder function (`PlayOperation` ->
 `play_operation`) returning an `OperationBuilder`.
 
-`parse_response` takes the raw response body as `&str`. `soap-client` hands back text
-rather than a DOM: it owns transport and fault detection, while response *shape* is
-service-specific and belongs here.
+`parse_response` takes the raw response body as `&str`. The `soap` module hands back
+text rather than a DOM: it owns transport and fault detection, while response *shape* is
+service-specific and belongs to the operation.
 
-**Stateless Design** - No connection pooling or device state management. Each operation is independent.
+**Stateless Design** - No device state management. Each operation is independent; the only shared state is the SOAP client's HTTP connection pool.
 
 **Type Safety** - Strong typing for all requests and responses with serde serialization.
 
@@ -197,10 +194,10 @@ service-specific and belongs here.
 - Multiple watchers share same subscription without duplication
 - Last watcher dropping triggers cleanup after a 50 ms grace period (ref count 1→0)
 
-**Multi-Layer Architecture** - Clear separation of concerns. `soap-client` and
+**Multi-Layer Architecture** - Clear separation of concerns. `sonos-api` and
 `sonos-discovery` are leaves with no workspace dependencies; everything else builds on them:
 ```
-End Users → sonos-sdk → sonos-state → sonos-events → sonos-api → soap-client
+End Users → sonos-sdk → sonos-state → sonos-events → sonos-api
                                     → sonos-api
                                     → sonos-discovery
 ```
@@ -293,15 +290,6 @@ let client1 = SonosClient::new(); // Efficient shared resources
 let client2 = SonosClient::new(); // Shares same HTTP agent as client1
 ```
 
-### Direct SOAP Client Access (Advanced)
-```rust
-use soap_client::SoapClient;
-
-// For advanced use cases requiring direct SOAP client access
-let soap_client = SoapClient::get(); // Singleton access
-let cloned_client = soap_client.clone(); // Efficient Arc clone
-```
-
 ### Device Discovery
 ```rust
 use sonos_discovery::get;
@@ -368,7 +356,7 @@ let subscription = client.subscribe(
 - **Async Runtime**: `tokio` (`rt`, `sync`, `time`, `macros`; sonos-events adds `net`, and `io-util` is dev-only) - Used only by sonos-events, inside its one background thread. sonos-state and sonos-sdk are sync
 - **XML**: `quick-xml` + `serde` - the single XML parser across the workspace. Used for SOAP request/response bodies, UPnP event `LastChange` payloads, DIDL-Lite metadata, SSDP device descriptions and SOAP fault scanning. There is no hand-rolled XML anywhere
 - **HTTP**:
-  - `ureq` (blocking) - SOAP transport in soap-client (pinned to 2.x) and device-description fetching in sonos-discovery (3.x)
+  - `ureq` 3 (blocking, one workspace version, `default-features = false` so no TLS) - SOAP/GENA transport in sonos-api's private `soap` module and device-description fetching in sonos-discovery
   - `axum` - HTTP server framework for the single NOTIFY route of sonos-events' callback server
   - `reqwest` - **dev-dependency only**, the test client that drives sonos-events' callback server end to end
 - **URLs**: `url` - parsing SSDP `LOCATION` and topology `location` values in sonos-discovery and sonos-state
@@ -380,14 +368,14 @@ let subscription = client.subscribe(
 
 ### Crate Dependencies Overview
 ```
-sonos-sdk ──┬── sonos-state ──┬── sonos-events ──┬── sonos-api ── soap-client
+sonos-sdk ──┬── sonos-state ──┬── sonos-events ──┬── sonos-api
             │                 │                  └── sublease
             │                 ├── sonos-api
             │                 └── sonos-discovery
             ├── sonos-api
             └── sonos-discovery
 ```
-`soap-client` and `sonos-discovery` depend on no other workspace crate. `sonos-sdk` has
+`sonos-api` and `sonos-discovery` depend on no other workspace crate. `sonos-sdk` has
 no dependency on sonos-events; it reaches `WatchGuard` through sonos-state's re-export.
 
 ## Important Notes
@@ -399,4 +387,4 @@ no dependency on sonos-events; it reaches `WatchGuard` through sonos-state's re-
 - Event subscriptions require firewall configuration for callbacks - automatic fallback to polling provided
 - The project uses standard Rust 2021 edition features
 - **User-Facing APIs**: Only sonos-sdk and sonos-api are intended for direct use
-- **Internal Crates**: sonos-state, sonos-events, sonos-discovery, soap-client are workspace implementation details (published to crates.io as transitive dependencies)
+- **Internal Crates**: sonos-state, sonos-events, sonos-discovery are workspace implementation details (published to crates.io as transitive dependencies)

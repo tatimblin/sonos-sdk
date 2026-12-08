@@ -5,7 +5,7 @@ description: How the SDK layers work together to control Sonos devices.
 
 ## Overview
 
-The Sonos SDK is built as a layered Rust workspace of six crates. Each layer has a single responsibility, and you only interact with the top layer (`sonos-sdk`).
+The Sonos SDK is built as a layered Rust workspace of five crates. Each layer has a single responsibility, and you only interact with the top layer (`sonos-sdk`).
 
 ```
 ┌────────────────────────────────────────────────────┐
@@ -13,14 +13,14 @@ The Sonos SDK is built as a layered Rust workspace of six crates. Each layer has
 │ SonosSystem → Speaker → Property Handles           │
 ├─────────────────────────┬──────────────────────────┤
 │ sonos-sdk-discovery     │ sonos-api                │
-│ (SSDP multicast)        │ (UPnP operations)        │
+│ (SSDP multicast)        │ (UPnP operations,        │
+│                         │  SOAP/HTTP transport)    │
 ├─────────────────────────┴──────────────────────────┤
 │ sonos-sdk-state          (property store)          │
-├─────────────────────────┬──────────────────────────┤
-│ sonos-sdk-events        │ sonos-sdk-soap-client    │
-│ (subscriptions, HTTP    │ (SOAP transport)         │
-│ listener, poll switch)  │                          │
-└─────────────────────────┴──────────────────────────┘
+├────────────────────────────────────────────────────┤
+│ sonos-sdk-events                                   │
+│ (subscriptions, HTTP listener, poll switch)        │
+└────────────────────────────────────────────────────┘
              │
              ▼
      Sonos Devices (port 1400)
@@ -111,10 +111,9 @@ Events carry the new value as a typed `PropertyChange` rather than a signal to g
 |-------|------|-------------|
 | `sonos-sdk` | Public API, property handles, navigation | Yes |
 | `sonos-sdk-discovery` | SSDP network scanning | Via SonosSystem |
-| `sonos-api` | UPnP operation types and execution | Via property handles |
+| `sonos-api` | UPnP operation types and execution, including the SOAP/HTTP transport | Via property handles |
 | `sonos-sdk-state` | Property store, watch bookkeeping, change events | Via .watch() |
 | `sonos-sdk-events` | Ref-counted UPnP subscriptions, HTTP server for callbacks, event/polling switching | Internal |
-| `sonos-sdk-soap-client` | SOAP envelope building and HTTP | Internal |
 
 ## Further reading
 

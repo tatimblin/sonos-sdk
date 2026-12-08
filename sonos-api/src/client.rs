@@ -5,8 +5,8 @@ use crate::{ManagedSubscription, Result, Service};
 /// A client for executing Sonos operations against actual devices
 ///
 /// This client bridges the gap between the stateless operation definitions
-/// and actual network requests to Sonos speakers. It uses the soap-client
-/// crate to handle the underlying SOAP communication.
+/// and actual network requests to Sonos speakers. It uses the crate's private
+/// `soap` module to handle the underlying SOAP communication.
 ///
 /// # Subscription Management
 ///

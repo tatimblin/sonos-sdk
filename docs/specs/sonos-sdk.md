@@ -1282,8 +1282,8 @@ both are catastrophic in a test process where the device IPs are synthetic:
 
 1. **Construction** — `ensure_topology()` (`src/system.rs`) SOAP-polls
    `zone_group_topology::state::poll` against every known speaker IP whenever
-   `group_count() == 0`. Each unreachable IP costs `soap-client`'s 5s connect plus 10s read
-   timeout, serially.
+   `group_count() == 0`. Each unreachable IP costs the SOAP client's 5s connect timeout (plus
+   up to 10s each for the response and body when a host accepts but stalls), serially.
 2. **Lookup miss** — `speaker(name)` that misses calls `try_rediscover()` (`src/system.rs`),
    a 3s SSDP sweep rate-limited by `REDISCOVERY_COOLDOWN_SECS = 30`. Property tests
    generating random names pay the full cooldown per test binary.
@@ -1357,7 +1357,7 @@ and `_assert_group_lifecycle_signatures` (`src/group.rs`), and `_assert_create_g
 #### Why
 
 These assertions are about **types, not behaviour**. Executing them is pure cost: each call
-opens a real TCP connection to a synthetic IP and waits out `soap-client`'s 5s connect timeout,
+opens a real TCP connection to a synthetic IP and waits out the SOAP client's 5s connect timeout,
 and the returned `Result` is discarded unexamined.
 
 Rust type-checks the body of a function even when nothing calls it, so a never-called `fn` fails
@@ -1593,7 +1593,7 @@ manifest.
 | Limitation | Impact | Workaround | Planned Fix |
 |------------|--------|------------|-------------|
 | Blocking discovery | `SonosSystem::new()` can take 3 s on a cold cache | Accept it, or keep the cache warm | An async or incremental constructor |
-| Blocking `fetch()` and commands | Each call occupies the calling thread for a round trip | Call from a worker thread | An async variant, which needs an async `soap-client` |
+| Blocking `fetch()` and commands | Each call occupies the calling thread for a round trip | Call from a worker thread | An async variant, which needs an async transport in `sonos-api` |
 | No speaker may be added after construction | A speaker that appears later is invisible until a lookup miss triggers rediscovery | Look the speaker up by name — the miss path rediscovers | An explicit refresh method |
 | Rediscovery is rate-limited to once per 30 s per system | A speaker that appears twice within the window stays invisible | Wait out the cooldown | Make the cooldown configurable |
 | `Group::set_volume` takes `u16`, `Speaker::set_volume` takes `u8` | Surprising asymmetry | None needed | It mirrors the UPnP argument types; changing it would hide that |
@@ -1618,7 +1618,7 @@ manifest.
 | `Position` in the prelude | P2 | It is already a handle on `Speaker`; the prelude lags the surface | — |
 | Explicit `refresh()` on `SonosSystem` | P1 | Adding a speaker mid-session currently depends on a lookup miss | — |
 | Concurrent topology prefetch | P2 | Bounds the worst case in §14.2 | — |
-| Async variant | P2 | Lets the SDK be used from an async application without `spawn_blocking` | An async `soap-client` |
+| Async variant | P2 | Lets the SDK be used from an async application without `spawn_blocking` | An async transport in `sonos-api` |
 | ContentDirectory support | P2 | Library browsing and search | New `sonos-api` service |
 
 ### 15.2 Open Questions

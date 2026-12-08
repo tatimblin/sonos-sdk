@@ -473,11 +473,11 @@ choice, for the right reason each time.)
 Recorded so a future cleanup pass does not "fix" it:
 
 **`port: 1400` stays hardcoded in `to_device()`.** It looks like a magic number worth
-extracting, but the deeper problem is that `soap-client` hardcodes `:1400` in every request
-URL it builds (`format!("http://{ip}:1400/{endpoint}")`). A `Device.port` that could differ
-from 1400 would therefore be a *silent inconsistency*: callers would read the field, believe
-it, and still have every request go to 1400. Making the port genuinely configurable means
-threading it through `soap-client` first. Until then, one honest constant beats two values
+extracting, but the port that matters is owned elsewhere: `sonos-api`'s private
+`soap::device_url` builds every request URL as `http://{ip}:1400/{path}`. A `Device.port` that
+could differ from 1400 would therefore be a *silent inconsistency*: callers would read the
+field, believe it, and still have every request go to 1400. Making the port genuinely
+configurable means threading it through `device_url` first. Until then, one honest constant beats two values
 that can disagree.
 
 ---
@@ -488,7 +488,7 @@ that can disagree.
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `ureq` (blocking) | HTTP client for device descriptions | Replaced `reqwest`, whose blocking client spins up a private tokio runtime and drags in an async stack this crate never uses. Device descriptions are plain HTTP on the LAN — no TLS, no async — so `ureq`'s blocking model is the honest fit, and it is already the workspace's HTTP client via `soap-client` |
+| `ureq` (blocking) | HTTP client for device descriptions | Replaced `reqwest`, whose blocking client spins up a private tokio runtime and drags in an async stack this crate never uses. Device descriptions are plain HTTP on the LAN — no TLS, no async — so `ureq`'s blocking model is the honest fit, and it is the same workspace `ureq` 3 that `sonos-api`'s SOAP transport uses |
 | `quick-xml` | XML deserialization | Fast, serde-compatible, handles UPnP namespaces |
 | `url` | `LOCATION` host extraction | Correct for IPv6 literals and userinfo, which hand-splitting on `':'` was not. See 5.2a |
 | `serde` | Struct serialization derive | Standard Rust serialization framework |
@@ -766,7 +766,7 @@ published crate.
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
 | No tracing spans (events are emitted; spans are not) | All files | Low | Add tracing spans for debugging |
-| Hardcoded port 1400 | `src/device.rs` (`to_device`) | Low | **Deliberately left as-is** — extracting a constant would not fix it. `soap-client` hardcodes `:1400` in every request URL, so a `Device.port` that could differ would be a silent lie. Real fix: thread the port through `soap-client` first. See 5.2b |
+| Hardcoded port 1400 | `src/device.rs` (`to_device`) | Low | **Deliberately left as-is** — extracting a constant would not fix it. `sonos-api`'s `soap::device_url` puts `:1400` in every request URL, so a `Device.port` that could differ would be a silent lie. Real fix: thread the port through `device_url` first. See 5.2b |
 
 ---
 

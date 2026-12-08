@@ -1368,7 +1368,7 @@ mod tests {
     /// Compile-time assertion that `create_group`'s signature is correct.
     ///
     /// Never called: `create_group` forwards to `Group::add_speaker`, which
-    /// would open a real TCP connection and wait out soap-client's 5s connect
+    /// would open a real TCP connection and wait out the SOAP client's 5s connect
     /// timeout, yet the assertion is purely about types. Type-checking a
     /// never-called function still fails the build if the signature changes, at
     /// zero runtime cost.
@@ -1386,7 +1386,7 @@ mod tests {
     /// Guards the whole point of `from_devices_offline`: no network I/O.
     ///
     /// The device IP is in RFC 5737 TEST-NET-3, which is guaranteed
-    /// unroutable. If construction ever polls it again, soap-client's 5s
+    /// unroutable. If construction ever polls it again, the SOAP client's 5s
     /// connect timeout blows the bound; a lookup miss re-enabling SSDP costs
     /// 3s more. A wall-clock bound is the only way to assert absence of I/O
     /// without a mock transport.

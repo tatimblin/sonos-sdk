@@ -30,7 +30,6 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
 | **sonos-state** | Reactive state management layer | [View Spec](specs/sonos-state.md) |
 | **sonos-discovery** | Network device discovery using SSDP | [View Spec](specs/sonos-discovery.md) |
 | **sonos-events** | UPnP event subscriptions: callback server, polling fallback, reference-counted `SonosEventManager` | [View Spec](specs/sonos-events.md) |
-| **soap-client** | Low-level SOAP transport layer | [View Spec](specs/soap-client.md) |
 
 ---
 
@@ -63,9 +62,9 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
 │ • SSDP multicast │  │ • UPnPOperation  │  │ • StateManager           │
 │ • Device enum    │  │ • Type-safe APIs │  │ • Watched-key set        │
 │ • Deduplication  │  │ • Service groups │  │ • Event decoders         │
-│                  │  │                  │  │ • PropertyBag            │
-│  (no workspace   │  └────────┬─────────┘  │ • EventFanout            │
-│   dependencies)  │           │            └────────────┬─────────────┘
+│                  │  │ • soap: private  │  │ • PropertyBag            │
+│  (no workspace   │  │   transport      │  │ • EventFanout            │
+│   dependencies)  │  └────────┬─────────┘  └────────────┬─────────────┘
 └──────────────────┘           │                         │
                                │         Internal APIs   │
                                │                         ▼
@@ -86,30 +85,20 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
                                │                        │
                                │                        │
                                └─────────────┬──────────┘
+                                             │ SOAP + GENA over HTTP
+                                             │ (sonos-api's soap module,
+                                             │  one shared ureq agent)
                                              ▼
-                            ┌─────────────────────────────┐
-                            │       soap-client           │
-                            │       (SOAP Transport)      │
-                            │                             │
-                            │  • Singleton pattern        │
-                            │  • Shared HTTP agent        │
-                            │  • Connection pooling       │
-                            │  • SOAP envelope building   │
-                            │                             │
-                            │  (no workspace dependencies)│
-                            └──────────────┬──────────────┘
-                                           │
-                                           ▼
                             ┌─────────────────────────────┐
                             │      Sonos Devices          │
                             │      (Port 1400)            │
                             └─────────────────────────────┘
 ```
 
-Two crates are leaves with no workspace dependencies at all: `soap-client` and
+Two crates are leaves with no workspace dependencies at all: `sonos-api` and
 `sonos-discovery`. Outbound SOAP, including SUBSCRIBE and polling requests from
-sonos-events, always travels `sonos-api → soap-client`. `sonos-sdk` does not depend on
-sonos-events; it calls the event manager through `StateManager::event_manager()`.
+sonos-events, always goes through `sonos-api`'s private `soap` module. `sonos-sdk` does not
+depend on sonos-events; it calls the event manager through `StateManager::event_manager()`.
 
 ### Data Flow
 
@@ -161,10 +150,7 @@ speaker.volume.fetch()
 VolumeHandle
     │ Build GetVolume operation
     ▼
-sonos-api (SonosClient)
-    │ Execute operation
-    ▼
-soap-client
+sonos-api (SonosClient → private soap module)
     │ SOAP request
     ▼
 Sonos Device
@@ -201,7 +187,7 @@ sonos-events (SonosEventManager::acquire_watch)
 sonos-events worker thread
     │ Spawns a registration task for (ip, RenderingControl)
     ▼
-registration task: sonos-api → soap-client (on the blocking pool)
+registration task: sonos-api (on the blocking pool)
     │ ─── SUBSCRIBE with the callback URL ──────────────────────► Sonos Device
                                                                     │ NOTIFY
                                                                     ▼
@@ -243,7 +229,7 @@ Polling stops when a NOTIFY arrives on the live subscription
 sonos-api (GetVolume, GetTransportInfo, etc.)
     │ Periodic polling requests
     ▼
-soap-client → Sonos Device
+sonos-api → Sonos Device
     │ Response data
     ▼
 sonos-events
@@ -272,15 +258,15 @@ println!("{:?} via {:?}", volume.value(), volume.mode());
 The whole public surface is sync. There is no `.await` anywhere in `sonos-sdk` or
 `sonos-state`; the Tokio runtime lives on sonos-events' background thread.
 
-#### 2. Singleton Pattern (soap-client)
-All SOAP clients share a single `LazyLock<SoapClient>` instance with pooled HTTP connections, reducing memory usage by ~95% in multi-client scenarios.
+#### 2. Singleton Pattern (sonos-api's `soap` module)
+Every `SonosClient` and `ManagedSubscription` holds a clone of one process-wide
+`LazyLock<SoapClient>`, so they all share one `ureq::Agent` and its connection pool. The
+module is private; `SoapClient::get()` is `pub(crate)`.
 
 ```rust
-static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient::new());
-
-impl SoapClient {
-    pub fn get() -> &'static Self { &SHARED_SOAP_CLIENT }
-}
+static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient {
+    agent: ureq::Agent::new_with_config(/* 5 s connect, 10 s response, 10 s body */),
+});
 ```
 
 #### 3. Trait-Based Operations (sonos-api)
@@ -304,9 +290,9 @@ impl, and a snake_case builder function (`PlayOperation` → `play_operation`) r
 `OperationBuilder`. Execute the built `ComposableOperation` with
 `SonosClient::execute_enhanced()`.
 
-`parse_response` receives the raw response body. `soap-client` returns text rather than a
-parsed DOM: it owns transport and SOAP-fault detection, while response *shape* is
-service-specific and belongs in `sonos-api`.
+`parse_response` receives the raw response body. The `soap` module returns text rather than
+a parsed DOM: it owns transport and SOAP-fault detection, while response *shape* is
+service-specific and belongs to each operation.
 
 #### 4. Reference-Counted Observable (sonos-events)
 Similar to RxJS `refCount()`, subscriptions are automatically managed based on consumer count:
@@ -382,11 +368,10 @@ where the complexity lives, not as a precise figure — regenerate with
 | Crate | Package name | src LOC | Classification | Primary Responsibility |
 |-------|--------------|---------|----------------|------------------------|
 | sonos-sdk | `sonos-sdk` | ~6,600 | **Public** | DOM-like API (main entry point) |
-| sonos-api | `sonos-api` | ~8,400 | Public | Type-safe UPnP operations |
+| sonos-api | `sonos-api` | ~9,400 | Public | Type-safe UPnP operations and the private SOAP/GENA transport |
 | sonos-discovery | `sonos-sdk-discovery` | ~1,200 | Internal | SSDP device discovery |
 | sonos-state | `sonos-sdk-state` | ~8,600 | Internal | Reactive state management |
-| sonos-events | `sonos-sdk-events` | ~8,400 | Internal | Subscriptions on a `sublease` pool, callback server (axum), polling fallback |
-| soap-client | `sonos-sdk-soap-client` | ~1,000 | Internal | SOAP transport (singleton) |
+| sonos-events | `sonos-sdk-events` | ~5,900 | Internal | Subscriptions on a `sublease` pool, callback server (axum), polling fallback |
 
 ---
 

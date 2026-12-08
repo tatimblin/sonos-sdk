@@ -733,10 +733,9 @@ successful RENEW or SUBSCRIBE resets the failure count.
 
 **A dead SID is replaced at once.** A speaker that has forgotten a SID (it rebooted, or the
 host slept past the grant) answers every RENEW with `412 Precondition Failed`, so retrying can
-never succeed. The task reports `gone` when the RENEW error matches `is_precondition_failed`,
-or when the subscription's `expires_at()` has passed. The 412 reaches this crate only as text
-inside `ApiError::NetworkError`, so `is_precondition_failed` matches `HTTP 412` not followed by
-another digit; a typed variant on either upstream enum would be a semver break. On `gone`:
+never succeed. The task reports `gone` when the RENEW fails with `ApiError::HttpStatus(412)`,
+or when the subscription's `expires_at()` has passed. Both are checked on the blocking pool,
+next to the call, before the error is flattened to text for the machine. On `gone`:
 
 - the task logs at `warn` ("subscription lost; resubscribing") and sends a best-effort
   UNSUBSCRIBE for the old subscription on the blocking pool. It is not tracked as the GENA
@@ -749,7 +748,9 @@ another digit; a typed variant on either upstream enum would be a semver break. 
   SUBSCRIBE is then retried with backoff like any failed one.
 
 `a_forgotten_sid_is_resubscribed` drives this against the fake speaker: a 412 to the RENEW, a
-second SUBSCRIBE, the new SID bound in place of the old, and no polling.
+second SUBSCRIBE, the new SID bound in place of the old, and no polling. It also counts the
+requests for the old SID (one SUBSCRIBE, one RENEW), so it fails if only the 2 s grant's expiry,
+rather than the 412, triggered the resubscribe.
 
 ### 3.4 Secondary Flow: polling fallback (start and stop)
 
@@ -1295,7 +1296,7 @@ sequences.
 | Format | Use Case | Library | Notes |
 |--------|----------|---------|-------|
 | UPnP propertyset XML | NOTIFY bodies | sonos-api's `EventProcessor` (`quick-xml`) | Passed through as a `String` until the registration task parses it |
-| SOAP | Polls, GENA | `sonos-api` → `soap-client` | Never touched directly here |
+| SOAP | Polls, GENA | `sonos-api` (its private `soap` module) | Never touched directly here |
 
 ---
 
@@ -1314,7 +1315,7 @@ sequences.
 | `tracing` | Logging | Lifecycle visibility (§11) |
 
 Dev-dependencies: `reqwest` (the HTTP client for the end-to-end tests), and `tokio`'s `io-util`.
-`soap-client` is reached only through `sonos-api`. There is no
+HTTP to the speakers goes only through `sonos-api`. There is no
 concurrent-map dependency: the worker's maps and each registration's state are owned by one
 task and unlocked; the router's state is behind one tokio `RwLock`, and the clock's last sync
 behind a `std::sync::Mutex` never held across an await.
@@ -1380,8 +1381,8 @@ pub(crate) type PollingResult<T> = Result<T, PollingError>;
 
 It never leaves the registration task, which turns it into `Input::PollFailed`. GENA results
 are carried inside the task as `Result<_, String>` (`Gena` in `src/registration/task.rs`) and
-turned straight into machine inputs; a RENEW error's text is what `is_precondition_failed`
-reads. `CallbackServer::new` returns `Result<Self, String>` with "No available port found in
+turned straight into machine inputs. A RENEW's `gone` flag is decided before that, from the
+typed `ApiError` (§3.3). `CallbackServer::new` returns `Result<Self, String>` with "No available port found in
 range {start}-{end}" or "Failed to detect local IP address"; the worker logs it and exits.
 
 HTTP rejections are one private enum, `NotifyRejection`, the `FromRequest::Rejection` of the
@@ -1498,9 +1499,8 @@ speaker.
 
 | Test | Guards |
 |------|--------|
-| `precondition_failed_is_matched_exactly` | `HTTP 412` matches; `HTTP 4120` does not |
 | `a_refused_subscribe_polls_then_retries_into_events` | L7 end to end: `refuse_subscribes = 2`, polled meanwhile, then events once a retry succeeds and its first NOTIFY arrives |
-| `a_forgotten_sid_is_resubscribed` | 412 on RENEW: a second SUBSCRIBE, the new SID bound in place of the old, no polling |
+| `a_forgotten_sid_is_resubscribed` | 412 on RENEW: a second SUBSCRIBE, the new SID bound in place of the old, no polling; the 412 itself, not grant expiry, triggers it |
 | `a_failed_resubscribe_polls` | If the resubscribe fails too, the registration polls |
 | `a_short_grant_renews_at_half_its_length` | Renewal timing comes from the grant |
 | `silence_polls_only_before_the_first_notify` | L1 end to end; the device is reported `Silent` |
@@ -1640,7 +1640,7 @@ None in this crate. Behaviour against real speakers is exercised through `sonos-
 | NOTIFY body buffer | Per request, ≤ 64 KiB | End of request |
 | Pending buffer | Unknown SID, ≤ 256 entries | TTL, cap eviction, replay, or `unregister` |
 | Event channel | `SonosEventManager::new` | Every sender gone: the worker has returned and its tasks have ended |
-| HTTP connections | `SonosClient` singleton | Pooled in `soap-client` |
+| HTTP connections | `SonosClient` singleton | Pooled in `sonos-api`'s shared `ureq` agent |
 
 ## 10. Security Considerations
 
@@ -1849,7 +1849,6 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
 | String errors from `CallbackServer::new` | `src/callback/server.rs` | Low | A typed error |
-| A RENEW's 412 is found by matching error text | `is_precondition_failed`, `src/registration/task.rs` | Low | A typed variant upstream, at the next semver break of `sonos-api` |
 | No request-scoped spans | `handle_notify` | Low | `#[tracing::instrument]` |
 
 ---
@@ -1861,7 +1860,7 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 | Enhancement | Priority | Rationale | Dependencies |
 |-------------|----------|-----------|--------------|
 | Per-subscription callback URL | P1 | Multi-subnet households | §14.1 |
-| Async SOAP client | P1 | No blocking-pool thread per request | `sonos-api`, `soap-client` |
+| Async SOAP client | P1 | No blocking-pool thread per request | `sonos-api` |
 | Request-scoped spans | P2 | Correlate the log lines of one NOTIFY | None |
 | Configurable callback URL | P2 | Docker and NAT setups where detection cannot work | None |
 | Per-source-IP rate limiting | P3 | The caps bound memory per request, not request rate | None |
