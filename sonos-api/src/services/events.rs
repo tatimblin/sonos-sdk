@@ -3,6 +3,7 @@
 //! The GENA SUBSCRIBE / renew / UNSUBSCRIBE calls behind `ManagedSubscription`.
 //! These use the HTTP-based subscription protocol rather than SOAP.
 
+use crate::soap::{device_url, SoapClient};
 use crate::{Result, Service};
 
 /// Subscribe operation for UPnP event subscriptions
@@ -44,7 +45,7 @@ impl SubscribeOperation {
     /// # Returns
     /// The subscription response containing SID and timeout
     pub(crate) fn execute(
-        soap_client: &soap_client::SoapClient,
+        soap_client: &SoapClient,
         ip: &str,
         service: Service,
         request: &SubscribeRequest,
@@ -52,9 +53,7 @@ impl SubscribeOperation {
         let service_info = service.info();
 
         let subscription_response = soap_client.subscribe(
-            ip,
-            1400, // Standard Sonos port
-            service_info.event_endpoint,
+            &device_url(ip, service_info.event_endpoint),
             &request.callback_url,
             request.timeout_seconds,
         )?;
@@ -98,19 +97,14 @@ impl UnsubscribeOperation {
     /// # Returns
     /// An empty response on success, or an error if the operation failed
     pub(crate) fn execute(
-        soap_client: &soap_client::SoapClient,
+        soap_client: &SoapClient,
         ip: &str,
         service: Service,
         request: &UnsubscribeRequest,
     ) -> Result<UnsubscribeResponse> {
         let service_info = service.info();
 
-        soap_client.unsubscribe(
-            ip,
-            1400, // Standard Sonos port
-            service_info.event_endpoint,
-            &request.sid,
-        )?;
+        soap_client.unsubscribe(&device_url(ip, service_info.event_endpoint), &request.sid)?;
 
         Ok(UnsubscribeResponse)
     }
@@ -153,17 +147,15 @@ impl RenewOperation {
     /// # Returns
     /// The renewal response containing the actual timeout granted
     pub(crate) fn execute(
-        soap_client: &soap_client::SoapClient,
+        soap_client: &SoapClient,
         ip: &str,
         service: Service,
         request: &RenewRequest,
     ) -> Result<RenewResponse> {
         let service_info = service.info();
 
-        let actual_timeout_seconds = soap_client.renew_subscription(
-            ip,
-            1400, // Standard Sonos port
-            service_info.event_endpoint,
+        let actual_timeout_seconds = soap_client.renew(
+            &device_url(ip, service_info.event_endpoint),
             &request.sid,
             request.timeout_seconds,
         )?;

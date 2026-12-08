@@ -109,9 +109,7 @@ allow = ["MPL-2.0"]
 # ---------------------------------------------------------------------------
 [bans]
 # Duplicate versions are a warning, not an error. The graph legitimately holds
-# several: the deliberate `ureq` 2.x/3.x split documented in
-# soap-client/Cargo.toml, `base64`
-# 0.22/0.23 and `syn` 2/3. Promoting this to "deny" would mean either pinning
+# several, such as `base64` 0.22/0.23 and `syn` 2/3. Promoting this to "deny" would mean either pinning
 # transitive deps we do not control or a permanent skip-list.
 #
 # The `hyper` 0.14 + 1.x split that used to be listed here is gone: it came from

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use sonos_api::events::EventProcessor as ApiEventProcessor;
-use sonos_api::{ManagedSubscription, Service, SonosClient};
+use sonos_api::{ApiError, ManagedSubscription, Service, SonosClient};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, trace, warn};
@@ -70,21 +70,10 @@ enum GenaKind {
 /// A GENA request's result.
 enum Gena {
     Subscribed(Result<ManagedSubscription, String>),
+    /// The result, and whether the subscription is gone: the speaker answered 412, or
+    /// the grant ran out.
     Renewed(Result<(), String>, bool),
     Unsubscribed,
-}
-
-/// Whether a RENEW error means the speaker has forgotten the SID: `412 Precondition
-/// Failed`, which is how a rebooted speaker answers. sonos-api reports it as text, so
-/// this matches `HTTP 412` not followed by another digit.
-pub(crate) fn is_precondition_failed(error: &str) -> bool {
-    const MARKER: &str = "HTTP 412";
-    error.match_indices(MARKER).any(|(i, _)| {
-        !error[i + MARKER.len()..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit())
-    })
 }
 
 /// Await `handle` if there is one, or never. Clears it once it resolves.
@@ -207,9 +196,11 @@ impl Task {
                 };
                 self.gena_kind = GenaKind::Renew;
                 self.gena = Some(tokio::task::spawn_blocking(move || {
-                    let result = subscription.renew().map_err(|e| e.to_string());
-                    let expired = subscription.expires_at() <= SystemTime::now();
-                    Gena::Renewed(result, expired)
+                    let result = subscription.renew();
+                    // 412 is how a speaker that rebooted answers for a SID it forgot.
+                    let gone = matches!(result, Err(ApiError::HttpStatus(412)))
+                        || subscription.expires_at() <= SystemTime::now();
+                    Gena::Renewed(result.map_err(|e| e.to_string()), gone)
                 }));
             }
             Action::Unsubscribe(sid) => {
@@ -293,8 +284,7 @@ impl Task {
                 trace!(%ip, ?service, ?renew_in, "renewed");
                 Input::Renewed { renew_in }
             }
-            Gena::Renewed(Err(error), expired) => {
-                let gone = expired || is_precondition_failed(&error);
+            Gena::Renewed(Err(error), gone) => {
                 if gone {
                     warn!(%ip, ?service, %error, "subscription lost; resubscribing");
                     // Best effort, off the runtime: a merely expired SID may still be
@@ -563,19 +553,6 @@ mod tests {
         };
     }
 
-    #[test]
-    fn precondition_failed_is_matched_exactly() {
-        assert!(is_precondition_failed(
-            "Network error: SUBSCRIBE renewal failed: HTTP 412"
-        ));
-        assert!(is_precondition_failed("SUBSCRIBE failed: HTTP 412"));
-        assert!(!is_precondition_failed(
-            "Network error: SUBSCRIBE renewal failed: Connection refused"
-        ));
-        assert!(!is_precondition_failed("HTTP 500"));
-        assert!(!is_precondition_failed("HTTP 4120"));
-    }
-
     /// L7: a speaker that refuses the first SUBSCRIBEs is polled meanwhile, and moves
     /// to events once a retried SUBSCRIBE succeeds and its first NOTIFY arrives.
     #[tokio::test]
@@ -647,6 +624,12 @@ mod tests {
                 .wait_for(Duration::from_secs(5), |r| r == "UNSUBSCRIBE uuid:old")
                 .await
         );
+        // The SUBSCRIBE and one RENEW. The 412 itself must trigger the resubscribe:
+        // with a 2 s grant, a RENEW retried after backoff would also find the
+        // subscription expired and resubscribe, one request later.
+        let old = speaker.requests();
+        let old = old.iter().filter(|r| *r == "SUBSCRIBE uuid:old").count();
+        assert_eq!(old, 2, "{:?}", speaker.requests());
         drop(h.close().await);
     }
 

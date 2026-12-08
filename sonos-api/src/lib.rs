@@ -1,7 +1,8 @@
 //! High-level Sonos API for device control
 //!
 //! This crate provides a type-safe, trait-based API for controlling Sonos devices.
-//! It uses the private `soap-client` crate for low-level SOAP communication.
+//! Its private `soap` module does the network I/O: SOAP control calls and GENA
+//! subscriptions over blocking HTTP (`ureq`).
 //!
 //! # UPnP Architecture
 //!
@@ -158,6 +159,7 @@ pub mod events;
 pub mod operation;
 pub mod service;
 pub mod services;
+mod soap;
 pub mod subscription;
 pub mod types;
 

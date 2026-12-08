@@ -11,19 +11,18 @@ description = "Type-safe Sonos API for UPnP device control via SOAP"
 readme = "README.md"
 
 [dependencies]
-soap-client = { package = "sonos-sdk-soap-client", path = "../soap-client", version = "0.13.2" }
 serde = { workspace = true }
 thiserror = { workspace = true }
 paste = "1.0"
 quick-xml = { workspace = true, features = ["serialize"] }
 tracing = { workspace = true }
+ureq = { workspace = true }
 
 [dev-dependencies]
 # Used only by examples (cli_example, validate_rendering_control), which CI
 # compiles via `cargo clippy --all-targets`.
 sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.13.2" }
 proptest = { workspace = true }
-ureq = { version = "2.9", default-features = false }
 
 [lints]
 workspace = true
