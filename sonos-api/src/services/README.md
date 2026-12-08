@@ -133,10 +133,8 @@ client.execute_enhanced("192.168.1.100", play_op)?;
 Handle real-time state change events:
 
 ```rust
-use sonos_api::events::{EventParser, EventSource};
-use sonos_api::services::av_transport::{create_enriched_event, AVTransportEventParser};
+use sonos_api::services::av_transport::AVTransportEvent;
 
-let speaker_ip: std::net::IpAddr = "192.168.1.100".parse()?;
 let xml_content = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
     <e:property>
         <LastChange>&lt;Event&gt;&lt;InstanceID val="0"&gt;
@@ -146,16 +144,10 @@ let xml_content = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
 </e:propertyset>"#;
 
 // Parse event XML
-let event_data = AVTransportEventParser.parse_upnp_event(xml_content)?;
-
-// Create enriched event with metadata
-let source = EventSource::UPnPNotification {
-    subscription_id: "uuid:123".to_string(),
-};
-let enriched = create_enriched_event(speaker_ip, source, event_data);
+let event = AVTransportEvent::from_xml(xml_content)?;
 
 // Access event data
-if let Some(state) = enriched.event_data.transport_state() {
+if let Some(state) = event.transport_state() {
     println!("Transport state: {state}");
 }
 ```
@@ -203,8 +195,8 @@ pub mod state;
 // Re-export operations for convenience
 pub use operations::*;
 
-// Re-export event types and parsers
-pub use events::{create_enriched_event, MyServiceEvent, MyServiceEventParser};
+// Re-export event types
+pub use events::MyServiceEvent;
 pub use state::MyServiceState;
 
 pub const SERVICE: crate::Service = crate::Service::MyService;
@@ -223,7 +215,8 @@ pub fn subscribe(
 Define UPnP operations using the declarative macros:
 
 ```rust,ignore
-use crate::{define_operation_with_response, define_upnp_operation, Validate};
+use crate::operation::{define_operation_with_response, define_upnp_operation};
+use crate::Validate;
 
 // Simple operation with no out-arguments
 define_upnp_operation! {
@@ -307,10 +300,9 @@ Implement event parsing using serde-based XML deserialization:
 
 ```rust,ignore
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 
-use crate::events::{xml_utils, EnrichedEvent, EventParser, EventSource};
-use crate::{ApiError, Result, Service};
+use crate::events::xml_utils;
+use crate::{ApiError, Result};
 
 /// MyService event - direct serde mapping from UPnP event XML
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,31 +352,11 @@ impl MyServiceEvent {
             .map_err(|e| ApiError::ParseError(format!("Failed to parse MyService XML: {e}")))
     }
 }
-
-/// Event parser implementation
-pub struct MyServiceEventParser;
-
-impl EventParser for MyServiceEventParser {
-    type EventData = MyServiceEvent;
-
-    fn parse_upnp_event(&self, xml: &str) -> Result<Self::EventData> {
-        MyServiceEvent::from_xml(xml)
-    }
-
-    fn service_type(&self) -> Service {
-        Service::MyService
-    }
-}
-
-/// Create enriched event for sonos-stream integration
-pub fn create_enriched_event(
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: MyServiceEvent,
-) -> EnrichedEvent<MyServiceEvent> {
-    EnrichedEvent::new(speaker_ip, Service::MyService, event_source, event_data)
-}
 ```
+
+Then add an arm for the service to `EventProcessor::process_upnp_event` in
+[`src/events/processor.rs`](../events/processor.rs), which dispatches a NOTIFY body to its
+event type. The match is exhaustive over `Service`, so a missing arm is a compile error.
 
 ### 5. State (`state.rs`)
 
@@ -435,6 +407,8 @@ pub mod my_service;
 
 ### Macro Usage
 
+The macros are crate-private; import them from `crate::operation`.
+
 - `define_upnp_operation!` - actions whose response carries no out-arguments
 - `define_operation_with_response!` - actions with a structured XML response
 
@@ -474,8 +448,10 @@ Use serde for type-safe XML deserialization:
   prefixes — `rename = "dc:title"` can never match
 - `xml_utils::parse()` - The same thing, wrapping the error as `ApiError::ParseError`
 - `xml_utils::deserialize_nested()` - Handle nested escaped XML content
+- `xml_utils::deserialize_zone_group_state()` - Like `deserialize_nested`, but empty content is `None`
 - `xml_utils::ValueAttribute` - Parse elements with `val` attributes
-- `xml_utils::NestedAttribute<T>` - A `val` attribute whose content is escaped XML
+
+`xml_utils` is crate-private: it serves the event types here, not callers.
 
 ### Channel-Based Fields
 
@@ -521,12 +497,6 @@ mod tests {
         let xml = r#"..."#;  // Real UPnP event XML
         let event = MyServiceEvent::from_xml(xml).unwrap();
         assert_eq!(event.my_field(), Some("expected_value".to_string()));
-    }
-
-    #[test]
-    fn test_event_parser_service_type() {
-        let parser = MyServiceEventParser;
-        assert_eq!(parser.service_type(), Service::MyService);
     }
 }
 ```
