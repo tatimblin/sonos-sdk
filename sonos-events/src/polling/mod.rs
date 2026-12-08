@@ -1,7 +1,9 @@
 //! Polling system for transparent event fallback
 //!
-//! When a registration's UPnP events cannot be delivered (no first NOTIFY, a lost
-//! subscription, a known firewall, or a failed SUBSCRIBE), it is polled instead: its service state is read on an interval and an event is emitted
-//! whenever it changes.
+//! When a registration's UPnP events cannot be relied on (no subscription, no first
+//! NOTIFY on its subscription, or a device already known to drop callbacks), its
+//! task polls instead: the service state is read on an interval and an event is
+//! emitted whenever it changes. This module reads the state; the registration's
+//! state machine decides when.
 
 pub(crate) mod strategies;

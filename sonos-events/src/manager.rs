@@ -179,7 +179,7 @@ impl SonosEventManager {
     /// once the worker has shut down.
     ///
     /// This is a synchronous operation - no `.await` required. It cannot fail:
-    /// the worker builds its runtime and event broker on its own thread, and
+    /// the worker builds its runtime and callback server on its own thread, and
     /// logs and exits if either fails, after which every `acquire_watch`
     /// returns [`EventManagerError::WorkerDisconnected`].
     pub fn new(registry: Arc<dyn WatchRegistry>) -> (Self, mpsc::Receiver<EnrichedEvent>) {
@@ -576,10 +576,10 @@ mod tests {
         assert_eq!(registry.events(), ["register", "unregister"]);
 
         // Hold the port lock until the worker has exited: the registry sees the
-        // unregister on the pool's timer, before the worker has necessarily sent
-        // its SUBSCRIBE, which would otherwise reach the next test's fake speaker.
-        // The receiver disconnects once the worker has drained its commands and
-        // dropped its broker.
+        // unregister when the grace period ends, before the registration's task has
+        // necessarily sent its SUBSCRIBE, which would otherwise reach the next
+        // test's fake speaker. The receiver disconnects once the worker has closed
+        // its registrations and shut down.
         drop(manager);
         let deadline = std::time::Instant::now() + PATIENCE;
         loop {

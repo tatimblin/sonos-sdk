@@ -114,6 +114,7 @@ pub(crate) async fn run(
         env,
         subscription: None,
         last_polled: None,
+        pending_poll: None,
         parser: ApiEventProcessor::new(),
         gena: None,
         gena_kind: GenaKind::Subscribe,
@@ -175,6 +176,8 @@ struct Task {
     subscription: Option<Arc<ManagedSubscription>>,
     /// The last polled state, so only changes are delivered. Reset when polling starts.
     last_polled: Option<EventData>,
+    /// A poll's result, held until the machine decides whether to deliver it.
+    pending_poll: Option<(Instant, EventData)>,
     parser: ApiEventProcessor,
     gena: Option<JoinHandle<Gena>>,
     /// What `gena` is, for when it panics.
@@ -247,7 +250,11 @@ impl Task {
                     (observed_at, poller.poll(ip, service).await)
                 }));
             }
-            Action::DeliverPolled => {} // handled in `polled`, which has the data
+            Action::DeliverPolled => {
+                if let Some((observed_at, state)) = self.pending_poll.take() {
+                    self.deliver_polled(observed_at, state);
+                }
+            }
             Action::ReportSilent => {
                 let _ = self.env.worker.send(FromTask::Silent { ip });
             }
@@ -307,20 +314,13 @@ impl Task {
         }
     }
 
+    /// Hold a poll's result until the machine says whether to deliver it: one that
+    /// lands after a NOTIFY stopped polling, or after `Close`, is dropped.
     fn polled(&mut self, observed_at: Instant, result: PollingResult<EventData>) -> Input {
         let (ip, service) = self.key;
         match result {
             Ok(state) => {
-                if self.last_polled.as_ref() != Some(&state) {
-                    self.last_polled = Some(state.clone());
-                    self.send(
-                        EventSource::PollingDetection {
-                            poll_interval: self.env.timing.poll_interval,
-                        },
-                        state,
-                        observed_at,
-                    );
-                }
+                self.pending_poll = Some((observed_at, state));
                 Input::Polled
             }
             Err(error) => {
@@ -328,6 +328,21 @@ impl Task {
                 Input::PollFailed
             }
         }
+    }
+
+    /// Deliver a polled state if it differs from the last one delivered.
+    fn deliver_polled(&mut self, observed_at: Instant, state: EventData) {
+        if self.last_polled.as_ref() == Some(&state) {
+            return;
+        }
+        self.last_polled = Some(state.clone());
+        self.send(
+            EventSource::PollingDetection {
+                poll_interval: self.env.timing.poll_interval,
+            },
+            state,
+            observed_at,
+        );
     }
 
     fn deliver_notify(&self, payload: NotificationPayload) {
@@ -797,6 +812,30 @@ mod tests {
         );
         assert!(second.observed_at > first.observed_at);
         h.task.abort();
+    }
+
+    /// A poll still in flight when a NOTIFY stops polling is dropped, not delivered
+    /// after the NOTIFY.
+    #[tokio::test]
+    async fn a_poll_that_lands_after_events_resume_is_dropped() {
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _speaker = speaker_or_skip!(Script::new(&["uuid:x"], 1800, RenewReply::Grant(1800)));
+        // Blocked: polling from the start, first poll at 50 ms, back at 350 ms.
+        let (poller, timings) = counting_poller(Duration::from_millis(300));
+        let mut h = Harness::start(true, poller);
+        h.expect_message(is_bind("uuid:x")).await;
+        tokio::time::sleep(Duration::from_millis(150)).await; // the poll is out
+        h.notify("uuid:x");
+
+        tokio::time::sleep(Duration::from_millis(500)).await; // and has landed
+        assert_eq!(
+            timings.lock().unwrap().len(),
+            1,
+            "exactly one poll returned"
+        );
+        let sources: Vec<bool> = h.events.try_iter().map(|e| polled(&e)).collect();
+        assert_eq!(sources, [false], "only the NOTIFY is delivered");
+        drop(h.close().await);
     }
 
     /// L2: polling outlasts a long run of failures and delivers once the speaker
