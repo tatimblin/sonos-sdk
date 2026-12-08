@@ -23,7 +23,7 @@ tracing = { workspace = true }
 # compiles via `cargo clippy --all-targets`.
 sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.12.0" }
 proptest = { workspace = true }
-ureq = "2.9"
+ureq = { version = "2.9", default-features = false }
 
 [lints]
 workspace = true

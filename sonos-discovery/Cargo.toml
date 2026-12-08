@@ -13,7 +13,7 @@ exclude = ["tests/"]
 name = "sonos_discovery"
 
 [dependencies]
-ureq = "3.4"
+ureq = { version = "3.4", default-features = false }
 quick-xml = { workspace = true, features = ["serialize"] }
 serde = { workspace = true }
 if-addrs = { workspace = true }
