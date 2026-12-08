@@ -640,6 +640,13 @@ mod tests {
             requests.contains(&"SUBSCRIBE uuid:new".to_string()),
             "{requests:?}"
         );
+        // Let the best-effort UNSUBSCRIBE of the forgotten SID land before the port
+        // lock is released, or it reaches the next test's speaker.
+        assert!(
+            speaker
+                .wait_for(Duration::from_secs(5), |r| r == "UNSUBSCRIBE uuid:old")
+                .await
+        );
         drop(h.close().await);
     }
 
@@ -647,7 +654,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_resubscribe_polls() {
         let _port = crate::SPEAKER_PORT_LOCK.lock().await;
-        let _speaker = speaker_or_skip!(Script::new(
+        let speaker = speaker_or_skip!(Script::new(
             &["uuid:old"],
             2,
             RenewReply::PreconditionFailed
@@ -661,6 +668,13 @@ mod tests {
         assert!(
             polled(&h.next_event().await),
             "polls once the resubscribe fails"
+        );
+        // Let the best-effort UNSUBSCRIBE of the forgotten SID land before the port
+        // lock is released, or it reaches the next test's speaker.
+        assert!(
+            speaker
+                .wait_for(Duration::from_secs(5), |r| r == "UNSUBSCRIBE uuid:old")
+                .await
         );
         drop(h.close().await);
     }
@@ -732,11 +746,21 @@ mod tests {
         h.notify("uuid:flaky");
 
         // The SUBSCRIBE, then RENEWs at 1 s and after 50, 100 and 200 ms backoffs.
+        // Only this registration's requests: a straggler from an earlier test (a late
+        // best-effort UNSUBSCRIBE) can reach the port too.
+        let ours = || -> Vec<Instant> {
+            speaker
+                .timed_requests()
+                .into_iter()
+                .filter(|(_, r)| r == "SUBSCRIBE uuid:flaky")
+                .map(|(t, _)| t)
+                .collect()
+        };
         let deadline = Instant::now() + Duration::from_secs(5);
-        while speaker.requests().len() < 5 && Instant::now() < deadline {
+        while ours().len() < 5 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let at: Vec<Instant> = speaker.timed_requests().iter().map(|(t, _)| *t).collect();
+        let at = ours();
         assert!(at.len() >= 5, "{:?}", speaker.requests());
         let gaps: Vec<Duration> = at.windows(2).skip(1).map(|w| w[1] - w[0]).collect();
         assert!(
