@@ -132,37 +132,37 @@ mod tests {
     /// `(xml, model, room, udn)`.
     const SONOS_FIXTURES: &[(&str, &str, &str, &str)] = &[
         (
-            include_str!("../tests/fixtures/sonos_one_device.xml"),
+            include_str!("fixtures/sonos_one_device.xml"),
             "Sonos One",
             "Bedroom",
             "uuid:RINCON_001122AABB0101400",
         ),
         (
-            include_str!("../tests/fixtures/sonos_play1_device.xml"),
+            include_str!("fixtures/sonos_play1_device.xml"),
             "Sonos Play:1",
             "Dining Room",
             "uuid:RINCON_001122AABB0401400",
         ),
         (
-            include_str!("../tests/fixtures/sonos_playbar_device.xml"),
+            include_str!("fixtures/sonos_playbar_device.xml"),
             "Sonos Playbar",
             "TV Room",
             "uuid:RINCON_001122AABB0501400",
         ),
         (
-            include_str!("../tests/fixtures/sonos_amp_device.xml"),
+            include_str!("fixtures/sonos_amp_device.xml"),
             "Sonos Amp",
             "Living Room",
             "uuid:RINCON_001122AABB0201400",
         ),
         (
-            include_str!("../tests/fixtures/sonos_roam_device.xml"),
+            include_str!("fixtures/sonos_roam_device.xml"),
             "Sonos Roam 2",
             "Roam / Office",
             "uuid:RINCON_001122AABB0301400",
         ),
         (
-            include_str!("../tests/fixtures/minimal_sonos_device.xml"),
+            include_str!("fixtures/minimal_sonos_device.xml"),
             "Sonos One",
             "Test Room",
             "uuid:RINCON_TEST123456",
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn test_router_fixture_is_not_sonos() {
-        let xml = include_str!("../tests/fixtures/non_sonos_router_device.xml");
+        let xml = include_str!("fixtures/non_sonos_router_device.xml");
         let desc = DeviceDescription::from_xml(xml).unwrap();
         assert!(!desc.is_sonos_device());
     }
