@@ -35,9 +35,10 @@
 ## Usage
 
 ```rust,ignore
-let manager = SonosEventManager::new()?;
+let manager = SonosEventManager::new();
 let guard = manager.acquire_watch(&speaker_id, "volume", ip, Service::RenderingControl)?;
-for event in manager.iter() { /* ... */ }
+let events = manager.take_events().expect("first call");
+for event in events { /* ... */ }
 drop(guard); // Unsubscribe 50 ms later, unless re-acquired
 ```
 

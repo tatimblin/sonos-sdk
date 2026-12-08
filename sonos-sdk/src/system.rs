@@ -433,12 +433,7 @@ impl SonosSystem {
                         return Ok(());
                     };
                     tracing::debug!("initializing the event manager (first watch() call)");
-                    // A failure is returned to the caller of `watch()`, so it
-                    // is not logged here as well.
-                    let em = Arc::new(
-                        SonosEventManager::new()
-                            .map_err(|e| SdkError::EventManager(e.to_string()))?,
-                    );
+                    let em = Arc::new(SonosEventManager::new());
                     tracing::debug!("event manager created, wiring into the state manager");
                     // The StateManager owns the only lasting reference, in its
                     // own OnceLock. SonosSystem deliberately keeps none: a

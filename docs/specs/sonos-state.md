@@ -128,7 +128,7 @@ authoritative for "what changed", the store for "what is true now".
      apply() + emit  |                                     |
 +--------------------+-------------------------------------+------------------+
 |            event worker thread  (src/event_worker.rs:32, std::thread)        |
-|  run_event_loop (:70): for event in SonosEventManager::iter()  <-- blocking  |
+|  run_event_loop (:70): for event in SonosEventManager::take_events() <-block  |
 |    each event body wrapped in catch_unwind (:92) -> a panic skips one event  |
 |    ZoneGroupTopology -> decode_topology_event -> apply_topology_changes      |
 |    otherwise         -> ip_to_speaker -> coordinator gate -> decode_event    |
@@ -384,7 +384,7 @@ URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, trac
 ### 3.1 Primary Flow: an event becomes a notification
 
 ```
-SonosEventManager::iter()          sonos-event-manager/src/manager.rs:864
+SonosEventManager::take_events()  sonos-event-manager/src/manager.rs
         |  EnrichedEvent (blocking)
         v
 run_event_loop                     src/event_worker.rs:70
@@ -421,7 +421,7 @@ handle_event                       src/event_worker.rs:118
 **Step-by-step**:
 
 1. **Blocking drain** (`src/event_worker.rs:70`): a plain `std::thread` iterates
-   `SonosEventManager::iter()`. No tokio runtime is created or required by this crate.
+   the receiver from `SonosEventManager::take_events()`. No tokio runtime is created or required by this crate.
 2. **Panic containment** (`src/event_worker.rs:92`): the body for each event runs inside
    `std::panic::catch_unwind`. See 4.6 for why this exists and why it is sound.
 3. **Identity resolution** (`src/event_worker.rs:161`): the event's `speaker_ip` is mapped
@@ -901,7 +901,9 @@ cheap while `watch()` stays a single call for the user.
 `StateManager::new()` leaves `event_manager` as an unset `OnceLock`. The SDK installs an
 `EventInitFn` (`:54`, `set_event_init` at `:1277`); the first `watch()` calls it, which calls
 `set_event_manager()` (`:1221`) — wiring `StateWatchRegistry`, re-registering known devices,
-and spawning the worker. `OnceLock` makes every subsequent watch a no-op.
+and spawning the worker with the receiver from `take_events()`. `OnceLock` makes every
+subsequent watch a no-op. An event manager has one event receiver, so if one is handed to a
+second `StateManager` that one logs a warning and spawns no worker.
 
 #### Trade-offs
 
@@ -1311,7 +1313,7 @@ fallback).
 | `SpeakerInfo` | Local factory functions | `create_test_speaker_info()` in the relevant test module |
 | `ChangeEvent` delivery | Real `EventFanout` + `ChangeIterator` | Assert on `try_recv()` and on `event.change` |
 | `EnrichedEvent` | Direct struct construction | `src/decoder.rs` tests |
-| `SonosEventManager` | Not mocked | Worker helpers are tested directly instead of through `iter()` |
+| `SonosEventManager` | Not mocked | Worker helpers are tested directly instead of through `take_events()` |
 
 ---
 
@@ -1344,7 +1346,7 @@ fallback).
 
 | Resource | Acquisition | Release | Pooling |
 |----------|-------------|---------|---------|
-| Worker thread | First `set_event_manager()` | When the event-manager iterator ends | One per `StateManager`; clones get `_worker: None` |
+| Worker thread | First `set_event_manager()` | When the event-manager receiver closes | One per `StateManager`; clones get `_worker: None` |
 | `PropertyBag` entry | First `set` for that speaker | With the speaker | One per `(entity, property type)` |
 | `watched` hold | `register_watch` (counted) / `WatchGuard` acquisition (flag) | `unregister_watch` releases one count; `unregister_watches_for_service` clears the flag after the grace period. Entry removed at zero holds | Shared across `StateManager` clones |
 | UPnP subscription | Delegated | Delegated | `sonos-event-manager` |
@@ -1509,7 +1511,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | ChangeSource | Provenance of a value: `Event` (device NOTIFY), `LocalAction` (post-action write), `Fetch` (SOAP read) |
 | Coordinator | The speaker owning playback state for its group |
 | Satellite | A speaker marked `Invisible="1"` in topology (surround, sub) |
-| Event worker | The `std::thread` draining `SonosEventManager::iter()` |
+| Event worker | The `std::thread` draining `SonosEventManager::take_events()` |
 | Partial topology event | A `ZoneGroupTopology` NOTIFY that carries no `ZoneGroupState`, so it decodes to zero groups and is ignored rather than applied (3.2) |
 
 ### B. References
