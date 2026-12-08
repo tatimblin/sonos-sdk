@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.13.1...sonos-sdk-v0.13.2) - 2026-12-08
+
+### Other
+
+- *(events)* keep 412 tests' late UNSUBSCRIBE out of the next test
+
 ## [0.13.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.13.0...sonos-sdk-v0.13.1) - 2026-12-08
 
 ### Fixed
