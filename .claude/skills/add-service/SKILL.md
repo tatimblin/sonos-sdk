@@ -65,13 +65,13 @@ Use `/implement-service-stream` skill to add event streaming support.
 - `sonos-api/src/services/{service}/state.rs` - `{Service}State` + `poll()`
 - `sonos-stream/src/events/types.rs` - EventData variant wrapping `{Service}State`
 - `sonos-stream/src/events/processor.rs` - Event processor case
-- `sonos-stream/src/polling/strategies.rs` - ServicePoller impl
+- `sonos-stream/src/polling/strategies.rs` - polling arm in `poll_sonos()`
 
 **Key Tasks:**
 1. Define `{Service}State` in sonos-api with all state fields
 2. Add the `EventData::{Service}({Service}State)` variant
 3. Implement convert_api_event_data() case
-4. Implement ServicePoller for polling fallback
+4. Add the service's arm to `poll_sonos()` for polling fallback
 
 **Verify:**
 ```bash
@@ -154,7 +154,7 @@ cargo run -p sonos-sdk --example basic_usage_sdk
                         │
                         ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ sonos-stream: EventData enum, ServicePoller                 │
+│ sonos-stream: EventData enum, polling arm                   │
 └─────────────────────────────────────────────────────────────┘
                         │
                         ▼

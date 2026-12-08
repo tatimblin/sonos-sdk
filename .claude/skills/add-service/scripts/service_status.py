@@ -142,8 +142,8 @@ def check_stream_layer(service_name: str) -> dict:
     # Check polling strategies
     if FILES["stream"]["strategies"].exists():
         content = FILES["stream"]["strategies"].read_text()
-        poller_name = f"{service_name}Poller"
-        if f"struct {poller_name}" in content or f"pub struct {poller_name}" in content:
+        # One arm per service in the `match` in `poll_sonos()`.
+        if f"Service::{service_name} =>" in content:
             status["poller"] = True
 
     return status
@@ -246,7 +246,7 @@ def print_status(service_name: str):
     print(f"  State type:        {'✓' if stream['state_type'] else '✗'}")
     print(f"  EventData variant: {'✓' if stream['event_data_variant'] else '✗'}")
     print(f"  Processor case:    {'✓' if stream['processor_case'] else '✗'}")
-    print(f"  Poller impl:       {'✓' if stream['poller'] else '✗'}")
+    print(f"  Polling arm:       {'✓' if stream['poller'] else '✗'}")
 
     # Layer 3: State
     print("\n[Layer 3] sonos-state")

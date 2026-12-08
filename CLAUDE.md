@@ -62,12 +62,6 @@ cargo run -p sonos-sdk --example sdk_demo
 
 # State layer example (sonos-sdk-state - internal)
 cargo run -p sonos-sdk-state --example minimal_example
-
-# Event streaming examples (sonos-sdk-stream - internal)
-cargo run -p sonos-sdk-stream --example basic_usage
-cargo run -p sonos-sdk-stream --example async_realtime
-cargo run -p sonos-sdk-stream --example firewall_handling
-cargo run -p sonos-sdk-stream --example filtering_and_batch
 ```
 
 ### Linting and Formatting

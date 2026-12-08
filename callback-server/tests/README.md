@@ -10,7 +10,7 @@ This directory contains end-to-end integration tests for the callback server. Ev
 - Sends valid UPnP event notifications via HTTP POST
 - Verifies events are received and processed correctly
 - Tests both full UPnP headers (SID, NT, NTS) and minimal headers (SID only)
-- Validates unregistered subscriptions return 404
+- Events for an unregistered subscription are buffered and answered 200, not forwarded
 - Tests invalid requests (missing SID header) return 400
 
 ### `test_multiple_subscriptions_concurrent_events`
@@ -21,14 +21,14 @@ This directory contains end-to-end integration tests for the callback server. Ev
 
 ### `test_dynamic_subscription_management`
 - Tests subscription lifecycle (register/unregister)
-- Verifies events are rejected before registration (404)
-- Confirms events are accepted after registration (200)
-- Validates events are rejected after unregistration (404)
+- An event sent before registration is buffered (200) and replayed on register
+- Events after registration are forwarded at once (200)
+- Events after unregistration are buffered again (200), not forwarded
 
 ### `test_server_ip_and_url_detection`
 - Verifies server starts on correct IP and port
 - Tests URL format and reachability
-- Confirms server responds to HTTP requests
+- Confirms server responds to HTTP requests (a GET gets 404: only NOTIFY is served)
 
 ### `test_error_handling`
 - Tests various malformed requests

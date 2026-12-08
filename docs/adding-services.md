@@ -380,7 +380,7 @@ python .claude/skills/add-service/scripts/service_status.py --all
 |---------|-------|
 | Operation fails | API implementation, SOAP payload format |
 | Events not received | EventData variant, processor case |
-| Polling not working | ServicePoller impl, registration |
+| Polling not working | `poll_sonos` arm in `sonos-stream/src/polling/strategies.rs` |
 | State not updating | PropertyChange variant, decoder |
 | Property None | Decoder not parsing field |
 | fetch() missing | `Fetchable`/`GroupFetchable`/`FetchableWithContext` not implemented |

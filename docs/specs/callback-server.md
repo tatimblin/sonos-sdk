@@ -24,7 +24,7 @@ Without this crate, each device-specific implementation would need to duplicate 
 | P0 | Unified event stream | Single HTTP endpoint handles all speakers and services efficiently |
 | P0 | Bounded resource use under hostile input | The endpoint is unauthenticated and LAN-reachable; input validation is the only defence, so every buffer must have a ceiling |
 | P1 | Automatic port selection | Simplifies deployment by finding available ports in a range |
-| P1 | Graceful lifecycle management | Clean startup and shutdown without resource leaks |
+| P1 | Graceful lifecycle management | Clean startup, and dropping a value stops every task it spawned, so nothing outlives its owner |
 | P2 | Firewall detection | Proactively identify when devices cannot reach the callback server |
 
 ### 1.3 Non-Goals
@@ -41,8 +41,9 @@ Without this crate, each device-specific implementation would need to duplicate 
 - [x] UPnP NOTIFY requests with valid headers are accepted and routed
 - [x] Invalid requests (missing SID, wrong NT/NTS) are rejected with appropriate HTTP status codes
 - [x] Multiple concurrent subscriptions are handled without interference
-- [x] Server shuts down gracefully without dropping in-flight requests
+- [x] Dropping the server shuts it down gracefully without dropping in-flight requests
 - [x] Firewall status is detected per-device via event delivery monitoring
+- [x] Dropping the firewall coordinator stops its timeout monitor
 - [x] Oversized NOTIFY bodies are rejected before being buffered in memory
 - [x] The pending-event buffer cannot grow without bound from unrecognised SIDs
 - [x] Non-ASCII event payloads never panic the request handler
@@ -114,10 +115,15 @@ callback-server/
 
 | Module | Responsibility | Visibility |
 |--------|---------------|------------|
-| `lib` | Re-exports public API, module documentation | `pub` |
-| `server` | HTTP server lifecycle, port detection, IP discovery | `pub` (CallbackServer) |
-| `router` | Subscription registry, event routing | `pub` |
-| `firewall_detection` | Per-device firewall status monitoring | `pub` |
+| `lib` | Re-exports public API, module documentation | crate root |
+| `server` | HTTP server lifecycle, port detection, IP discovery | private; `CallbackServer` re-exported |
+| `router` | Subscription registry, event routing | private; `EventRouter`, `NotificationPayload` re-exported |
+| `firewall_detection` | Per-device firewall status monitoring | private; `FirewallDetectionCoordinator`, `FirewallStatus` re-exported |
+
+All three modules are private and the crate root re-exports the five public types, so each type
+has exactly one path (`callback_server::EventRouter`, not also
+`callback_server::router::EventRouter`) and rustc's dead-code lint sees anything the one
+consumer, `sonos-stream`, does not use.
 
 ### 2.3 Key Types
 
@@ -125,11 +131,17 @@ callback-server/
 
 ```rust
 pub struct CallbackServer {
-    port: u16,                                    // Bound port
     base_url: String,                             // Full callback URL (http://ip:port)
     event_router: Arc<EventRouter>,               // Shared router reference
-    shutdown_tx: Option<mpsc::Sender<()>>,        // Graceful shutdown signal
-    server_handle: Option<tokio::task::JoinHandle<()>>, // Background server task
+    _shutdown_tx: oneshot::Sender<()>,            // Dropped with the server: the shutdown signal
+}
+
+impl CallbackServer {
+    pub async fn new(port_range: (u16, u16), event_sender: mpsc::UnboundedSender<NotificationPayload>)
+        -> Result<Self, String>;
+    pub fn base_url(&self) -> &str;
+    pub fn router(&self) -> &Arc<EventRouter>;
+    pub fn local_ip_for_speaker(speaker_ip: Ipv4Addr) -> Option<Ipv4Addr>;
 }
 ```
 
@@ -137,10 +149,17 @@ pub struct CallbackServer {
 
 **Invariants**:
 - After construction, `base_url` contains a valid HTTP URL reachable from the local network
-- `shutdown_tx` and `server_handle` are `Some` until `shutdown()` is called
-- The bound port is available and listening
+- The bound port is listening for as long as the server value exists
+- The port is not stored separately: `base_url` already ends in it, and a second copy is a
+  second thing to keep in step
 
-**Ownership**: Created by the application, typically held for the duration of the program. Consumes `self` on shutdown.
+**Ownership**: Created by `sonos-stream`'s `EventBroker` and held for the broker's lifetime.
+There is no `shutdown` method. **Dropping the server shuts it down gracefully**: dropping
+`_shutdown_tx` completes the `oneshot` that the serve task's `with_graceful_shutdown` future
+awaits, so the listener closes at once and in-flight requests are allowed to finish. Nothing is
+ever sent on the channel; the drop is the signal. The serve task's `JoinHandle` is not kept,
+because no caller needs to await the server's exit and the task ends by itself once shutdown
+completes.
 
 #### `EventRouter`
 
@@ -169,11 +188,17 @@ into a TOCTOU gap between "is this SID registered?" and "buffer it".
 - `unregister()` drains buffered events to prevent stale replays
 - Thread-safe for concurrent registration/routing
 
+Public API: `new(event_sender)`, `register(subscription_id: String)`,
+`unregister(&str)` and `route_event(subscription_id, event_xml)`, all `async` except `new`. It
+is not `Clone`: it is shared through the `Arc` the server hands out, and a clone would share
+the same state anyway.
+
 **Ownership**: Owned by `CallbackServer` via `Arc`, accessible to consumers for registration management.
 
 #### `NotificationPayload`
 
 ```rust
+#[derive(Debug)]
 pub struct NotificationPayload {
     pub subscription_id: String,  // UPnP SID header value
     pub event_xml: String,        // Raw XML event body
@@ -182,9 +207,12 @@ pub struct NotificationPayload {
 ```
 
 **Purpose**: Generic container for UPnP event data. Deliberately simple to avoid device-specific assumptions.
+It is not `Clone`: every payload is moved from the router through the channel to its one
+consumer, so a body is never copied after decoding.
 
 **Invariants**:
-- `subscription_id` is never empty (validated by router before creation)
+- `subscription_id` is the SID header value, which the server requires to be present before
+  routing
 - `event_xml` contains the raw HTTP body (may be malformed XML; validation is consumer responsibility)
 - `received_at` is the monotonic instant the notification arrived, taken before the router's own
   lock. Consumers order state writes by it (see [sonos-state.md](./sonos-state.md) §4.1a),
@@ -197,19 +225,38 @@ so it is an `Instant`
 
 ```rust
 pub struct FirewallDetectionCoordinator {
-    device_states: Arc<RwLock<HashMap<IpAddr, Arc<RwLock<DeviceFirewallState>>>>>,
-    config: FirewallDetectionConfig,
-    detection_complete_tx: mpsc::UnboundedSender<DetectionResult>,
-    _timeout_task_handle: tokio::task::JoinHandle<()>,
+    device_states: Arc<RwLock<HashMap<IpAddr, DeviceFirewallState>>>,
+    event_wait_timeout: Duration,
+    timeout_task: tokio::task::JoinHandle<()>,   // aborted on drop
 }
+
+impl FirewallDetectionCoordinator {
+    pub fn new(event_wait_timeout: Duration) -> Self;      // spawns the monitor; needs a runtime
+    pub async fn on_first_subscription(&self, device_ip: IpAddr) -> FirewallStatus;
+    pub async fn on_event_received(&self, device_ip: IpAddr);
+    pub async fn is_tracking(&self, device_ip: IpAddr) -> bool;
+    pub async fn cancel_detection(&self, device_ip: IpAddr);
+    pub async fn get_device_status(&self, device_ip: IpAddr) -> FirewallStatus;
+}
+
+pub enum FirewallStatus { Unknown /* default */, Accessible, Blocked }
 ```
 
 **Purpose**: Monitors per-device event delivery to detect firewall blocking. Essential for enabling automatic fallback to polling in consuming crates.
 
 **Invariants**:
-- Each device IP has at most one active detection state
-- Detection completes either via event receipt (Accessible) or timeout (Blocked)
-- Background timeout monitor runs continuously until coordinator is dropped
+- Each device IP has at most one detection state
+- Detection completes either via event receipt (Accessible) or timeout (Blocked); there is no
+  error outcome, because detection only ever waits
+- A finished detection is cached for the coordinator's lifetime, unless evicted at the cap
+- At most `MAX_TRACKED_DEVICES` (100) devices are tracked
+- The background timeout monitor runs until the coordinator is dropped: its `Drop` aborts it.
+  The task holds only the state map, so nothing else would ever stop it, and a dropped
+  `JoinHandle` only detaches its task
+
+**Configuration**: the constructor takes only the wait timeout (`sonos-stream` passes 15 s).
+Caching is unconditional and the device cap is a constant: no consumer ever turned caching off
+or changed the cap, and a household has at most 32 players.
 
 ---
 
@@ -305,51 +352,54 @@ request.
 
 3. **URL Construction** (`new`): Combines IP and port into `http://ip:port` format.
 
-4. **Server Spawn** (`start_server`): Spawns a tokio task running `axum::serve(listener, app).with_graceful_shutdown(..)` on the listener bound in step 1. The router is a single `.fallback(handle_notify)` — `fallback` is what makes the path arbitrary, since the SID header rather than the URL is the routing key.
+4. **Server Spawn** (`start_server`): Spawns a tokio task running `axum::serve(listener, app).with_graceful_shutdown(..)` on the listener bound in step 1. The shutdown future awaits a `oneshot::Receiver` whose sender the `CallbackServer` holds, so it resolves when the server is dropped. The router is a single `.fallback(handle_notify)` — `fallback` is what makes the path arbitrary, since the SID header rather than the URL is the routing key.
 
 5. **Readiness**: no ready signal is needed. The socket is listening as soon as `bind` returns in step 1, before the task is spawned, so connections queue in its backlog even before the task first polls `accept`. Once `new()` returns, a caller may subscribe knowing events have somewhere to land. (An earlier version bound inside the spawned task and waited on a `ready_tx`/`ready_rx` channel; that channel existed only because the bind happened after `new()` had already chosen the port.)
 
 ### 3.3 Secondary Flow: Firewall Detection
 
 ```
-┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐
-│ on_first_sub()   │────▶│ start_detection  │────▶│ monitor_timeouts │
-│ Check cache      │     │ Create state     │     │ Background task  │
-└──────────────────┘     └──────────────────┘     └──────────────────┘
-       │                          │                        │
-       │                          │                        │
-       ▼                          ▼                        ▼
-firewall_detection.rs:148   firewall_detection.rs:233   firewall_detection.rs:263
+┌──────────────────────┐     ┌──────────────────┐
+│ on_first_subscription│────▶│ monitor_timeouts │
+│ Check cache, insert  │     │ Background task  │
+│ Unknown + started_at │     │ every 1 s        │
+└──────────────────────┘     └──────────────────┘
+          │                           │
+          ▼                           ▼
+firewall_detection.rs:88    firewall_detection.rs:180
 
-                    ┌──────────────────┐
-                    │ on_event_received│
-                    │ Mark accessible  │◀────── Event arrives
-                    └──────────────────┘
-                            │
-                            ▼
-                   firewall_detection.rs:187
+┌──────────────────┐                 ┌──────────────────┐
+│ on_event_received│◀── Event        │ cancel_detection │◀── SUBSCRIBE failed
+│ Mark accessible  │    arrives      │ Drop if Unknown  │
+└──────────────────┘                 └──────────────────┘
+          │                                    │
+          ▼                                    ▼
+firewall_detection.rs:131            firewall_detection.rs:156
 ```
 
 **Step-by-step**:
 
-1. **First Subscription** (`src/firewall_detection.rs:148-182`): When `sonos-stream` creates first subscription for a device:
-   - Check cache for existing status
-   - If cached and detection complete, return cached status
-   - Otherwise, start new detection
+1. **First Subscription** (`src/firewall_detection.rs:88-126`): `sonos-stream` calls this just
+   *before* the SUBSCRIBE for a device's first registration, so the device's initial event cannot
+   arrive before detection is listening:
+   - If the device has a finished status (`Accessible` or `Blocked`), return it
+   - Otherwise insert (or restart) a `DeviceFirewallState { status: Unknown, started_at: now }`,
+     first evicting an arbitrary entry if `MAX_TRACKED_DEVICES` (100) are already tracked, and
+     return `Unknown`
 
-2. **Start Detection** (`src/firewall_detection.rs:233-260`): Creates `DeviceFirewallState` with:
-   - Current timestamp as subscription time
-   - Status = Unknown
-   - Configured timeout duration
+2. **Background Monitoring** (`src/firewall_detection.rs:180-200`): Every 1 second, checks all
+   unfinished detections. One whose `started_at` is `event_wait_timeout` or more ago is marked
+   `Blocked`, with a `warn` naming the device. The status change is the whole result: consumers
+   read it with `get_device_status` rather than being notified.
 
-3. **Background Monitoring** (`src/firewall_detection.rs:263-304`): Every 1 second, checks all incomplete detections:
-   - If elapsed time >= timeout and no event received, mark as Blocked
-   - Send `DetectionResult` to notification channel
+3. **Event Reception** (`src/firewall_detection.rs:131-144`): `sonos-stream`'s event processor
+   calls this for every NOTIFY. If detection is in progress for the device, it is marked
+   `Accessible`; a finished status is left alone.
 
-4. **Event Reception** (`src/firewall_detection.rs:187-218`): When any event arrives:
-   - If detection in progress for this device IP, mark as Accessible
-   - Record first event time
-   - Send `DetectionResult` notification
+4. **Cancellation** (`src/firewall_detection.rs:156-168`): if the SUBSCRIBE that started a
+   detection fails, no event can arrive, so letting the timer run would report a firewall that is
+   not there. `cancel_detection` removes an `Unknown` entry and keeps a finished one.
+   `is_tracking` lets the caller start detection again on the device's next registration.
 
 ### 3.4 Error Flow
 
@@ -493,28 +543,29 @@ Per-device detection allows:
 
 #### How
 
-The `FirewallDetectionCoordinator` tracks each device IP separately (`src/firewall_detection.rs:82-94`):
+The `FirewallDetectionCoordinator` tracks each device IP separately (`src/firewall_detection.rs:47`):
 
 1. On first subscription for a device, start a detection timer
-2. If any event arrives from that IP within timeout (default 15s), mark as Accessible
-3. If timeout expires with no events, mark as Blocked
-4. Cache results for reuse (configurable)
+2. If any event arrives from that IP within the timeout (15s from `sonos-stream`), mark as Accessible
+3. If the timeout expires with no events, mark as Blocked
+4. Cache the result for the coordinator's lifetime
 
 ```rust
 // Consumer (sonos-stream) integrates like this:
-let status = coordinator.on_first_subscription(device_ip).await;
-match status {
-    FirewallStatus::Unknown => {
-        // Detection in progress, will receive result via channel
-    }
-    FirewallStatus::Accessible => {
-        // Use real-time events
-    }
+coordinator.on_first_subscription(device_ip).await;   // before the SUBSCRIBE
+// ... SUBSCRIBE; on failure: coordinator.cancel_detection(device_ip).await
+match coordinator.get_device_status(device_ip).await {
     FirewallStatus::Blocked => {
-        // Fall back to polling
+        // Poll at once
+    }
+    FirewallStatus::Accessible | FirewallStatus::Unknown => {
+        // Rely on events; the consumer's own event timeout covers an undecided device
     }
 }
 ```
+
+Results are read, not pushed: a status change only updates the map. Nothing consumed a push
+notification, so a channel and the task draining it would only cost a task per coordinator.
 
 #### Trade-offs
 
@@ -522,7 +573,9 @@ match status {
 |----------|----------------------|-------------------|
 | Event-based detection | Active probing (HTTP request to device) | Non-intrusive; works with UPnP flow naturally |
 | Per-device tracking | Global firewall status | Networks may have asymmetric access; one device working doesn't mean all work |
-| 15s default timeout | Shorter timeout | UPnP subscriptions can take time to propagate first event; 15s balances responsiveness with reliability |
+| 15s timeout | Shorter timeout | UPnP subscriptions can take time to propagate first event; 15s balances responsiveness with reliability |
+| Caller reads status | Push results over a channel | The only consumer checks status at registration; nothing would read a push |
+| Fixed cap of 100 devices, arbitrary eviction | Configurable LRU | A household has at most 32 players, so the cap only bounds hostile or pathological input |
 
 ### 4.4 Feature: UPnP Header Validation
 
@@ -538,7 +591,7 @@ Validates UPnP-specific headers (SID, NT, NTS) according to the UPnP Device Arch
 
 #### How
 
-Validation in `validate_upnp_headers` (`src/server.rs:475-490`):
+Validation in `validate_upnp_headers` (`src/server.rs:423-438`):
 
 ```rust
 fn validate_upnp_headers(sid: Option<&str>, nt: Option<&str>, nts: Option<&str>) -> bool {
@@ -637,7 +690,7 @@ encodes exactly this case and fails under a /24 implementation.
 
 ```rust
 /// Generic notification payload for UPnP event notifications.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct NotificationPayload {
     /// The subscription ID from the UPnP SID header
     pub subscription_id: String,
@@ -658,26 +711,29 @@ pub struct NotificationPayload {
 2. **Mutation**: Immutable after creation (all fields are `pub` but typically consumed without modification)
 3. **Destruction**: Dropped when consumer processes the event
 
-**Memory considerations**: Typical payload is ~1-5KB (XML event body). Clone is explicit, not implicit, so memory is predictable.
+**Memory considerations**: Typical payload is ~1-5KB (XML event body). The type is not `Clone`,
+so a payload is only ever moved and memory is predictable.
 
-#### `DeviceFirewallState`
+#### `DeviceFirewallState` (private)
 
 ```rust
-#[derive(Debug, Clone)]
-pub struct DeviceFirewallState {
-    pub device_ip: IpAddr,
-    pub status: FirewallStatus,
-    pub first_subscription_time: SystemTime,
-    pub first_event_time: Option<SystemTime>,
-    pub detection_completed: bool,
-    pub timeout_duration: Duration,
+#[derive(Debug, Clone, Copy)]
+struct DeviceFirewallState {
+    status: FirewallStatus,
+    /// When the first subscription for the device started detection.
+    started_at: Instant,
 }
 ```
 
+Detection is finished once `status` is no longer `Unknown`; there is no separate flag to keep in
+step with it. The device IP is the map key, the timeout is the coordinator's, and nothing read a
+first-event time, so the state holds only what the timeout monitor compares. `started_at` is an
+`Instant` because it is only ever measured against the monotonic clock.
+
 **Lifecycle**:
-1. **Creation**: Created in `start_detection_for_device()` when first subscription triggers detection
-2. **Mutation**: `status`, `first_event_time`, `detection_completed` updated when event arrives or timeout occurs
-3. **Destruction**: Evicted by the oldest-first eviction in `start_detection_for_device()` when `max_cached_devices` is reached; otherwise the entry lives for the life of the coordinator
+1. **Creation**: Inserted by `on_first_subscription()` when no finished status exists
+2. **Mutation**: `status` set to `Accessible` by `on_event_received()` or to `Blocked` by the timeout monitor
+3. **Destruction**: Removed by `cancel_detection()` while still `Unknown`, or evicted (an arbitrary entry) by `on_first_subscription()` when `MAX_TRACKED_DEVICES` is reached; otherwise the entry lives for the life of the coordinator
 
 ### 5.2 State Transitions
 
@@ -687,10 +743,10 @@ pub struct DeviceFirewallState {
                      on_first_subscription()
                             │
                             ▼
-                    ┌─────────────┐
-                    │   Unknown   │
-                    │ (detecting) │
-                    └─────────────┘
+                    ┌─────────────┐  cancel_detection()  ┌──────────────┐
+                    │   Unknown   │─────────────────────▶│ Not tracked  │
+                    │ (detecting) │                      │ (no entry)   │
+                    └─────────────┘                      └──────────────┘
                      │           │
     on_event_received()         timeout expires
                      │           │
@@ -700,7 +756,7 @@ pub struct DeviceFirewallState {
               │ (cached) │  │ (cached) │
               └──────────┘  └──────────┘
                      │           │
-    cache full, oldest entry evicted
+    MAX_TRACKED_DEVICES reached, entry evicted
                      │           │
                      ▼           ▼
               ┌─────────────────────────┐
@@ -710,9 +766,13 @@ pub struct DeviceFirewallState {
 ```
 
 **Invariants per state**:
-- **Unknown**: `detection_completed = false`, `first_event_time = None`
-- **Accessible**: `detection_completed = true`, `first_event_time = Some(t)` where t <= first_subscription_time + timeout
-- **Blocked**: `detection_completed = true`, `first_event_time = None`, elapsed >= timeout_duration
+- **Not tracked**: no entry; `get_device_status` reports `Unknown` and `is_tracking` is `false`
+- **Unknown**: entry present, `started_at` less than `event_wait_timeout` ago (or the monitor has
+  not run since); `cancel_detection` may remove it
+- **Accessible**: an event arrived while detecting; final for the entry's lifetime
+- **Blocked**: `event_wait_timeout` elapsed with no event; final for the entry's lifetime, so a
+  device that later sends events stays `Blocked` here (the consumer's own event detector stops
+  polling when they arrive)
 
 ---
 
@@ -735,7 +795,7 @@ on the SOAP transport from the callback server would invert the layering.
 
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
-| `sonos-stream` | Creates CallbackServer, registers subscriptions, receives NotificationPayload | Core API (CallbackServer, EventRouter, NotificationPayload) should be stable |
+| `sonos-stream` | Creates the CallbackServer, registers and unregisters SIDs with its EventRouter, receives NotificationPayload, and drives a FirewallDetectionCoordinator | The only dependent; every public item exists because it uses it |
 
 ### 6.3 External Systems
 
@@ -795,7 +855,7 @@ enum NotifyRejection {
 |---------|--------|---------|
 | `NotNotify` | 404 | Not a NOTIFY request. Deliberately **not** 405, which would advertise the NOTIFY verb to a scanner |
 | `InvalidUpnpHeaders` | 400 | Missing SID, bad NT/NTS, or a header value that is not UTF-8 |
-| `BodyTooLarge` | 413 | Declared `Content-Length` over `MAX_NOTIFY_BODY_BYTES` (logged at error level with the limit) |
+| `BodyTooLarge` | 413 | Declared `Content-Length` over `MAX_NOTIFY_BODY_BYTES` (logged at `warn` with the limit: if a speaker sent it, a real event was lost) |
 | `LengthRequired` | 411 | No parseable `Content-Length`, so the body cannot be bounded before reading |
 | `UnreadableBody` | 413 or 400 | The read hit `DefaultBodyLimit`, or the connection failed part-way. axum's own mapping is reused rather than second-guessed |
 
@@ -821,6 +881,7 @@ non-UTF-8 value is a malformed request from the client, not a server fault.
 | Pending buffer eviction | Partial | The dropped event's state is recovered on the next NOTIFY or poll for that SID |
 | Unknown subscription | Yes | Register subscription before events arrive |
 | Channel send failure | N/A | Not an error condition; indicates shutdown |
+| Server task error | No | `axum::serve` returning an error is logged at `error`; the server stops and the consumer's event timeout moves its registrations to polling |
 
 ---
 
@@ -855,12 +916,19 @@ The callback server emphasizes integration tests because the core value is HTTP 
 - [x] Interface selection among several candidates, most-specific prefix on overlap (`test_selects_interface_on_target_subnet`)
 - [x] CGNAT/VPN tunnel not chosen for a LAN target, in both `select_interface` and the target-less fallback (`test_tunnel_interface_not_chosen_for_lan_target`)
 - [x] Loopback / link-local / unspecified filtered out (`test_unusable_addresses_are_filtered`)
-- [x] UPnP header validation
+- [x] UPnP header validation, with NT and NTS checked independently (`test_validate_upnp_headers_checks_nt_and_nts_independently`)
+- [x] Dropping the server releases its port (`test_drop_shuts_the_server_down`)
 - [x] UTF-8-safe trace preview (`test_event_xml_preview_handles_multibyte_boundary`) — 198 ASCII bytes followed by a multi-byte codepoint spanning the truncation point
 - [x] Event router registration and routing
 - [x] Pending buffer cap and drop-oldest eviction (`test_pending_buffer_is_bounded`, `test_pending_buffer_evicts_oldest_first`)
 - [x] TTL sweep on `route_event`, not just `register()` (`test_stale_entries_swept_on_route`)
-- [x] Firewall detection state transitions
+- [x] Replayed events keep their original arrival instant (`test_replayed_event_keeps_original_arrival_instant`)
+- [x] Firewall detection state transitions: start, accessible on event, blocked on timeout,
+      cached reuse (`test_first_subscription_starts_monitoring`, `test_event_received_marks_accessible`,
+      `test_timeout_marks_blocked`, `test_cached_status_reused`)
+- [x] `cancel_detection` drops only unfinished detections (`test_cancel_detection_drops_only_unfinished_detections`)
+- [x] Dropping the coordinator stops its timeout monitor (`test_drop_stops_timeout_monitor`) —
+      observed through a `Weak` to the state map, which only the monitor task otherwise holds
 
 **Example**:
 ```rust
@@ -876,8 +944,7 @@ async fn test_event_router_register_and_route() {
 
     // Route an event
     let event_xml = "<event>test</event>".to_string();
-    let routed = router.route_event(sub_id.clone(), event_xml.clone()).await;
-    assert!(routed);
+    router.route_event(sub_id.clone(), event_xml.clone()).await;
 
     // Verify payload was sent
     let payload = rx.recv().await.unwrap();
@@ -898,6 +965,8 @@ async fn test_event_router_register_and_route() {
 - [x] Error handling for malformed requests (`test_error_handling`)
 - [x] SUBSCRIBE/NOTIFY race replay (`test_notify_before_register_is_replayed`)
 - [x] Oversized body rejected with 413 (`test_oversized_notify_body_rejected`)
+- [x] An invalid NT with no NTS rejected with 400 (`test_invalid_nt_without_nts_is_rejected`)
+- [x] A NOTIFY without `Content-Length` rejected with 411 (`test_notify_without_content_length_is_rejected`)
 
 **Example**:
 ```rust
@@ -976,20 +1045,25 @@ the whole block at once.
 
 1. **Event Routing** (`EventRouter::route_event`)
    - **Complexity**: O(1) average for HashSet lookup
-   - **Bottleneck**: RwLock acquisition for subscriptions set
-   - **Optimization**: Using `read()` lock for routing; write lock only for register/unregister
+   - **Bottleneck**: RwLock acquisition for the router state
+   - **Optimization**: None needed at UPnP event rates. `route_event` takes the *write* lock,
+     because the "is this SID registered?" check and the buffering of an unregistered one must be
+     one critical section (§2.3); `received_at` is taken before the lock so waiting on it is not
+     counted as part of the observation
 
 2. **HTTP Handler**
    - **Complexity**: O(1) for header extraction and validation
    - **Bottleneck**: Body allocation (`String::from_utf8_lossy` copies the whole body)
-   - **Optimization**: Bounded rather than eliminated — `content_length_limit` caps the body at 64 KiB, so the double allocation is bounded at ~128 KiB per request. Header validation runs first so invalid requests skip the copy entirely. Zero-copy is possible but not worth the complexity at these sizes.
+   - **Optimization**: Bounded rather than eliminated — `declared_content_length` and `DefaultBodyLimit` cap the body at 64 KiB, so the double allocation is bounded at ~128 KiB per request. Header validation runs first so invalid requests skip the copy entirely. Zero-copy is possible but not worth the complexity at these sizes.
 
 ### 9.3 Resource Management
 
 | Resource | Acquisition | Release | Pooling |
 |----------|-------------|---------|---------|
-| TCP port | On server creation | On shutdown | No - single port per server |
-| Tokio tasks | Server task on creation, timeout task for firewall detection | Graceful shutdown signal | No - long-lived tasks |
+| TCP port | On server creation | When the server is dropped (graceful shutdown closes the listener) | No - single port per server |
+| Server task | On server creation | Ends once graceful shutdown completes after the server is dropped | No - one per server |
+| Firewall timeout monitor task | On coordinator creation | Aborted by the coordinator's `Drop` | No - one per coordinator |
+| Device firewall states | On a device's first subscription | `cancel_detection`, eviction at `MAX_TRACKED_DEVICES` (100), or coordinator drop | No |
 | Channel buffers | Unbounded on creation | When receiver drops | No - grows as needed |
 | NOTIFY body buffer | Per request, capped at `MAX_NOTIFY_BODY_BYTES` (64 KiB) | End of request | No |
 | Pending event buffer | On buffering an unregistered SID, capped at `MAX_PENDING_EVENTS` (256) | TTL sweep, cap eviction, `register()` replay, or `unregister()` drain | No |
@@ -1009,7 +1083,7 @@ every unbounded buffer is a memory-exhaustion primitive.
 | Threat | Likelihood | Impact | Mitigation |
 |--------|------------|--------|------------|
 | Malicious HTTP requests | Medium | Low | Header validation rejects non-UPnP traffic before the body is decoded |
-| Memory exhaustion via large body | Medium | High | `content_length_limit(64 KiB)` → 413; missing `Content-Length` → 411 (§10.4) |
+| Memory exhaustion via large body | Medium | High | Declared or read size over 64 KiB → 413; missing `Content-Length` → 411 (§10.4) |
 | Memory exhaustion via pending buffer | Medium | High | `MAX_PENDING_EVENTS` cap (256) with drop-oldest, plus TTL sweep on every `route_event` (§10.5) |
 | Panic-based DoS via non-ASCII payload | Medium | Medium | `preview()` snaps truncation to a UTF-8 char boundary (§10.6) |
 | Subscription ID spoofing | Low | Medium | Events only routed to registered subscriptions |
@@ -1134,9 +1208,10 @@ The crate uses structured `tracing` events:
 |-------|--------------|
 | `info` | Server startup and bound port |
 | `trace` (startup) | Each port in the range that failed to bind, with the error |
-| `debug` | Incoming request details (method, path, body size, headers), event buffering, pending-buffer eviction, replay on register |
-| `trace` | Event XML body — truncated to `TRACE_PREVIEW_BYTES` via `preview()` when longer |
-| `error` | Invalid headers, oversized bodies (with the limit), firewall detection results |
+| `debug` | Rejected requests with invalid UPnP headers, unreadable bodies, accepted events, event buffering, pending-buffer eviction, replay on register, firewall detection start/accessible/cancel/eviction |
+| `trace` | Incoming request details (method, path, body size, headers); event XML body — truncated to `TRACE_PREVIEW_BYTES` via `preview()` when longer |
+| `warn` | Oversized bodies (with the limit); a device marked `Blocked` by firewall detection |
+| `error` | The serve task stopping with an error |
 
 **Note**: the `trace` level logs event bodies. `preview()` bounds both the output
 size and the char-boundary panic risk on that path.
@@ -1168,13 +1243,14 @@ Compile-time limits (not runtime-configurable; see §10.4 and §10.5 for rationa
 | `MAX_PENDING_EVENTS` | `256` | Maximum buffered events for unregistered SIDs |
 | `BUFFER_TTL` | `5 seconds` | Lifetime of a buffered pending event |
 
-For firewall detection (`FirewallDetectionConfig`):
+Firewall detection takes one constructor argument and one constant:
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `event_wait_timeout` | `Duration` | `15 seconds` | How long to wait for first event before marking as blocked |
-| `enable_caching` | `bool` | `true` | Whether to cache per-device firewall status |
-| `max_cached_devices` | `usize` | `100` | Maximum number of devices to track (LRU eviction) |
+| Setting | Type | Value | Description |
+|---------|------|-------|-------------|
+| `event_wait_timeout` (argument to `FirewallDetectionCoordinator::new`) | `Duration` | `15 seconds` from `sonos-stream` | How long to wait for first event before marking as blocked |
+| `MAX_TRACKED_DEVICES` (constant) | `usize` | `100` | Maximum number of devices tracked; past it an arbitrary entry is evicted |
+
+Caching a finished status is unconditional (§2.3).
 
 ---
 
@@ -1188,10 +1264,12 @@ For firewall detection (`FirewallDetectionConfig`):
 | `CallbackServer::base_url()` | Stable | Core functionality. The single authoritative source for the callback URL — consumers must read it, never rebuild `http://{ip}:{port}` themselves |
 | `CallbackServer::local_ip_for_speaker()` | Evolving | Reachability diagnostics; the hook for per-subscription URLs (§14.1) |
 | `CallbackServer::router()` | Stable | Router access pattern established |
-| `EventRouter::register/unregister` | Stable | Core functionality |
+| Dropping `CallbackServer` | Stable | The only way to shut the server down; graceful |
+| `EventRouter::new/register/unregister` | Stable | Core functionality |
 | `EventRouter::route_event` | Internal | Called by server, not typically by consumers |
 | `NotificationPayload` | Stable | Simple struct, fields are public |
-| `FirewallDetectionCoordinator` | Evolving | API may change as firewall detection matures |
+| `FirewallDetectionCoordinator` | Evolving | `new(event_wait_timeout)`, `on_first_subscription`, `on_event_received`, `is_tracking`, `cancel_detection`, `get_device_status`; dropping it stops its monitor |
+| `FirewallStatus` | Evolving | `Unknown` (default), `Accessible`, `Blocked` |
 
 ### 13.2 Breaking Changes
 
@@ -1222,7 +1300,7 @@ Published as `sonos-sdk-callback-server`, versioned from the workspace
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
 | No request-scoped tracing spans | `src/server.rs` (`handle_notify`) | Low | Add `#[tracing::instrument]` to the handler |
-| String-based errors for server startup | `src/server.rs` | Low | Consider `thiserror` enum. The *HTTP* errors are already a typed enum (`NotifyRejection`, §7.1); only the three `CallbackServer::new` failures are strings |
+| String-based errors for server startup | `src/server.rs` | Low | Consider `thiserror` enum. The *HTTP* errors are already a typed enum (`NotifyRejection`, §7.1); only the two `CallbackServer::new` failures are strings |
 
 ---
 

@@ -19,19 +19,21 @@ This method is the integration point in sonos-stream:
 
 ```rust
 fn convert_api_event_data(
-    &self,
-    service: &sonos_api::Service,
+    service: sonos_api::Service,
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
 ) -> EventProcessingResult<EventData> {
-    match service {
-        sonos_api::Service::AVTransport => {
-            // Handle AVTransport...
-        }
-        sonos_api::Service::RenderingControl => {
-            // Handle RenderingControl...
-        }
-        // Add new services here
-    }
+    let mismatch =
+        |_| EventProcessingError::Parsing(format!("Failed to downcast {service:?} event"));
+
+    Ok(match service {
+        sonos_api::Service::AVTransport => EventData::AVTransport(
+            api_event_data
+                .downcast::<AVTransportEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
+        // ... one arm per service; add new services here ...
+    })
 }
 ```
 

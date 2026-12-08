@@ -703,9 +703,9 @@ For a **UPnP NOTIFY**:
 3. The worker stamps from it rather than from `Instant::now()`.
 
 For a **poll**, the polling loop in `sonos-stream/src/polling/scheduler.rs` captures the instant
-immediately before `poll_device_state` and threads it into `EnrichedEvent::observed_at`. A poll
-response describes the device as of the request, exactly like `fetch()`, so the SOAP round trip,
-the change comparison, and `state_to_event_data` all fall *after* the observation. The capture
+immediately before the poll and threads it into `EnrichedEvent::observed_at`. A poll response
+describes the device as of the request, exactly like `fetch()`, so the SOAP round trip and the
+change comparison fall *after* the observation. The capture
 sits inside the loop iteration and below the interval sleep, not above it: backdating past the
 sleep would make a legitimately newer poll look older than it is and get dropped as stale —
 the inverse failure, and the more damaging one.

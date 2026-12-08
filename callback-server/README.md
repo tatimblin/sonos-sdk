@@ -19,10 +19,13 @@ Keeping the HTTP layer separate from device logic means:
 
 ## Components
 
-- **CallbackServer**: HTTP server that receives UPnP NOTIFY requests on a local port
+- **CallbackServer**: HTTP server that receives UPnP NOTIFY requests on a local port.
+  Dropping it shuts it down gracefully
 - **EventRouter**: Routes incoming events based on subscription IDs
-- **NotificationPayload**: Generic data structure containing subscription ID and event XML
-- **firewall_detection**: `FirewallStatus` plus the probe consumers use to decide whether callbacks reach them at all
+- **NotificationPayload**: Generic data structure containing subscription ID, event XML and
+  arrival instant
+- **FirewallDetectionCoordinator** / **FirewallStatus**: per-device detection of whether
+  callbacks reach the server at all, decided by whether a first event arrives in time
 
 ## Usage
 
@@ -30,32 +33,11 @@ Depend on it by its published name, bound to the `callback_server` lib name:
 
 ```toml
 [dependencies]
-callback-server = { package = "sonos-sdk-callback-server", path = "../callback-server", version = "0.8.0" }
+callback-server = { package = "sonos-sdk-callback-server", path = "../callback-server", version = "0.11.2" }
 ```
 
-Device-specific crates should create adapter layers that wrap the generic types and add domain-specific context.
-
-### Adapter Pattern
-
-The recommended pattern for using this crate is to create an adapter layer in the consuming crate:
-
-1. **Create a channel** for receiving generic `NotificationPayload` from callback-server
-2. **Spawn an adapter task** that receives notifications and adds device-specific context
-3. **Maintain a mapping** from subscription IDs to device-specific information
-4. **Convert** generic notifications into domain-specific events
-5. **Send** enriched events to your application's event processor
-
-Example adapter structure:
-
-```rust,ignore
-pub struct DeviceCallbackServer {
-    inner: callback_server::CallbackServer,
-    subscription_map: Arc<RwLock<HashMap<String, DeviceContext>>>,
-    device_event_sender: mpsc::UnboundedSender<DeviceEvent>,
-}
-```
-
-This pattern keeps the callback-server generic while allowing device-specific crates to add their own context and types.
+The only consumer is `sonos-sdk-stream`, which maps each subscription ID back to the
+speaker and service it belongs to and parses the event XML.
 
 ## Architecture
 
@@ -68,11 +50,12 @@ The callback-server is a thin layer that:
 
 All device-specific logic (speaker IDs, service types, event parsing) is handled by the consuming crate.
 
-Requests are rejected with a status code rather than forwarded when the SID header is missing,
-the subscription is not registered, `NT` appears without `NTS`, `Content-Length` is absent, or
-the body exceeds the size cap. A NOTIFY that arrives before its subscription is registered is
-held and replayed once registration lands, since Sonos can deliver the first event before the
-SUBSCRIBE response has been processed.
+Requests are rejected with a status code rather than forwarded when the method is not NOTIFY
+(404), `Content-Length` is absent (411), the body exceeds the size cap (413), or the SID header
+is missing or an `NT`/`NTS` header is present with the wrong value (400; each is checked on its
+own). A NOTIFY for a subscription that is not registered is answered 200 and held briefly, then
+replayed once registration lands, since Sonos can deliver the first event before the SUBSCRIBE
+response has been processed.
 
 ## Dependencies
 
