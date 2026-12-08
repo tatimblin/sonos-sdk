@@ -13,8 +13,8 @@ name = "sonos_event_manager"
 
 [dependencies]
 # Local workspace dependencies
-sonos-api = { path = "../sonos-api", version = "0.12.0" }
-sonos-stream = { package = "sonos-sdk-stream", path = "../sonos-stream", version = "0.12.0" }
+sonos-api = { path = "../sonos-api", version = "0.12.1" }
+sonos-stream = { package = "sonos-sdk-stream", path = "../sonos-stream", version = "0.12.1" }
 
 # Async runtime and utilities
 tokio = { workspace = true }

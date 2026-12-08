@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.12.0...sonos-sdk-v0.12.1) - 2026-12-08
+
+### Fixed
+
+- *(sdk,state)* report the live watch mode; document that watch() starts empty
+- *(stream)* keep polling through failures instead of giving up after five
+- *(stream)* poll only when events cannot be delivered, not when a speaker is idle
+
+### Other
+
+- drop TLS from ureq and ban TLS crates
+- describe the first-NOTIFY fallback rule and never-ending polling retries
+
 ## [0.12.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.11.3...sonos-sdk-v0.12.0) - 2026-12-08
 
 ### Fixed
