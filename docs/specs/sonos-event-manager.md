@@ -83,7 +83,7 @@ src/
 Holds the `sublease::Pool`, the late-bound `WatchRegistry` slot and the event receiver. It
 holds no command sender: the pool's transport owns the only one. Public API:
 
-- `new() -> Self` — infallible; spawns the worker, which uses `BrokerConfig::default()`. If the
+- `new() -> Self` — infallible; spawns the worker, which starts an `EventBroker::new()`. If the
   worker cannot build its runtime or broker it logs and exits, and every later
   `acquire_watch` that needs a subscribe returns `WorkerDisconnected`
 - `set_watch_registry(Arc<dyn WatchRegistry>)` — first call wins
@@ -209,7 +209,7 @@ event worker; later calls get `None`. Per-subscriber fan-out is `sonos-state`'s 
 
 | Direction | Crate | Use |
 |-----------|-------|-----|
-| Upstream | `sonos-stream` | `EventBroker`, `BrokerConfig`, `EnrichedEvent` |
+| Upstream | `sonos-stream` | `EventBroker`, `EventIterator`, `RegistrationId`, `EnrichedEvent` |
 | Upstream | `sonos-api` | `Service`, `SpeakerId` |
 | Upstream | `sublease` 0.2 | `Pool`, `Lease`, `Transport`, `TeardownError`; `ManualTimer` in tests |
 | Downstream | `sonos-state` | Implements `WatchRegistry`; consumes `take_events()` |

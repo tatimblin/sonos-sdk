@@ -117,130 +117,53 @@ event is type-erased, so the arm downcasts it and calls `into_state()`:
 
 ```rust
 fn convert_api_event_data(
-    &self,
-    service: &sonos_api::Service,
+    service: sonos_api::Service,
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
 ) -> EventProcessingResult<EventData> {
-    match service {
-        // ... existing matches ...
+    // ... `use` lines and the `mismatch` closure ...
 
-        sonos_api::Service::NewService => {
-            let event = api_event_data
+    Ok(match service {
+        // ... existing arms ...
+
+        sonos_api::Service::NewService => EventData::NewService(
+            api_event_data
                 .downcast::<sonos_api::services::new_service::NewServiceEvent>()
-                .map_err(|_| {
-                    EventProcessingError::Parsing(
-                        "Failed to downcast NewService event".to_string(),
-                    )
-                })?;
-            Ok(EventData::NewService(event.into_state()))
-        }
-    }
+                .map_err(mismatch)?
+                .into_state(),
+        ),
+    })
 }
 ```
 
 The match is exhaustive over `Service`, so adding a `Service` variant without this arm is
 a compile error rather than a silent drop.
 
-### Step 4: Implement Polling Strategy
+### Step 4: Add a Polling Arm
 
-Add a poller in `sonos-stream/src/polling/strategies.rs`. The trait has exactly three
-methods — `poll_state`, `state_to_event_data` and `service_type`. Change detection is the
-scheduler's job: it diffs consecutive JSON snapshots, so a poller never compares fields
-itself.
-
-```rust
-/// Polling strategy for NewService.
-///
-/// Delegates to `sonos_api::services::new_service::state::poll()`.
-pub struct NewServicePoller;
-
-#[async_trait]
-impl ServicePoller for NewServicePoller {
-    async fn poll_state(
-        &self,
-        client: &SonosClient,
-        pair: &SpeakerServicePair,
-    ) -> PollingResult<String> {
-        let client = client.clone();
-        let ip = pair.speaker_ip.to_string();
-
-        // `poll()` is blocking (ureq), so it must not run on the async worker.
-        let state = tokio::task::spawn_blocking(move || {
-            sonos_api::services::new_service::state::poll(&client, &ip)
-        })
-        .await
-        .map_err(|e| PollingError::Network(format!("Polling task panicked: {e}")))?
-        .map_err(|e| PollingError::Network(e.to_string()))?;
-
-        serde_json::to_string(&state)
-            .map_err(|e| PollingError::StateParsing(format!("Failed to serialize state: {e}")))
-    }
-
-    fn state_to_event_data(&self, json_state: &str) -> PollingResult<EventData> {
-        let state: sonos_api::services::new_service::state::NewServiceState =
-            serde_json::from_str(json_state).map_err(|e| {
-                PollingError::StateParsing(format!("Failed to deserialize NewService state: {e}"))
-            })?;
-        Ok(EventData::NewService(state))
-    }
-
-    fn service_type(&self) -> Service {
-        Service::NewService
-    }
-}
-```
-
-An action-only service (one with no Get operations, like GroupManagement) still needs a
-poller: return a stable empty state so the scheduler never sees a diff and never emits a
-spurious change event.
-
-Register the poller in `DeviceStatePoller::new()`:
+Add an arm to the `match` in `poll_sonos()` in `sonos-stream/src/polling/strategies.rs`.
+Each arm is a non-capturing closure that calls the service's blocking sonos-api `poll()` and
+wraps the result in its `EventData` variant; `poll_sonos` runs it on `spawn_blocking`.
+Change detection is the scheduler's job: it compares consecutive `EventData` values with
+`PartialEq`, so a poll never compares fields itself.
 
 ```rust
-impl DeviceStatePoller {
-    pub fn new() -> Self {
-        let mut service_pollers: HashMap<Service, Box<dyn ServicePoller>> = HashMap::new();
-
-        service_pollers.insert(Service::AVTransport, Box::new(AVTransportPoller));
-        service_pollers.insert(Service::RenderingControl, Box::new(RenderingControlPoller));
-        service_pollers.insert(Service::ZoneGroupTopology, Box::new(ZoneGroupTopologyPoller));
-        service_pollers.insert(Service::GroupManagement, Box::new(GroupManagementPoller));
-        service_pollers.insert(
-            Service::GroupRenderingControl,
-            Box::new(GroupRenderingControlPoller),
-        );
-        service_pollers.insert(Service::NewService, Box::new(NewServicePoller));  // Add
-
-        Self {
-            service_pollers,
-            sonos_client: SonosClient::new(),
-        }
-    }
-}
+let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match pair.service {
+    // ... existing arms ...
+    Service::NewService => |client, ip| {
+        new_service::state::poll(client, ip).map(EventData::NewService)
+    },
+};
 ```
+
+The match is exhaustive over `Service`, so a new variant without an arm is a compile error.
+An action-only service (one with no Get operations, like GroupManagement) returns a constant
+state from its arm without a request, so the scheduler sees no change after the first poll.
 
 ### Step 5: Add Tests
 
-Add tests in the appropriate `#[cfg(test)]` modules. Assert the round trip a poller
-depends on:
-
-```rust
-#[test]
-fn test_new_service_state_round_trips_through_json() {
-    let state = NewServiceState {
-        field1: Some("value".to_string()),
-        field2: Some(42),
-    };
-
-    let json = serde_json::to_string(&state).unwrap();
-    let decoded = NewServicePoller.state_to_event_data(&json).unwrap();
-
-    match decoded {
-        EventData::NewService(s) => assert_eq!(s, state),
-        other => panic!("wrong variant: {other:?}"),
-    }
-}
-```
+Event parsing is tested in sonos-api, next to `into_state()`. In sonos-stream, extend the
+processor tests if the new service's NOTIFY needs anything beyond the shared path; the polling
+arm itself only runs against a real speaker (see Step 6).
 
 ### Step 6: Verify
 
@@ -260,7 +183,7 @@ python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_
 | `sonos-api/src/services/{service}/events.rs` | Add `{Service}Event` + `into_state()` |
 | `sonos-stream/src/events/types.rs` | Add EventData variant wrapping `{Service}State` |
 | `sonos-stream/src/events/processor.rs` | Add case in `convert_api_event_data()` |
-| `sonos-stream/src/polling/strategies.rs` | Add ServicePoller impl + register |
+| `sonos-stream/src/polling/strategies.rs` | Add an arm to the `match` in `poll_sonos()` |
 
 ## Common Issues
 

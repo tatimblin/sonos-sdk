@@ -25,15 +25,14 @@
 - **Event Processing**: Raw UPnP event handling, parsing, and enrichment
 - **Subscription Lifecycle**: UPnP service subscription management with fallback
 - **Network Resilience**: Firewall detection and polling fallback
-- **Event Iteration**: Sync and async event iteration interfaces
+- **Event Delivery**: One async event stream for UPnP and polling events alike
 
 ## Key Features
 
 - **🔄 Transparent Event/Polling Switching**: Automatically switches between UPnP events and polling based on network conditions
-- **🔥 Proactive Firewall Detection**: Detects firewall blocking and starts polling without waiting for a timeout
-- **📡 Complete Event Enrichment**: Full event data with source attribution and timing information
-- **⚡ Optimized Iteration**: Both sync and async iterator patterns for different use cases
-- **🛡️ Intelligent Fallback**: Automatic fallback to polling when UPnP events become unavailable
+- **🔥 Proactive Firewall Detection**: Once a device is known to be firewalled, its later registrations poll from the start
+- **📡 Event Enrichment**: Every event carries its registration, speaker, service, source and observation instant
+- **🛡️ Subscription Upkeep**: Renewal at half the granted timeout, and a fresh SUBSCRIBE when a speaker has forgotten the subscription
 - **🔧 Resource Efficient**: Shared HTTP clients and connection pools
 
 ## Internal API Overview
@@ -43,29 +42,27 @@ Consumers above this layer (`sonos-event-manager`) own that runtime on a backgro
 thread and expose a sync API upward.
 
 ```rust,ignore
-use sonos_stream::{BrokerConfig, EventBroker, Service};
+use sonos_stream::{EventBroker, Service};
 
-let mut broker = EventBroker::new(BrokerConfig::default()).await?;
-let reg = broker
+let mut broker = EventBroker::new().await?;
+let mut events = broker.event_iterator()?;
+
+// Registering the same pair again returns the same ID and does nothing else.
+let id = broker
     .register_speaker_service("192.168.1.100".parse()?, Service::AVTransport)
     .await?;
 
-// Async consumption
-let mut events = broker.event_iterator()?;
 while let Some(enriched_event) = events.next_async().await {
     process_enriched_event(enriched_event);
 }
+
+broker.unregister_speaker_service(id).await?;
 ```
 
-`EventIterator` offers, in addition to `next_async()`:
-
-- `next_timeout(Duration)` — async, with a deadline
-- `try_next()` — non-blocking
-- `iter()` — a blocking sync iterator that drives the async receiver on the ambient runtime
-- `filter_by_registration(...)`, `filter_by_service(...)`, `filter_by_source_type(...)` — consuming filters
-- `stats()` — delivery counts and timeouts
-
-It also implements `futures::Stream`.
+`event_iterator()` hands out the one receiver, so a second call fails. Dropping the broker
+stops it: background and polling tasks are aborted, the callback server shuts down, and any
+subscription still held is cancelled with an UNSUBSCRIBE. `next_async()` then returns `None`
+once the queued events are drained.
 
 ## Event Types
 
@@ -78,10 +75,13 @@ The crate produces `EnrichedEvent` values carrying:
   - `GroupRenderingControl(GroupRenderingControlState)` - Group volume and mute
   - `GroupManagement(GroupManagementState)` - Group coordinator and member state
 - **Event Source**: `EventSource::UPnPNotification { subscription_id }` or `EventSource::PollingDetection { poll_interval }`
-- **Context**: `registration_id`, `speaker_ip`, `service`, `timestamp` (wall clock, for display) and `observed_at` (monotonic, for ordering)
+- **Context**: `registration_id`, `speaker_ip`, `service` and `observed_at`: the monotonic
+  instant the values were observed (NOTIFY arrival, or when the poll request went out), which
+  is what consumers order writes by
 
-Order two events by `observed_at`, never by `timestamp`: wall-clock time can step backwards
-when NTP corrects the clock.
+A poll fills every field it can read and is emitted only when the state differs from the
+previous poll. A NOTIFY fills the fields the speaker sent: all of them in the first one after a
+SUBSCRIBE, the changed ones after that.
 
 ## Network Resilience
 
@@ -99,7 +99,6 @@ This internal crate depends on:
 - [`callback-server`](../callback-server) - HTTP server for UPnP event callbacks and firewall detection
 - [`sonos-api`](../sonos-api) - Service definitions, operations and event parsers
 
-`sonos-discovery` is a dev-dependency only, used by the examples.
 
 ## Performance Characteristics
 
@@ -110,60 +109,21 @@ This internal crate depends on:
 
 ## Configuration
 
-`BrokerConfig` is a plain struct with a `Default`, plus builder-style setters:
+None. `EventBroker::new()` always runs on the crate-private `BrokerConfig::default()`:
 
-```rust,ignore
-use sonos_stream::BrokerConfig;
-use std::time::Duration;
-
-let config = BrokerConfig::default()
-    .with_callback_ports(3400, 3500)
-    .with_polling_interval(Duration::from_secs(5), Duration::from_secs(30))
-    .with_event_timeout(Duration::from_secs(30))
-    .with_buffer_size(1000)
-    .with_firewall_detection(true)
-    .with_force_polling(false);
-```
-
-| Field | Default | Meaning |
+| Setting | Default | Meaning |
 |-------|---------|---------|
 | `callback_port_range` | `(3400, 3500)` | Port range the callback server binds within |
 | `event_timeout` | 30s | How long without events before falling back to polling |
 | `base_polling_interval` | 5s | Poll interval (fixed) |
 | `max_polling_interval` | 30s | Cap on the backoff after a failed poll |
-| `event_buffer_size` | 1000 | Event channel buffer |
 | `max_concurrent_polls` | 50 | Cap on simultaneous polling tasks |
-| `enable_proactive_firewall_detection` | `true` | Detect blocked callbacks up front |
 | `firewall_event_wait_timeout` | 15s | How long to wait for a first event when deciding firewall status |
-| `enable_firewall_caching` | `true` | Cache per-device firewall state |
-| `max_cached_device_states` | 100 | Cap on that cache |
 | `max_registrations` | 1000 | Cap on speaker/service registrations |
-| `adaptive_polling` | `true` | Deprecated, has no effect |
 | `renewal_threshold` | 5min | The renewal loop checks at least every half of this. Renewal itself falls due at half each subscription's granted timeout |
-| `force_polling_mode` | `false` | Skip UPnP entirely; simulates a blocking firewall |
 
-`BrokerConfig::fast_polling()` is a preset with shorter intervals for tests.
-
-## Examples (For Development/Testing Only)
-
-The published package name is `sonos-sdk-stream`, which is what `-p` takes:
-
-```bash
-# Basic event streaming example
-cargo run -p sonos-sdk-stream --example basic_usage
-
-# Async real-time processing
-cargo run -p sonos-sdk-stream --example async_realtime
-
-# Firewall handling demonstration
-cargo run -p sonos-sdk-stream --example firewall_handling
-
-# Filtering and batch processing
-cargo run -p sonos-sdk-stream --example filtering_and_batch
-
-# Live end-to-end demo against real speakers
-cargo run -p sonos-sdk-stream --example live_demo
-```
+Tests override the fields directly to get an OS-assigned callback port and polling that never
+fires.
 
 ## Integration with sonos-state
 
@@ -176,17 +136,20 @@ The `sonos-state` crate consumes this crate through `sonos-event-manager`:
 
 ## Error Handling
 
-The crate provides structured error types:
-- `BrokerError` - Event broker operational errors
-- `RegistryError` - Speaker/service registration errors
-- `SubscriptionError` - UPnP subscription management errors
-- `PollingError` - Polling fallback errors
+`BrokerError` is the one error the API returns. It wraps a `RegistryError` (unknown
+registration, or the registration cap is full) or a `PollingError` (a registration whose
+SUBSCRIBE failed could not fall back to polling either), or reports that the callback server
+could not start or that the event iterator was already taken. A failed SUBSCRIBE on its own is
+not an error: the registration polls instead.
 
 ## Thread Safety
 
-- `EventBroker` can be shared across threads with `Arc`
-- Internal state is protected with appropriate synchronization primitives
-- `EventIterator` must be created inside a Tokio runtime; it captures a runtime handle so its sync `iter()` can block on the async receiver
+- `EventBroker` is `Send + Sync`; its methods take `&self` apart from `event_iterator`
+- It must be created inside a Tokio runtime, which its background tasks then run on
+- Blocking SOAP and GENA calls run on Tokio's blocking pool, so an unreachable speaker does
+  not hold the runtime thread. The exception is a subscription still held when the broker is
+  dropped: its UNSUBSCRIBE is sent from `Drop`, on the runtime thread. Unregister first to
+  avoid that
 
 ## Development Notes
 
@@ -194,7 +157,7 @@ The crate provides structured error types:
 
 - Event enrichment happens in `events/processor.rs`
 - Subscription lifecycle in `subscription/manager.rs`
-- Polling strategies in `polling/strategies.rs`
+- Per-service polling in `polling/strategies.rs` (one `match` over `Service`)
 - Firewall detection integration in `broker.rs`
 
 ## License

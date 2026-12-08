@@ -56,8 +56,7 @@ cargo run -p sonos-api --example cli_example -- <speaker_ip> <Service> <Operatio
 - [ ] Write `{Service}Event::into_state()` producing the same type
 - [ ] Add `EventData::{Service}({Service}State)` variant — no `Event` suffix on the variant
 - [ ] Add `convert_api_event_data()` case in processor: downcast, then `into_state()`
-- [ ] Implement `{Service}Poller` with `poll_state`, `state_to_event_data`, `service_type`
-- [ ] Register poller in `DeviceStatePoller::new()`
+- [ ] Add the service's arm to the `match` in `poll_sonos()` (polling/strategies.rs)
 
 ### Verification
 ```bash
@@ -209,7 +208,7 @@ Layer 4: SDK
 |---------|-------|
 | Operation fails | API implementation, SOAP payload format |
 | Events not received | EventData variant, processor case |
-| Polling not working | ServicePoller impl, DeviceStatePoller registration |
+| Polling not working | `poll_sonos()` arm in polling/strategies.rs |
 | State not updating | PropertyChange variant, decoder function |
 | Property None | decoder not parsing field, silent parse failure |
 | fetch() missing | Fetchable trait not implemented |

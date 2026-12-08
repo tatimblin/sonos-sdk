@@ -335,4 +335,3 @@ cargo run -p sonos-api --example test_operation -- 192.168.1.100 AVTransport Pla
 - [sonos-api README](../README.md) - Crate overview and basic usage
 - [Usage Guide](../USAGE.md) - Patterns for building your own applications
 - [Services README](../src/services/README.md) - Service layout and how to add a new UPnP service
-- [sonos-stream examples](../../sonos-stream/examples/) - Event streaming examples

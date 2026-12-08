@@ -50,7 +50,7 @@ These services are known from Sonos device descriptions but have no implementati
 |---|---|---|---|
 | API | Layer 1 | `sonos-api` | `Service` enum variant, operations module, event parsing |
 | Stream Events | Layer 2 | `sonos-stream` | `EventData` variant, event processor case |
-| Stream Polling | Layer 2 | `sonos-stream` | `ServicePoller` implementation (fallback when firewall blocks UPnP events) |
+| Stream Polling | Layer 2 | `sonos-stream` | Arm in `poll_sonos` (fallback when firewall blocks UPnP events) |
 | State Decoder | Layer 3 | `sonos-state` | Property structs, decoder functions, `PropertyChange` variants |
 | SDK Handles | Layer 4 | `sonos-sdk` | Property handles on `Speaker`/`Group` structs |
 | SDK Fetch | Layer 4 | `sonos-sdk` | `Fetchable`/`GroupFetchable` trait impl for on-demand reads |
@@ -107,13 +107,6 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 
 ### Tier 5: Quality and Testing
 
-- [x] Fix 2 pre-existing test failures in `sonos-stream` iterator tests (runtime-within-runtime
-      panic) — fixed by constructing the iterator inside `block_on` to capture the runtime
-      handle, then sync-iterating *outside* `block_on` so `SyncEventIterator::block_on()` never
-      nests runtimes. All 9 `events::iterator` tests pass. See the comments in
-      `sonos-stream/src/events/iterator.rs` (`test_sync_iteration`). The same
-      runtime-within-runtime hazard is why `sonos-state` uses `std::sync::mpsc` rather than
-      `tokio::sync::broadcast` (`sonos-state/src/iter.rs`)
 - [ ] Add integration tests for polling fallback paths (start/stop lifecycle now has
       offline unit coverage; see `specs/sonos-stream.md` 3.2)
 - [x] Replace the hand-rolled XML and HTTP helpers with public crates: deleted

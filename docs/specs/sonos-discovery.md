@@ -502,7 +502,7 @@ that can disagree.
 |-------|---------------|---------------------|
 | `sonos-sdk` | `get_with_timeout()` in `SonosSystem::new()` and its cache refresh; `Device` as the input to every constructor | Re-exports only `Device`, and only under the `test-support` feature (`sonos_sdk::sonos_discovery::Device`) |
 | `sonos-state` | `Device` as the input to `StateManager::add_devices` | `Device.id` format is stable (UDN) |
-| `sonos-api`, `sonos-stream` | Dev-dependency only: examples call `get_with_timeout()` | None |
+| `sonos-api` | Dev-dependency only: examples call `get_with_timeout()` | None |
 
 ### 6.3 External Systems
 
