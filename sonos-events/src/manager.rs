@@ -5,7 +5,7 @@
 //! reference counting and the grace period are [`sublease`]'s.
 
 use std::net::IpAddr;
-use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -21,18 +21,14 @@ use crate::worker::{spawn_event_worker, Command};
 /// How long a `(ip, service)` subscription outlives its last [`WatchGuard`].
 const GRACE_PERIOD: Duration = Duration::from_millis(50);
 
-/// The registry is installed after construction (by `StateManager`), but the
-/// transport that calls it is built with the pool, so both share this slot.
-type RegistrySlot = Arc<OnceLock<Arc<dyn WatchRegistry>>>;
-
 // ============================================================================
 // WatchRegistry trait
 // ============================================================================
 
 /// Trait for managing the watched-property set.
 ///
-/// Defined in sonos-event-manager, implemented by StateManager in sonos-state.
-/// Bridges the two crates without circular dependencies.
+/// Defined here, implemented by `StateManager` in sonos-state, which depends on
+/// this crate; the trait lets this crate call back into it.
 ///
 /// # Implementor contract
 ///
@@ -76,7 +72,7 @@ pub trait WatchRegistry: Send + Sync + 'static {
 /// worker.
 pub(crate) struct SonosTransport {
     command_tx: tokio_mpsc::UnboundedSender<Command>,
-    registry: RegistrySlot,
+    registry: Arc<dyn WatchRegistry>,
 }
 
 impl Transport for SonosTransport {
@@ -97,9 +93,7 @@ impl Transport for SonosTransport {
     /// registers on top of it, instead of landing in between and being wiped.
     fn unsubscribe(&self, &(ip, service): &Self::Key) -> Result<()> {
         let sent = self.command_tx.send(Command::Unsubscribe { ip, service });
-        if let Some(registry) = self.registry.get() {
-            registry.unregister_watches_for_service(ip, service);
-        }
+        self.registry.unregister_watches_for_service(ip, service);
         sent.map_err(|_| EventManagerError::WorkerDisconnected)
     }
 }
@@ -154,37 +148,39 @@ const _: fn() = || {
 /// in a background thread. All methods are blocking.
 pub struct SonosEventManager {
     pool: Pool<SonosTransport>,
-    registry: RegistrySlot,
-    /// Taken once, by [`take_events`](Self::take_events).
-    event_rx: Mutex<Option<mpsc::Receiver<EnrichedEvent>>>,
+    registry: Arc<dyn WatchRegistry>,
     _worker: JoinHandle<()>,
 }
 
 impl SonosEventManager {
-    /// Create a SonosEventManager and spawn its worker thread.
+    /// Create a SonosEventManager and spawn its worker thread, returning it with
+    /// the stream of events from every subscription.
+    ///
+    /// `registry` is told of every watch as it is acquired, and of every
+    /// service whose subscription is torn down. The receiver is the one
+    /// consumer of events: iterating it blocks until the next event, and ends
+    /// once the worker has shut down.
     ///
     /// This is a synchronous operation - no `.await` required. It cannot fail:
     /// the worker builds its runtime and event broker on its own thread, and
     /// logs and exits if either fails, after which every `acquire_watch`
     /// returns [`EventManagerError::WorkerDisconnected`].
-    #[allow(
-        clippy::new_without_default,
-        reason = "spawns a thread and binds a callback port; not a plain value"
-    )]
-    pub fn new() -> Self {
+    pub fn new(registry: Arc<dyn WatchRegistry>) -> (Self, mpsc::Receiver<EnrichedEvent>) {
         let (command_tx, command_rx) = tokio_mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::channel();
         let worker = spawn_event_worker(command_rx, event_tx);
-        Self::assemble(command_tx, event_rx, worker, |pool| pool)
+        (
+            Self::assemble(command_tx, registry, worker, |pool| pool),
+            event_rx,
+        )
     }
 
     fn assemble(
         command_tx: tokio_mpsc::UnboundedSender<Command>,
-        event_rx: mpsc::Receiver<EnrichedEvent>,
+        registry: Arc<dyn WatchRegistry>,
         worker: JoinHandle<()>,
         configure: impl FnOnce(sublease::Builder<SonosTransport>) -> sublease::Builder<SonosTransport>,
     ) -> Self {
-        let registry = RegistrySlot::default();
         // The transport holds the only command sender, so the channel closes
         // once the pool's state is gone: after its last teardown has been
         // enqueued, which the worker then drains before it exits.
@@ -198,16 +194,8 @@ impl SonosEventManager {
         Self {
             pool: configure(builder).build(),
             registry,
-            event_rx: Mutex::new(Some(event_rx)),
             _worker: worker,
         }
-    }
-
-    /// Set the watch registry (called once by StateManager during initialization).
-    ///
-    /// Subsequent calls are no-ops.
-    pub fn set_watch_registry(&self, registry: Arc<dyn WatchRegistry>) {
-        let _ = self.registry.set(registry);
     }
 
     /// Acquire a watch on a property, returning an RAII guard.
@@ -234,22 +222,9 @@ impl SonosEventManager {
         service: Service,
     ) -> Result<WatchGuard> {
         let lease = self.pool.lease((ip, service))?;
-        if let Some(registry) = self.registry.get() {
-            registry.register_watch(speaker_id, property_key, service);
-        }
+        self.registry
+            .register_watch(speaker_id, property_key, service);
         Ok(WatchGuard { _lease: lease })
-    }
-
-    /// Take the stream of events from every subscription.
-    ///
-    /// There is one consumer: the first call returns the receiver and every
-    /// later call returns `None`. Iterating it blocks until the next event, and
-    /// ends once the worker has shut down.
-    pub fn take_events(&self) -> Option<mpsc::Receiver<EnrichedEvent>> {
-        self.event_rx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
     }
 }
 
@@ -257,6 +232,7 @@ impl SonosEventManager {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
     use sublease::ManualTimer;
 
     const IP: &str = "192.168.1.100";
@@ -273,13 +249,11 @@ mod tests {
         ManualTimer,
     ) {
         let (command_tx, command_rx) = tokio_mpsc::unbounded_channel();
-        let (_event_tx, event_rx) = mpsc::channel();
         let timer = ManualTimer::new();
         let manager =
-            SonosEventManager::assemble(command_tx, event_rx, std::thread::spawn(|| {}), |pool| {
+            SonosEventManager::assemble(command_tx, registry, std::thread::spawn(|| {}), |pool| {
                 pool.timer(timer.clone())
             });
-        manager.set_watch_registry(registry);
         (manager, command_rx, timer)
     }
 
@@ -545,9 +519,8 @@ mod tests {
     #[test]
     fn test_new_smoke() {
         let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
-        let manager = SonosEventManager::new();
         let registry = Arc::new(OrderingRegistry::default());
-        manager.set_watch_registry(registry.clone());
+        let (manager, _events) = SonosEventManager::new(registry.clone());
 
         let guard = manager
             .acquire_watch(
@@ -565,12 +538,12 @@ mod tests {
         assert_eq!(registry.events(), ["register", "unregister"]);
     }
 
-    /// A NOTIFY reaches `take_events()` through the real worker: the speaker sends
+    /// A NOTIFY reaches the event receiver through the real worker: the speaker sends
     /// it to the callback URL the worker subscribed with, and it comes out of the
     /// receiver as a UPnP event.
     #[test]
     #[allow(clippy::print_stderr)] // reports a skip under --nocapture
-    fn test_notify_reaches_take_events() {
+    fn test_notify_reaches_the_event_receiver() {
         use crate::fake_speaker::{FakeSpeaker, RenewReply};
         use std::io::{Read, Write};
 
@@ -579,9 +552,7 @@ mod tests {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
         };
-        let manager = SonosEventManager::new();
-        manager.set_watch_registry(Arc::new(OrderingRegistry::default()));
-        let events = manager.take_events().expect("first call");
+        let (manager, events) = SonosEventManager::new(Arc::new(OrderingRegistry::default()));
         let guard = manager
             .acquire_watch(
                 &SpeakerId::new("RINCON_123"),
@@ -620,7 +591,7 @@ mod tests {
 
         let event = events
             .recv_timeout(PATIENCE)
-            .expect("the NOTIFY must come out of take_events()");
+            .expect("the NOTIFY must come out of the event receiver");
         assert_eq!(event.service, Service::RenderingControl);
         assert!(
             matches!(
@@ -651,13 +622,5 @@ mod tests {
             "{:?}",
             speaker.requests()
         );
-    }
-
-    /// The event stream has one consumer.
-    #[test]
-    fn test_take_events_once() {
-        let (manager, _rx, _timer) = manager_with(Arc::new(OrderingRegistry::default()));
-        assert!(manager.take_events().is_some());
-        assert!(manager.take_events().is_none());
     }
 }

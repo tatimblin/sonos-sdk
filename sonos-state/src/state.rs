@@ -254,7 +254,7 @@ impl ChangeEvent {
 /// - **`subscription`** is a single flag covering every `WatchGuard` acquired
 ///   through [`WatchRegistry::register_watch`]. It cannot be a counter, because
 ///   nothing decrements it one at a time: `WatchGuard::drop` only decrements
-///   `sonos-event-manager`'s per-`(ip, service)` subscription ref count, and
+///   sonos-events' per-`(ip, service)` subscription ref count, and
 ///   `unregister_watches_for_service` fires once, later, when *that* count hits
 ///   zero — at which point every contributing guard is provably gone. A counter
 ///   incremented per guard but cleared only in bulk would either leak (a watch
@@ -1240,30 +1240,26 @@ impl StateManager {
     pub fn start_events(&self) {
         let mut created = None;
         self.event_manager.get_or_init(|| {
-            let em = Arc::new(SonosEventManager::new());
-            created = Some(Arc::clone(&em));
-            em
+            // The registry goes in at construction, so no watch can be
+            // acquired before it is wired: `event_manager()` returns nothing
+            // until this closure has returned.
+            let registry = Arc::new(StateWatchRegistry {
+                watched: Arc::clone(&self.watched),
+                ip_to_speaker: Arc::clone(&self.ip_to_speaker),
+                key_to_service: Arc::clone(&self.key_to_service),
+                polled: Arc::clone(&self.polled),
+            });
+            let (em, events) = SonosEventManager::new(registry);
+            created = Some(events);
+            Arc::new(em)
         });
-        let Some(em) = created else {
+        let Some(events) = created else {
             tracing::debug!("events already started, ignoring");
             return;
         };
-        tracing::debug!("wiring event manager into StateManager");
 
-        // Wire this StateManager as the WatchRegistry
-        em.set_watch_registry(Arc::new(StateWatchRegistry {
-            watched: Arc::clone(&self.watched),
-            ip_to_speaker: Arc::clone(&self.ip_to_speaker),
-            key_to_service: Arc::clone(&self.key_to_service),
-            polled: Arc::clone(&self.polled),
-        }));
-
-        // Spawn event worker thread
-        // Pass the receiver, not `em`: the thread must not keep the manager
-        // alive, or dropping this StateManager would never tear it down.
-        let events = em
-            .take_events()
-            .expect("a newly created event manager still has its events");
+        // Pass the receiver, not the manager: the thread must not keep the
+        // manager alive, or dropping this StateManager would never tear it down.
         let worker = spawn_state_event_worker(
             events,
             Arc::clone(&self.store),
