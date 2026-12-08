@@ -21,7 +21,7 @@ ureq = { workspace = true }
 [dev-dependencies]
 # Used only by examples (cli_example, validate_rendering_control), which CI
 # compiles via `cargo clippy --all-targets`.
-sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.13.2" }
+sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.14.0" }
 proptest = { workspace = true }
 
 [lints]

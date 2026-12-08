@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.13.2...sonos-api-v0.14.0) - 2026-12-08
+
+### Other
+
+- soap-client folded into sonos-api on ureq 3
+- *(api)* [**breaking**] fold soap-client into sonos-api on ureq 3
+
 ## [0.13.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.12.1...sonos-api-v0.13.0) - 2026-12-08
 
 ### Other
