@@ -54,6 +54,7 @@ mod firewall;
 mod manager;
 mod manager_error;
 mod polling;
+mod registration;
 mod registry;
 mod subscription;
 mod worker;
