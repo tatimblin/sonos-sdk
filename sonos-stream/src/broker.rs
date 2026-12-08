@@ -293,7 +293,7 @@ impl EventBroker {
             event_sender.clone(),
             config.base_polling_interval,
             config.max_polling_interval,
-            config.adaptive_polling,
+            false,
             config.max_concurrent_polls,
         ));
 

@@ -23,7 +23,6 @@ Without this crate, developers would face:
 | P0 | Proactive firewall detection | Detect blocked firewalls immediately rather than waiting for timeout |
 | P1 | Resource efficiency | Share HTTP connections and minimize unnecessary polling |
 | P1 | Complete event enrichment | Every event includes full context (source, speaker, service, timestamp) |
-| P2 | Adaptive polling intervals | Adjust polling frequency based on device activity |
 | P2 | Comprehensive statistics | Expose operational metrics for debugging and monitoring |
 
 ### 1.3 Non-Goals
@@ -606,49 +605,46 @@ pub enum EventSource {
 | Unbounded channel | Bounded with backpressure | Events should never be dropped |
 | Source attribution | Source hiding | Debugging requires visibility |
 
-### 4.3 Feature: Adaptive Polling Intervals
+### 4.3 Feature: Fixed Polling Interval
 
 #### What
 
-Polling intervals automatically adjust based on device activity. Frequent changes trigger faster polling; idle devices poll less frequently.
+A polling task polls every `base_polling_interval` (5s by default) for as long as it
+runs. The interval does not adapt to how often state changes. After a failed poll the
+task backs off `base_polling_interval * 2^errors`, capped at `max_polling_interval`, and
+gives up after five consecutive failures (§3.3).
+
+`BrokerConfig::adaptive_polling` is kept only so existing code that sets it still
+compiles. It is `#[deprecated]` and has no effect. The matching `adaptive_polling`
+parameters on `PollingScheduler::new` and `PollingTask::start` are ignored, and
+`PollingSchedulerStats::adaptive_polling` is always `false`.
 
 #### Why
 
-Fixed polling intervals waste resources on idle devices while potentially missing rapid changes on active devices.
+Adaptive polling was removed because it only ever sped up. The scheduler recomputed the
+interval only when a poll saw a change, and always passed "now" as the last-change
+time, so every change halved the interval toward a 2s floor and the "back off when
+idle" branch could never run. Once a speaker had changed a few times, it was polled at
+2s for the rest of the task's life. Fixing it would mean tracking real change times per
+task for a fallback path that exists only while UPnP events are blocked. A fixed
+interval is predictable, and 5s is responsive enough for a fallback.
 
 #### How
 
-Adaptive intervals are calculated in `src/polling/scheduler.rs:338-356`:
-
-```rust
-fn calculate_adaptive_interval(
-    current_interval: Duration,
-    max_interval: Duration,
-    last_change_time: SystemTime,
-) -> Duration {
-    let time_since_change = SystemTime::now()
-        .duration_since(last_change_time)
-        .unwrap_or(Duration::ZERO);
-
-    if time_since_change < Duration::from_secs(30) {
-        // Recent activity - poll faster
-        (current_interval / 2).max(Duration::from_secs(2))
-    } else if time_since_change > Duration::from_secs(300) {
-        // No recent activity - poll slower
-        (current_interval * 2).min(max_interval)
-    } else {
-        current_interval
-    }
-}
-```
+`PollingTask::polling_loop` (`src/polling/scheduler.rs`) sleeps for the task's interval,
+polls, and emits a full-state event when the polled JSON differs from the last one. Each
+event carries `EventSource::PollingDetection { poll_interval }`, which is always the
+configured interval. `test_interval_stays_fixed_across_changes` pins this: a fake
+poller reports a change on every poll, and every event must arrive at, and report, the
+configured interval.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| Time-based adaptation | Change-rate-based | Simpler implementation, predictable behavior |
-| 2-second minimum | 1-second minimum | Avoid overwhelming devices |
-| Configurable max interval | Fixed 60-second max | Different use cases need different limits |
+| Fixed interval | Adaptive interval with real last-change tracking | Simpler and predictable. Polling is only a fallback |
+| Deprecate `adaptive_polling`, keep the field | Remove it | Removing a public field is a breaking change. Removal can wait for the next minor release |
+| `max_polling_interval` caps the error backoff | Uncapped exponential backoff | Recovery is noticed within 30s once a speaker answers again |
 
 ### 4.4 Feature: Service-Specific Polling Strategies
 
@@ -708,9 +704,9 @@ pub struct BrokerConfig {
     pub callback_port_range: (u16, u16),
     /// Timeout before considering UPnP events failed (default: 30s)
     pub event_timeout: Duration,
-    /// Base polling interval (default: 5s)
+    /// Fixed polling interval (default: 5s)
     pub base_polling_interval: Duration,
-    /// Maximum adaptive polling interval (default: 30s)
+    /// Cap on the error backoff between failed polls (default: 30s)
     pub max_polling_interval: Duration,
     /// Event channel buffer size (default: 1000)
     pub event_buffer_size: usize,
@@ -726,7 +722,8 @@ pub struct BrokerConfig {
     pub max_cached_device_states: usize,
     /// Maximum registrations (default: 1000)
     pub max_registrations: usize,
-    /// Adapt the polling interval to observed change rate (default: true)
+    /// Deprecated, no effect: polling always uses `base_polling_interval` (§4.3)
+    #[deprecated]
     pub adaptive_polling: bool,
     /// Upper bound, doubled, on the renewal loop's sleep: it checks at least every
     /// `renewal_threshold / 2` (default: 300s, so 150s). When renewal falls due is set by
@@ -994,7 +991,7 @@ other four), so a consumer reaches it as `sonos_stream::error::EventProcessingEr
 - [x] Registration duplicate detection (`src/registry.rs`)
 - [x] Event type creation and service mapping (`src/events/types.rs`)
 - [x] Iterator statistics tracking (`src/events/iterator.rs`)
-- [x] Adaptive interval calculation (`src/polling/scheduler.rs`)
+- [x] Polling interval stays fixed across changes (`src/polling/scheduler.rs`)
 - [x] Change detection for AVTransport/RenderingControl (`src/polling/strategies.rs`)
 - [x] Polling fallback lifecycle, all offline (see 3.2). One test per production call
       site, each verified to fail when that call site is deleted:
@@ -1220,13 +1217,13 @@ All major components expose `stats()` methods:
 |--------|------|---------|-------------|
 | `callback_port_range` | `(u16, u16)` | `(3400, 3500)` | Port range for callback server |
 | `event_timeout` | `Duration` | `30s` | Time before considering events failed |
-| `base_polling_interval` | `Duration` | `5s` | Initial polling interval |
-| `max_polling_interval` | `Duration` | `30s` | Maximum adaptive interval |
+| `base_polling_interval` | `Duration` | `5s` | Polling interval (fixed) |
+| `max_polling_interval` | `Duration` | `30s` | Cap on the error backoff |
 | `enable_proactive_firewall_detection` | `bool` | `true` | Enable immediate firewall detection |
 | `firewall_event_wait_timeout` | `Duration` | `15s` | Time to wait for first event |
 | `max_registrations` | `usize` | `1000` | Maximum speaker/service pairs |
 | `max_concurrent_polls` | `usize` | `50` | Maximum simultaneous polling tasks |
-| `adaptive_polling` | `bool` | `true` | Enable interval adaptation |
+| `adaptive_polling` | `bool` | `true` | Deprecated, no effect (§4.3) |
 
 ### 12.2 Configuration Presets
 
@@ -1323,7 +1320,6 @@ BrokerConfig::firewall_simulation()
 | **Registration** | A speaker IP + service type combination tracked by the broker |
 | **Enriched Event** | Raw event data combined with context (source, timing, registration ID) |
 | **Proactive Detection** | Determining firewall status before events timeout |
-| **Adaptive Polling** | Dynamically adjusting poll intervals based on activity |
 
 ### B. References
 

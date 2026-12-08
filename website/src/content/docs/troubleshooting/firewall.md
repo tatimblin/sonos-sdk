@@ -26,7 +26,7 @@ The SDK detects this and falls back to polling. You don't need to change your co
 
 **How detection works:** detection is per device and needs no probe traffic. After the first subscription to a device, the SDK waits up to **15 seconds** for a real UPnP event from it. If one arrives, that device is marked accessible. If none does, the device is marked blocked and switched to polling. The verdict is cached per device, so later subscriptions to the same speaker skip the wait.
 
-**Polling interval:** 5 seconds to start. Polling is adaptive — a property that rarely changes backs off toward a 30-second ceiling, and a busy one stays near the floor.
+**Polling interval:** 5 seconds. After a failed poll the SDK backs off, up to 30 seconds between retries.
 
 ## Common firewall scenarios
 
