@@ -86,9 +86,6 @@ use sonos_discovery::{get_with_timeout, Device};
 /// CLI-specific error types for better error handling and user experience
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
-    #[error("Device discovery error: {0}")]
-    Discovery(String),
-
     #[error("API operation error: {0}")]
     Api(#[from] ApiError),
 
@@ -269,13 +266,12 @@ impl OperationRegistry {
 ///
 /// * `Ok(Vec<Device>)` - List of discovered devices
 /// * `Err(CliError::NoDevicesFound)` - No devices found within timeout
-/// * `Err(CliError::Discovery(_))` - Network or other discovery errors
 ///
 /// # Requirements
 ///
 /// Validates requirements 1.1, 1.3, 1.4 from the specification
-pub async fn discover_devices() -> Result<Vec<Device>> {
-    discover_devices_with_timeout(Duration::from_secs(5)).await
+pub fn discover_devices() -> Result<Vec<Device>> {
+    discover_devices_with_timeout(Duration::from_secs(5))
 }
 
 /// Discover Sonos devices with a custom timeout
@@ -283,14 +279,11 @@ pub async fn discover_devices() -> Result<Vec<Device>> {
 /// # Arguments
 ///
 /// * `timeout` - Maximum duration to wait for device discovery
-pub async fn discover_devices_with_timeout(timeout: Duration) -> Result<Vec<Device>> {
+pub fn discover_devices_with_timeout(timeout: Duration) -> Result<Vec<Device>> {
     println!("Discovering Sonos devices on the network...");
     println!("This may take up to {} seconds...", timeout.as_secs());
 
-    // Use tokio::task::spawn_blocking to run the blocking discovery in a separate thread
-    let devices = tokio::task::spawn_blocking(move || get_with_timeout(timeout))
-        .await
-        .map_err(|e| CliError::Discovery(format!("Task join error: {e}")))?;
+    let devices = get_with_timeout(timeout);
 
     if devices.is_empty() {
         println!("No Sonos devices found on the network.");
@@ -1206,8 +1199,7 @@ pub fn run_operation_menu(
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // Display welcome message and setup information
     display_welcome_message();
 
@@ -1227,7 +1219,7 @@ async fn main() -> Result<()> {
     println!();
 
     // Discover devices with enhanced error handling
-    let devices = match discover_devices_with_enhanced_error_handling().await {
+    let devices = match discover_devices_with_enhanced_error_handling() {
         Ok(devices) => devices,
         Err(e) => {
             display_discovery_error(&e);
@@ -1306,20 +1298,19 @@ fn display_welcome_message() {
 
 /// Setup signal handling for graceful shutdown
 fn setup_signal_handling() {
-    // Note: In a real application, you might want to use tokio::signal
-    // For this example, we'll rely on the default Ctrl+C handling
+    // This example relies on the default Ctrl+C handling.
     println!("✓ Signal handling configured (Ctrl+C to exit)");
 }
 
 /// Enhanced device discovery with better error messages and retry options
-async fn discover_devices_with_enhanced_error_handling() -> Result<Vec<Device>> {
+fn discover_devices_with_enhanced_error_handling() -> Result<Vec<Device>> {
     const MAX_RETRIES: u32 = 3;
     let mut attempt = 1;
 
     loop {
         println!("🔍 Discovering Sonos devices... (attempt {attempt}/{MAX_RETRIES})");
 
-        match discover_devices().await {
+        match discover_devices() {
             Ok(devices) => return Ok(devices),
             Err(CliError::NoDevicesFound) if attempt < MAX_RETRIES => {
                 println!("   No devices found on attempt {attempt}");
@@ -1387,12 +1378,6 @@ fn display_discovery_error(error: &CliError) {
             println!("   3. Verify your firewall allows network discovery");
             println!("   4. Try opening the Sonos app to ensure speakers are responsive");
             println!("   5. Wait a moment and try running the example again");
-        }
-        CliError::Discovery(discovery_error) => {
-            println!("Network discovery error: {discovery_error}");
-            println!();
-            println!("💡 This might be a temporary network issue.");
-            println!("   Try running the example again in a few moments.");
         }
         _ => {
             println!("Unexpected error during discovery: {error}");

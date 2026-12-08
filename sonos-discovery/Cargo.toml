@@ -14,7 +14,7 @@ name = "sonos_discovery"
 
 [dependencies]
 ureq = "3.4"
-quick-xml = { workspace = true }
+quick-xml = { workspace = true, features = ["serialize"] }
 serde = { workspace = true }
 if-addrs = { workspace = true }
 tracing = { workspace = true }
