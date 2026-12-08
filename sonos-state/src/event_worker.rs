@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use parking_lot::RwLock;
 
-use sonos_stream::events::{EnrichedEvent, EventData};
+use sonos_stream::events::{EnrichedEvent, EventData, EventSource};
 
 use sonos_api::ServiceScope;
 
@@ -18,8 +18,8 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{GroupMembership, Position, Property, Scope};
 use crate::state::{
-    is_pair_watched, ChangeEvent, ChangeSource, PositionRefreshFn, StateStore, WatchCounts,
-    WriteStamp,
+    is_pair_watched, ChangeEvent, ChangeSource, PolledSubscriptions, PositionRefreshFn, StateStore,
+    WatchCounts, WriteStamp,
 };
 
 /// Spawns the state event worker thread
@@ -31,6 +31,8 @@ use crate::state::{
 /// - Emits ChangeEvents for watched properties
 /// - Asks for a fresh `Position` when a watched one has jumped (see
 ///   [`position_refresh_target`])
+/// - Records whether each subscription is being delivered by polling (see
+///   [`record_delivery`])
 ///
 /// It takes the event receiver, not the `SonosEventManager`: holding the
 /// manager here would keep it alive for as long as this thread runs, while this
@@ -42,6 +44,7 @@ pub(crate) fn spawn_state_event_worker(
     fanout: Arc<EventFanout>,
     ip_to_speaker: Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     position_refresh: Arc<OnceLock<PositionRefreshFn>>,
+    polled: Arc<RwLock<PolledSubscriptions>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         tracing::debug!("state event worker started, waiting for events");
@@ -54,6 +57,7 @@ pub(crate) fn spawn_state_event_worker(
             &fanout,
             &ip_to_speaker,
             &position_refresh,
+            &polled,
         );
 
         tracing::info!("state event worker stopped");
@@ -82,12 +86,15 @@ fn run_event_loop<I>(
     fanout: &EventFanout,
     ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     position_refresh: &OnceLock<PositionRefreshFn>,
+    polled: &RwLock<PolledSubscriptions>,
 ) where
     I: Iterator<Item = EnrichedEvent>,
 {
     let mut panic_count: u64 = 0;
 
     for event in events {
+        record_delivery(polled, &event);
+
         // `AssertUnwindSafe` is sound here for two reasons:
         //
         // 1. Every piece of shared state is behind a `parking_lot::RwLock`,
@@ -124,6 +131,21 @@ fn run_event_loop<I>(
             }
         }
     }
+}
+
+/// Note which mechanism delivered `event`'s subscription.
+///
+/// The stream switches a subscription to polling when its NOTIFYs stop, and
+/// back when one arrives, without telling anyone. Each event still says where it
+/// came from, so the latest event's source is the current mode. Recorded for
+/// every event, before any filtering, because a polled update that changes
+/// nothing a watcher cares about is still evidence of the fallback.
+fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &EnrichedEvent) {
+    let pair = (event.speaker_ip, event.service);
+    match event.event_source {
+        EventSource::PollingDetection { .. } => polled.write().insert(pair),
+        EventSource::UPnPNotification { .. } => polled.write().remove(&pair),
+    };
 }
 
 /// Process a single event: resolve identity, gate on coordinator, decode, apply.
@@ -1286,6 +1308,45 @@ mod tests {
         )
     }
 
+    /// The latest event's source is the subscription's delivery mode: a polled
+    /// update marks it as polling, and the next NOTIFY clears that again. The
+    /// polled event is for an unwatched property of a speaker the worker does
+    /// not know, so it is recorded before any of the filtering that drops it.
+    #[test]
+    fn test_event_source_records_whether_a_subscription_is_polling() {
+        let (store, watched, fanout, _iter, ip_to_speaker, _, ip) = one_speaker_worker_fixture();
+        let polled = RwLock::new(PolledSubscriptions::new());
+        let pair = (ip, Service::RenderingControl);
+        let run = |event: EnrichedEvent| {
+            run_event_loop(
+                std::iter::once(event),
+                &store,
+                &watched,
+                &fanout,
+                &ip_to_speaker,
+                &OnceLock::new(),
+                &polled,
+            );
+        };
+
+        let mut by_poll = volume_event(ip, 10, std::time::Instant::now());
+        by_poll.event_source = EventSource::PollingDetection {
+            poll_interval: std::time::Duration::from_secs(5),
+        };
+        ip_to_speaker.write().clear();
+        run(by_poll);
+        assert!(
+            polled.read().contains(&pair),
+            "a polled update means polling"
+        );
+
+        run(volume_event(ip, 11, std::time::Instant::now()));
+        assert!(
+            !polled.read().contains(&pair),
+            "a NOTIFY means events again"
+        );
+    }
+
     /// A store, watch set, channel and IP map wired up for one speaker.
     #[allow(clippy::type_complexity)]
     fn one_speaker_worker_fixture() -> (
@@ -1525,6 +1586,7 @@ mod tests {
             &fanout,
             &ip_to_speaker,
             &OnceLock::new(),
+            &RwLock::new(PolledSubscriptions::new()),
         );
 
         // The valid event was still processed and its notification delivered

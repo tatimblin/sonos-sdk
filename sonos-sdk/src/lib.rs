@@ -40,7 +40,8 @@
 //! - **Cheap constructor**: `SonosSystem::new()` does discovery only — event infrastructure is lazy
 //! - **DOM-like API**: Access properties directly on speaker objects
 //! - **Three access patterns**: `get()` for cached, `fetch()` for fresh, `watch()` for reactive,
-//!   plus `set()` on writable properties (`speaker.bass.set(Bass::new(3))?`)
+//!   plus `set()` on writable properties (`speaker.bass.set(Bass::new(3))?`). `watch()` returns
+//!   before the first value arrives; `watch_or_fetch()` fetches one if the cache is empty
 //! - **Fluent navigation**: `speaker.group()`, `group.speaker("name")`
 //! - **Type safety**: All properties are strongly typed
 //! - **Resource efficiency**: Shared state management and HTTP connections

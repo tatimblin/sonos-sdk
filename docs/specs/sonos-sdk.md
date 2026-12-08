@@ -278,7 +278,7 @@ implementation of each verb regardless of property.
 | Method | Cost |
 |--------|------|
 | `get(&self) -> Option<P>` | One read lock on the state store, one clone |
-| `watch(&self) -> Result<WatchHandle<P>, SdkError>` | Lazy event init on first call; then a ref-count increment |
+| `watch(&self) -> Result<WatchHandle<P>, SdkError>` | Lazy event init on first call; then a ref-count increment. No speaker I/O, and no value until the first update lands |
 | `is_watched(&self) -> bool` | One read lock |
 | `speaker_id()` / `speaker_ip()` | Field reads |
 | `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
@@ -302,7 +302,7 @@ unshared one. `GroupContext` is its group equivalent, additionally carrying
 #[must_use = "dropping the handle starts the grace period — hold it to keep the subscription alive"]
 pub struct WatchHandle<P> {
     read: Box<dyn Fn() -> Option<P> + Send + Sync>,
-    mode: WatchMode,
+    mode: Box<dyn Fn() -> WatchMode + Send + Sync>,
     _cleanup: WatchCleanup,
 }
 ```
@@ -311,7 +311,7 @@ pub struct WatchHandle<P> {
 
 | Method | Behaviour |
 |--------|-----------|
-| `mode()` | Which delivery mode the watch got |
+| `mode()` | How updates are being delivered **now** — a live read, like `value()` |
 | `value()` | Reads the store **on every call** and returns `Option<P>` by value |
 | `has_value()` | The same read, discarding the value |
 | `has_realtime_events()` | `mode() == WatchMode::Events` |
@@ -330,11 +330,27 @@ constraint — and the type is not `Clone`, because each handle is exactly one h
 ```rust
 pub enum WatchMode {
     Events,     // real-time UPnP
-    Polling,    // event manager present, polling fallback in force
+    Polling,    // polling fallback in force, or the subscription could not be requested
     CacheOnly,  // no event manager; the watched-set entry is held, nothing subscribes
 }
 ```
 
+`mode()` is read live. A handle that resolved to `Events` builds its reader with
+`mode_reader` (`src/property/handles.rs`), which asks
+`StateManager::is_polling(ip, service)` about the subscription the handle holds — the
+coordinator's for a `PerCoordinator` property. sonos-stream switches a subscription to polling
+when its NOTIFYs stop (30 s without one, or a failed firewall check) and back when one arrives,
+and tells nobody; but every `EnrichedEvent` carries its `EventSource`, and the state worker
+records the source of each subscription's latest update ([sonos-state.md](sonos-state.md)).
+So the handle reports `Polling` from the first polled update and `Events` again from the next
+NOTIFY. A handle that resolved to `Polling` (the event worker is gone) or `CacheOnly` holds no
+subscription and is fixed.
+
+Why "latest update's source" rather than asking the stream: the stream's polling flag lives on
+its tokio runtime behind the event manager's command channel, which has no reply path. The
+event source already crosses every layer, so reading it costs one set and no new plumbing. The
+price is lag: the switch shows with the first polled update, not the instant polling starts
+(at most one poll interval, 5 s by default).
 `CacheOnly` is what an offline-constructed system produces, and what any system produces before
 an `EventInitFn` has been installed. The cleanup for it is a `CacheOnlyGuard`
 (`src/property/handles.rs`), which releases one reference-counted hold on
@@ -554,7 +570,7 @@ speaker.volume.watch()                     src/property/handles.rs
         +-- build the read closure, capturing Arc<SpeakerContext>
         |     it calls the same get_property() that `get()` calls
         |
-        +-- WatchHandle { read, mode, _cleanup }
+        +-- WatchHandle { read, mode: mode_reader(..), _cleanup }
         |
         +-- drop -> WatchGuard drops its sublease Lease
               at zero leases, a 50 ms grace period starts
@@ -586,6 +602,15 @@ worker. Returning `Option<&P>` would either pin that lock for the handle's lifet
 value the worker is free to replace. Properties are small and `Clone` by trait bound. This also
 rules out `Deref<Target = Option<P>>`, which must return a reference and therefore requires a
 stored value — i.e. a snapshot.
+
+**`watch()` returns before any value is known.** It does no speaker I/O —
+`acquire_watch` only enqueues a SUBSCRIBE for the event worker — so unless the store already
+holds a value, `value()` and `get()` are `None` until the subscription's initial NOTIFY lands
+(~100 ms on a LAN) or, under the fallback, the first poll. Fetching inside `watch()` was
+rejected: it would turn a non-blocking call into a SOAP round trip per watch (up to the SOAP
+timeout against an unreachable speaker), stall immediate-mode UIs that acquire handles while
+rendering, and could not apply to properties without a `fetch()` (`GroupVolumeChangeable`).
+Callers that need a value on return opt in with `watch_or_fetch()`.
 
 `watch_or_fetch()` (`src/property/handles.rs`) is the composition: acquire the handle, and
 if the store has no value yet, call `fetch()` and discard the result. Discarding is correct
@@ -783,7 +808,7 @@ live removes the need for the pattern rather than merely making it survivable.
 // src/property/handles.rs
 pub struct WatchHandle<P> {
     read: Box<dyn Fn() -> Option<P> + Send + Sync>,
-    mode: WatchMode,
+    mode: Box<dyn Fn() -> WatchMode + Send + Sync>,
     _cleanup: WatchCleanup,
 }
 

@@ -73,8 +73,10 @@ let fresh = speaker.volume.fetch()?;
 let volume = speaker.volume.watch()?;
 ```
 
-`watch_or_fetch()` is a fourth option: it watches, and additionally does one `fetch()` to
-prime the cache so `value()` is populated before the first event arrives.
+`watch()` does not wait for a value: it does no network I/O, so `value()` and `get()` are
+`None` until the first event lands (~100 ms on a LAN). `watch_or_fetch()` is a fourth option:
+it watches, and additionally does one `fetch()` to prime the cache so `value()` is populated
+before the first event arrives.
 
 ### Hold the watch handle
 
@@ -103,7 +105,9 @@ reflects the store at call time. There is no `Deref` — use `value()`, `has_val
 
 ### Watch modes
 
-`WatchHandle::mode()` reports how updates are actually arriving:
+`WatchHandle::mode()` reports how updates are arriving right now; it is re-read on every
+call, so an `Events` handle reports `Polling` once the fallback delivers an update and `Events`
+again after the next NOTIFY:
 
 | Mode | Meaning |
 |---|---|

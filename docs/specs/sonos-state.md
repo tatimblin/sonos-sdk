@@ -193,6 +193,7 @@ pub struct StateManager {
     _worker: Mutex<Option<JoinHandle<()>>>,                       // std::sync::Mutex
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
     position_refresh: Arc<OnceLock<PositionRefreshFn>>,
+    polled: Arc<RwLock<PolledSubscriptions>>,                    // HashSet<(IpAddr, Service)>
     event_init: OnceLock<EventInitFn>,
 }
 ```
@@ -212,6 +213,14 @@ holds its own `Arc` to the fan-out, the store and the watched set, so it can pub
 reference to `StateManager`. Every `iter()` registers a **new subscriber with its own queue**
 (4.1b), so concurrent iterators each receive every event rather than competing over one
 receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManager>`.
+
+**Why `polled`**: sonos-stream falls back to polling a subscription whose NOTIFYs stop, and
+returns to events when one arrives, without telling anyone. The event worker records each
+event's `EventSource` against its `(ip, service)` — inserted for `PollingDetection`, removed for
+`UPnPNotification` — before any filtering, since a polled update nobody watches is still
+evidence of the fallback. `StateWatchRegistry::unregister_watches_for_service` removes the pair
+on teardown, so a later subscription starts as events. `is_polling(ip, service)` reads it; the
+SDK's `WatchHandle::mode()` is its consumer.
 
 **Invariants**:
 - Every speaker in `store.speakers` has a matching `ip_to_speaker` entry, maintained on
