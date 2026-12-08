@@ -197,7 +197,13 @@ async fn run(
                 // `Unsubscribe` and clears the registry's watched set for its key.
                 clock.timer.fire_due();
             }
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            Some(ended) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Err(e) = ended {
+                    // Not expected: every request a task makes is caught. Its key stays
+                    // registered, inert, until its last holder lets go.
+                    error!(error = %e, "a registration task panicked");
+                }
+            }
         }
     }
 
