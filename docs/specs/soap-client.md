@@ -54,7 +54,6 @@ The soap-client crate provides a unified, resource-efficient transport layer tha
 │                         Public API                               │
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │  SoapClient::get() -> &'static SoapClient (singleton)     │   │
-│  │  SoapClient::default() -> SoapClient (== get().clone())   │   │
 │  └──────────────────────────────────────────────────────────┘   │
 ├─────────────────────────────────────────────────────────────────┤
 │                      Core Methods                                │
@@ -115,7 +114,7 @@ pub struct SoapClient {
 
 **Ownership**:
 - The global singleton (`SHARED_SOAP_CLIENT`) owns the primary instance
-- Consumers receive either a `&'static` reference (via `get()`) or a cloned instance (via `clone()` or `default()`)
+- Consumers receive either a `&'static` reference (via `get()`) or a cloned instance (via `clone()`)
 - `sonos-api::SonosClient` stores a cloned `SoapClient`
 - `sonos-api::ManagedSubscription` stores a cloned `SoapClient` for renewal/unsubscribe operations
 
@@ -151,7 +150,7 @@ pub enum SoapError {
 
 **Purpose**: Categorizes all possible failure modes for upstream error handling.
 
-**Why `Fault` is a struct variant**: The `<errorDescription>` in a UPnP fault body is the only field that states *why* the device refused a request (e.g. code 402 "Invalid Args"). Codes alone are standardized but coarse; carrying the description makes device rejections diagnosable without packet capture. `SoapError::fault(code)` constructs a description-less fault for callers that only have a code.
+**Why `Fault` is a struct variant**: The `<errorDescription>` in a UPnP fault body is the only field that states *why* the device refused a request (e.g. code 402 "Invalid Args"). Codes alone are standardized but coarse; carrying the description makes device rejections diagnosable without packet capture.
 
 **Critical distinction**: `Fault` means *the device understood the request and refused it*. `Network` means *the request never produced a device-level answer*. Conflating the two makes "the speaker rejected my arguments" indistinguishable from "the speaker is unplugged" — see §4.3.
 
@@ -478,7 +477,7 @@ pub struct SoapClient {
 ```
 
 **Lifecycle**:
-1. **Creation**: `LazyLock` singleton initialization only. `agent` is private and no constructor takes one, so every `SoapClient` in existence is the singleton or a `Clone` of it, reached via `get()`, `clone()` or `default()`
+1. **Creation**: `LazyLock` singleton initialization only. `agent` is private and no constructor takes one, so every `SoapClient` in existence is the singleton or a `Clone` of it, reached via `get()` or `clone()`
 2. **Mutation**: Immutable after creation - all state is in the HTTP agent which manages its own connection pool
 3. **Destruction**: The singleton lives for the program duration; clones drop when the last Arc reference goes
 
@@ -511,9 +510,10 @@ pub struct SubscriptionResponse {
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `ureq` | Blocking HTTP client | Lightweight, no async runtime required, supports custom HTTP methods needed for UPnP. **Pinned to 2.x**: 3.x removes `Agent::request`, `Error::Status` and `Error::Transport`, all of which this crate uses — `Error::Status` in particular is how the fault body is recovered (§3.3) |
-| `quick-xml` | Envelope scanning | The same XML crate `sonos-api` already used. One library across the workspace means the scanner here and the deserializer there cannot disagree about namespaces or entity decoding. Streaming, so no DOM is built for a two-field lookup |
+| `ureq` | Blocking HTTP client | Lightweight, no async runtime required, supports custom HTTP methods needed for UPnP. **Pinned to 2.x**: 3.x removes `Agent::request`, `Error::Status` and `Error::Transport`, all of which this crate uses — `Error::Status` in particular is how the fault body is recovered (§3.3). The `json` feature is not enabled: bodies are XML |
+| `quick-xml` | Envelope scanning | The same XML crate `sonos-api` already used. One library across the workspace means the scanner here and the deserializer there cannot disagree about namespaces or entity decoding. Streaming, so no DOM is built for a two-field lookup. Used without its `serialize` feature: nothing here goes through serde |
 | `thiserror` | Error derivation | Consistent error handling pattern across workspace |
+| `tracing` | Diagnostics | Call failures and subscription lifecycle at `debug`, bodies at `trace` (§11.1) |
 
 ### 6.2 Dependents (Downstream)
 
@@ -621,7 +621,6 @@ pub enum SoapError {
 
 **What is tested**:
 - [x] Singleton pattern returns same instance (`test_singleton_pattern_consistency`)
-- [x] Client creation doesn't panic (`test_soap_client_creation`)
 - [x] Valid SOAP response parsing (`test_extract_response_with_valid_response`)
 - [x] SOAP fault extraction with code and description, spec spelling (`test_extract_response_with_soap_fault`)
 - [x] Legacy `UpnPError` spelling still parsed (`test_extract_response_with_legacy_upnperror_spelling`)
@@ -756,15 +755,12 @@ fn test_singleton_pattern_consistency() {
 
 ### 11.1 Logging
 
-The soap-client crate currently does not include logging. All observability is handled at higher layers (sonos-api, sonos-stream).
+Logs through `tracing`. It never logs above `debug`: whether a failure matters is the caller's call, and every failure is also returned as a `SoapError`.
 
-| Level | What Would Be Logged | Status |
-|-------|---------------------|--------|
-| `error` | Network failures, parse errors | Not implemented |
-| `debug` | Request/response details | Not implemented |
-| `trace` | Full XML bodies | Not implemented |
-
-**Rationale**: As a low-level transport crate, logging is deferred to consumers who have more context about which operations are significant.
+| Level | What Is Logged |
+|-------|----------------|
+| `debug` | A failed SOAP call or GENA subscribe/renew/unsubscribe, with the error; each subscription created, renewed or cancelled |
+| `trace` | Full request and response bodies, including rejected and error-status bodies |
 
 ---
 
@@ -791,7 +787,6 @@ removed in 0.9.0 (unreleased) — see §13.3. Changing them means editing
 | API | Stability | Notes |
 |-----|-----------|-------|
 | `SoapClient::get()` | Stable | Primary API, no changes planned |
-| `SoapClient::default()` | Stable | Sugar for `get().clone()` |
 | `call()` | Stable | Core functionality |
 | `subscribe()`, `renew_subscription()`, `unsubscribe()` | Stable | UPnP subscription API |
 
@@ -816,7 +811,6 @@ The crate is published as `sonos-sdk-soap-client` and takes its version from the
 |------------|--------|------------|-------------|
 | Hardcoded timeouts in singleton | Cannot adjust timeouts globally | None — edit `SHARED_SOAP_CLIENT` in `src/lib.rs` | None planned |
 | No connection pool metrics | Cannot monitor pool health | None | Consider adding metrics |
-| No `tracing` instrumentation | Request failures are visible only through returned errors | Log at the call site in `sonos-api` | Consider adding `tracing` |
 
 ### 14.2 Technical Debt
 
@@ -833,7 +827,6 @@ The crate is published as `sonos-sdk-soap-client` and takes its version from the
 
 | Enhancement | Priority | Rationale | Dependencies |
 |-------------|----------|-----------|--------------|
-| Tracing integration | P2 | Better debugging for complex scenarios | tracing crate |
 | Connection pool metrics | P2 | Operational visibility | metrics crate |
 
 ### 15.2 Open Questions

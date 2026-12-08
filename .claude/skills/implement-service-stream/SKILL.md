@@ -61,12 +61,7 @@ pub struct NewServiceState {
 
 /// Poll a speaker for complete NewService state.
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<NewServiceState> {
-    let info = client.execute_enhanced(
-        ip,
-        super::get_state_operation()
-            .build()
-            .map_err(|e| crate::ApiError::ParseError(e.to_string()))?,
-    )?;
+    let info = client.execute_enhanced(ip, super::get_state_operation().build()?)?;
 
     Ok(NewServiceState {
         field1: Some(info.field1),

@@ -13,8 +13,8 @@
 Use for operations with no meaningful response data (just success/failure).
 
 ```rust
-use crate::{define_upnp_operation, Validate};
-use paste::paste;
+use crate::operation::define_upnp_operation;
+use crate::Validate;
 
 define_upnp_operation! {
     operation: PauseOperation,
@@ -78,8 +78,8 @@ impl Validate for PlayOperationRequest {
 Use for operations that return structured data.
 
 ```rust
-use crate::{define_operation_with_response, Validate};
-use paste::paste;
+use crate::operation::define_operation_with_response;
+use crate::Validate;
 
 define_operation_with_response! {
     operation: GetTransportInfoOperation,

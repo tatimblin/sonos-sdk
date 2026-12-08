@@ -594,10 +594,6 @@ fn parse_duration_ms(duration: Option<&str>) -> Option<u64> {
 /// deserializer resolves prefixes for us and matches on the local name only, so
 /// `rename = "dc:title"` could never match. Unknown siblings (`res`,
 /// `upnp:class`, `r:streamContent`, ...) are ignored by serde.
-///
-/// This duplicates most of `sonos_api::events::DidlItem`; that type lacks
-/// `albumArtist`, which the artist fallback below needs. Consolidating the two
-/// DIDL models is worthwhile follow-up work.
 #[derive(Debug, Deserialize)]
 struct DidlItem {
     #[serde(default)]

@@ -1292,7 +1292,6 @@ BrokerConfig::firewall_simulation()
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
 | Error threshold for polling backoff is hardcoded at 5 | `src/polling/scheduler.rs:303` | Low | Move to `BrokerConfig` |
-| `EventParserRegistry` in `sonos-api` is unused here | `src/events/processor.rs` | Low | `EventProcessor` dispatches on a `match`; either adopt the registry or retire it upstream |
 | `EventProcessor` holds `Arc<RwLock<EventProcessorStats>>` but exposes no reset | `src/events/processor.rs:32` | Low | Counters grow for the broker's lifetime |
 
 ---

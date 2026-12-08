@@ -51,11 +51,11 @@ Without this crate, developers must manually construct SOAP XML, manage HTTP con
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           Public API                                     │
-│  SonosClient  │  services::*  │  ManagedSubscription  │  events::*      │
+│  SonosClient  │  services::*  │  ManagedSubscription  │  EventProcessor │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                        Operation Framework                               │
 │  UPnPOperation  │  OperationBuilder  │  ComposableOperation            │
-│  Validate trait  │  ValidationLevel  │  SonosOperation (dead, see §14)  │
+│  Validate trait  │  ValidationLevel                                     │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                        Service Definitions                               │
 │  av_transport  │  rendering_control  │  zone_group_topology             │
@@ -95,18 +95,17 @@ src/
 ├── types.rs                   # SpeakerId, GroupId newtypes
 ├── operation/
 │   ├── mod.rs                 # UPnPOperation, Validate, ValidationLevel,
-│   │                          #   response helpers, SonosOperation (dead)
+│   │                          #   response helpers
 │   ├── builder.rs             # OperationBuilder, ComposableOperation
 │   └── macros.rs              # define_upnp_operation!,
-│                              #   define_operation_with_response!
+│                              #   define_operation_with_response! (crate-private)
 ├── events/
-│   ├── mod.rs                 # Event framework re-exports
-│   ├── types.rs               # EnrichedEvent, EventSource, EventParser
-│   ├── processor.rs           # EventProcessor for generic event handling
-│   └── xml_utils.rs           # quick-xml/serde helpers, DIDL-Lite structs
+│   ├── mod.rs                 # Re-exports EventProcessor
+│   ├── processor.rs           # EventProcessor: NOTIFY body -> service event type
+│   └── xml_utils.rs           # quick-xml/serde helpers (crate-private)
 └── services/
     ├── mod.rs                 # Service modules
-    ├── events.rs              # Subscription operations (Subscribe, Renew, Unsubscribe)
+    ├── events.rs              # Subscription operations (Subscribe, Renew, Unsubscribe; crate-private)
     ├── av_transport/          # 30 operations
     │   ├── mod.rs             # AVTransport service
     │   ├── operations.rs      # Play, Pause, Stop, Seek, queue, alarms, ...
@@ -144,7 +143,7 @@ Every service directory has the same four-file shape: `mod.rs`, `operations.rs`,
 | `service` | Service routing and metadata | `pub` |
 | `subscription` | UPnP subscription lifecycle | `pub` |
 | `operation` | Operation traits and builder | `pub` |
-| `events` | Event parsing framework | `pub` |
+| `events` | `EventProcessor`, which dispatches a NOTIFY body to its service's event type | `pub` |
 | `services::*` | Service-specific operations and events | `pub` |
 
 ### 2.3 Key Types
@@ -227,7 +226,7 @@ pub struct ManagedSubscription {
 └──────────────────┘     └──────────────────┘     └──────────────────┘
        │                        │                        │
        ▼                        ▼                        ▼
-  macros.rs:74             builder.rs:72           client.rs:123
+  macros.rs:73             builder.rs:57           client.rs:70
                                                           │
                                         ┌─────────────────┴────────────────┐
                                         ▼                                  ▼
@@ -235,39 +234,39 @@ pub struct ManagedSubscription {
                               │ build_payload    │             │  soap_client     │
                               │ (revalidates)    │             │  .call()         │
                               └──────────────────┘             └──────────────────┘
-                                 builder.rs:153                    client.rs:146
+                                 builder.rs:97                     client.rs:81
                                                                           │
                                                                           ▼
                                                                  ┌──────────────────┐
                                                                  │  parse_response  │
                                                                  │  XML to struct   │
                                                                  └──────────────────┘
-                                                                    builder.rs:164
+                                                                    builder.rs:108
 ```
 
 **Step-by-step**:
 
-1. **Construct** (`src/operation/macros.rs:74`): a macro-generated convenience function — e.g.
+1. **Construct** (`src/operation/macros.rs:73`): a macro-generated convenience function — e.g.
    `av_transport::play_operation(..)` — returns an `OperationBuilder<Op>`.
 
-2. **Build** (`src/operation/builder.rs:72`): `.build()` runs `Validate::validate` at the
+2. **Build** (`src/operation/builder.rs:57`): `.build()` runs `Validate::validate` at the
    configured `ValidationLevel` and freezes the result into a `ComposableOperation<Op>`.
-   `build_unchecked()` (`:92`) skips that check and sets the level to `None`.
 
-3. **Entry** (`src/client.rs:123`): the caller invokes
+3. **Entry** (`src/client.rs:70`): the caller invokes
    `client.execute_enhanced::<Op>(ip, operation)`. This is the only execution path real call
    sites use — for example `sonos-sdk/src/speaker.rs:287`,
    `sonos-sdk/src/property/handles.rs:585`, and each service's `state::poll` such as
    `sonos-api/src/services/rendering_control/state.rs:55`.
 
-4. **Payload Construction** (`src/operation/builder.rs:153`): `ComposableOperation::build_payload()`
+4. **Payload Construction** (`src/operation/builder.rs:97`): `ComposableOperation::build_payload()`
    calls `Op::build_payload(&request)`, which the macros generate to revalidate at
-   `ValidationLevel::Basic` before emitting XML.
+   `ValidationLevel::Basic` before emitting XML. A rejection converts through
+   `From<ValidationError>` to `ApiError::InvalidParameter`.
 
-5. **SOAP Transport** (`src/client.rs:146`): the client resolves `Op::SERVICE.info()` and
+5. **SOAP Transport** (`src/client.rs:81`): the client resolves `Op::SERVICE.info()` and
    delegates to `soap_client.call()` with endpoint, service URI, action name, and payload.
 
-6. **Response Parsing** (`src/operation/builder.rs:164`): `parse_response(&xml)` forwards to
+6. **Response Parsing** (`src/operation/builder.rs:108`): `parse_response(&xml)` forwards to
    `Op::parse_response`, deserializing the raw envelope text into the typed response struct.
 
 ### 3.2 Secondary Flow: Subscribe to Events
@@ -280,20 +279,20 @@ pub struct ManagedSubscription {
 └──────────────────┘     └──────────────────┘     └──────────────────┘
        │                        │                        │
        ▼                        ▼                        ▼
-  client.rs:191            services/events.rs:52   subscription.rs:102-129
+  client.rs:126            services/events.rs:46   subscription.rs:102-129
 ```
 
 **Step-by-step**:
 
-1. **Entry** (`src/client.rs:191`): the caller invokes `client.subscribe(ip, service, callback_url)`,
+1. **Entry** (`src/client.rs:126`): the caller invokes `client.subscribe(ip, service, callback_url)`,
    which hard-codes a 1800-second timeout and delegates to `create_managed_subscription()`
-   (`:259`). `subscribe_with_timeout()` (`:212`) is the variant that takes the timeout.
+   (`:194`). `subscribe_with_timeout()` (`:147`) is the variant that takes the timeout.
 
-2. **Subscribe Request** (`src/services/events.rs:52`): `SubscribeOperation::execute()` sends
+2. **Subscribe Request** (`src/services/events.rs:46`): `SubscribeOperation::execute()` sends
    HTTP SUBSCRIBE to the service's event endpoint. This and its siblings
-   (`UnsubscribeOperation::execute`, `:106`; `RenewOperation::execute`, `:161`) take a raw
-   `&SoapClient` and implement neither operation trait — the UPnP subscription verbs are not
-   SOAP actions.
+   (`UnsubscribeOperation::execute`, `:100`; `RenewOperation::execute`, `:155`) take a raw
+   `&SoapClient` and do not implement `UPnPOperation` — the UPnP subscription verbs are not
+   SOAP actions. All three are crate-private: `ManagedSubscription` is their only caller.
 
 3. **Managed Subscription** (`src/subscription.rs:102`): `ManagedSubscription::create()` — which
    is `pub(crate)`, so the client is the only way in — stores the SID, calculates expiration,
@@ -317,10 +316,10 @@ pub struct ManagedSubscription {
 
 #### What
 
-Operations are unit structs implementing `UPnPOperation` (`src/operation/mod.rs:153`) with
+Operations are unit structs implementing `UPnPOperation` (`src/operation/mod.rs:103`) with
 associated request and response types. 52 operations implement it across the five services:
 47 generated by `define_upnp_operation!` / `define_operation_with_response!`
-(`src/operation/macros.rs:27`, `:140`) and 5 hand-written where the response needs parsing the
+(`src/operation/macros.rs:26`, `:138`) and 5 hand-written where the response needs parsing the
 macros cannot express — `AddURIToQueueOperation`
 (`src/services/av_transport/operations.rs:460`), `GetMuteOperation`
 (`src/services/rendering_control/operations.rs:127`), `GetLoudnessOperation` (`:329`),
@@ -337,30 +336,26 @@ Compile-time type checking prevents common errors like:
 #### How
 
 ```rust
-// src/operation/mod.rs:153
+// src/operation/mod.rs:103
 pub trait UPnPOperation {
-    type Request: Serialize + Validate;              // :155
-    type Response: for<'de> Deserialize<'de>;        // :158
-    const SERVICE: Service;                          // :161
-    const ACTION: &'static str;                      // :164
+    type Request: Serialize + Validate;              // :105
+    type Response: for<'de> Deserialize<'de>;        // :108
+    const SERVICE: Service;                          // :111
+    const ACTION: &'static str;                      // :114
 
-    fn build_payload(request: &Self::Request) -> Result<String, ValidationError>;  // :176
-    fn parse_response(xml: &str) -> Result<Self::Response, ApiError>;              // :188
-
-    // Provided
-    fn dependencies() -> &'static [&'static str] { &[] }        // :197
-    fn can_batch_with<T: UPnPOperation>() -> bool { true }      // :211
-    fn metadata() -> OperationMetadata { /* ... */ }            // :218
+    fn build_payload(request: &Self::Request) -> Result<String, ValidationError>;  // :126
+    fn parse_response(xml: &str) -> Result<Self::Response, ApiError>;              // :138
 }
 ```
 
-Two required methods; the three provided ones describe an operation rather than executing it.
-The macros do not generate a `Validate` impl (`src/operation/macros.rs:47`, `:240`), so each
+Two methods, no provided ones. The `Serialize`/`Deserialize` bounds are not exercised: every
+payload and response goes through `build_payload`/`parse_response`.
+The macros do not generate a `Validate` impl (`src/operation/macros.rs:45`, `:237`), so each
 operation module hand-writes its own — which is where per-parameter range and enum checks live.
 
 A safety rail sits in the no-mapping macro arm: it emits
-`assert_derivable_arg_name(stringify!($field))` (`src/operation/macros.rs:266`), a `const fn`
-(`src/operation/mod.rs:380`) that makes a multi-word request field a **compile error** unless
+`assert_derivable_arg_name(stringify!($field))` (`src/operation/macros.rs:264`), a `const fn`
+(`src/operation/mod.rs:283`) that makes a multi-word request field a **compile error** unless
 `request_xml_mapping:` is supplied.
 
 `parse_response` receives the **raw response body as text**, not a parsed DOM.
@@ -388,35 +383,33 @@ client.execute_enhanced("192.168.1.100", play_op)?;
 
 #### What
 
-`OperationBuilder<Op>` provides a fluent API for configuring operations with validation levels, timeouts, and other options before execution.
+`OperationBuilder<Op>` provides a fluent API for choosing an operation's validation level before execution.
 
 #### Why
 
 - Separates operation configuration from execution
 - Enables validation before network calls
-- Allows optional features without method proliferation
 
 #### How
 
 ```rust
 let play_op = av_transport::play_operation("1".to_string())
     .with_validation(ValidationLevel::Basic)
-    .with_timeout(Duration::from_secs(30))
     .build()?;
 ```
 
-**Implementation** (`src/operation/builder.rs:17-115`):
-- `OperationBuilder<Op>` (`:17`) stores request, validation level, and timeout
-- `build()` (`:72`) validates the request and returns a `ComposableOperation<Op>` (`:120`)
-- `build_unchecked()` (`:92`) bypasses that validation and sets the stored level to
-  `ValidationLevel::None`; `build_payload()` still revalidates at execute time
+**Implementation** (`src/operation/builder.rs:16-66`):
+- `OperationBuilder<Op>` (`:16`) stores the request and validation level
+- `build()` (`:57`) validates the request and returns a `ComposableOperation<Op>` (`:75`),
+  which holds only the request
 
-`ValidationLevel` (`src/operation/mod.rs:119`) has exactly two variants: `None` and `Basic`
-(the `#[default]`).
+`ValidationLevel` (`src/operation/mod.rs:71`) has exactly two variants: `None` and `Basic`
+(the `#[default]`). `None` only skips the check in `build()`: the macro-generated
+`build_payload()` validates at `Basic` regardless, so `execute_enhanced` still rejects the
+request, as `ApiError::InvalidParameter`, before any network traffic.
 
-Despite the "composable" naming and the trait's `dependencies()` / `can_batch_with()` hooks,
-there is no chaining, batching or sequencing API — no `and_then`, no `Batch`, no `Sequence`.
-Those hooks describe operations; nothing consumes them yet.
+Despite the "composable" naming there is no chaining, batching or sequencing API — no
+`and_then`, no `Batch`, no `Sequence`. Operations run one at a time.
 
 ### 4.3 Feature: Managed Subscriptions
 
@@ -492,7 +485,7 @@ for a loop that wants to sleep until the next renewal rather than poll.
 
 #### What
 
-Each service module provides strongly-typed event structures and parsers that convert raw UPnP NOTIFY XML into structured data.
+Each service module provides a strongly-typed event structure whose `from_xml` converts raw UPnP NOTIFY XML into structured data, and whose `into_state()` converts that into the service's state snapshot.
 
 #### Why
 
@@ -507,18 +500,21 @@ Each service module provides strongly-typed event structures and parsers that co
 let event = AVTransportEvent::from_xml(event_xml)?;
 println!("Transport state: {:?}", event.transport_state());
 
-// Create enriched event with context
-let enriched = create_enriched_event(speaker_ip, event_source, event);
+// When the service is only known at runtime (sonos-stream's case)
+let event = EventProcessor::new().process_upnp_event(Service::AVTransport, event_xml)?;
+let event = event.downcast::<AVTransportEvent>().expect("dispatched on the service");
 ```
 
 **Implementation** (`src/events/`, `src/services/*/events.rs`):
 - `quick_xml::de::from_str` deserializes the raw NOTIFY body straight into the event struct
-- `xml_utils` supplies the shared pieces: `parse()` (deserialize + wrap the error as
-  `ApiError::ParseError`), `deserialize_nested` / `deserialize_zone_group_state` for the
-  escaped-XML-inside-an-element pattern, `ValueAttribute` for `<Foo val="..."/>`,
-  `NestedAttribute<T>` for a `val` attribute holding escaped XML, and the `DidlLite` /
-  `DidlItem` / `DidlResource` structs
-- `EnrichedEvent<T>` wraps event data with speaker IP, service, source, and timestamp
+- `xml_utils` (crate-private) supplies the shared pieces: `parse()` (deserialize + wrap the
+  error as `ApiError::ParseError`), `deserialize_nested` / `deserialize_zone_group_state` for
+  the escaped-XML-inside-an-element pattern, and `ValueAttribute` for `<Foo val="..."/>`
+- `EventProcessor::process_upnp_event(service, xml)` (`src/events/processor.rs`) matches on
+  the service, calls that event type's `from_xml`, and returns it as
+  `Box<dyn Any + Send + Sync>`. The match is exhaustive over `Service`, so a new service
+  cannot be forgotten. Speaker, subscription and timestamp context belong to the caller
+  (`sonos-stream`'s `EnrichedEvent`), not to this crate
 
 #### Why there is no namespace preprocessing
 
@@ -541,7 +537,7 @@ test for the CDATA/comment case in `src/events/xml_utils.rs`.
 
 #### What
 
-`define_upnp_operation!` and `define_operation_with_response!` macros generate operation structs, request/response types, and trait implementations from declarative syntax.
+`define_upnp_operation!` and `define_operation_with_response!` macros generate operation structs, request/response types, and trait implementations from declarative syntax. They are crate-private (`pub(crate) use` from `src/operation/macros.rs`, imported as `crate::operation::define_*`).
 
 #### Why
 
@@ -565,7 +561,7 @@ define_upnp_operation! {
 ```
 
 **Implementation** (`src/operation/macros.rs`):
-- Uses `paste!` crate for identifier manipulation
+- Uses `::paste::paste!` for identifier manipulation, so call sites need no import
 - Generates `{Op}Request`, `{Op}Response` structs with serde derives
 - Generates `UPnPOperation` implementation
 - Generates convenience function (`play_operation()`)
@@ -603,9 +599,8 @@ define_operation_with_response! {
 }
 ```
 
-**Why optional**: the macro is `#[macro_export]` and has ~16 call sites, all of which
-predate this block. Making it an additional macro arm keeps the change additive and
-non-breaking.
+**Why optional**: the macro has ~16 call sites, all of which predate this block. Making it
+an additional macro arm kept the change additive.
 
 **Why safe**: the block-less arm now asserts at compile time
 (`operation::assert_derivable_arg_name`) that every request field is a single word.
@@ -638,24 +633,6 @@ pub struct ServiceInfo {
 ```
 
 **Lifecycle**: Static, created by `Service::info()`, no cleanup needed.
-
-#### `EnrichedEvent<T>`
-
-```rust
-pub struct EnrichedEvent<T> {
-    pub registration_id: Option<u64>,
-    pub speaker_ip: IpAddr,
-    pub service: Service,
-    pub event_source: EventSource,
-    pub timestamp: SystemTime,
-    pub event_data: T,
-}
-```
-
-**Lifecycle**:
-1. **Creation**: By event parsers or `EventProcessor`
-2. **Mutation**: Immutable after creation
-3. **Destruction**: Standard drop, no cleanup needed
 
 #### `AVTransportEvent`
 
@@ -716,7 +693,7 @@ backwards compatibility.
 | XML | SOAP request/response | `quick-xml` + `serde` | `parse_response(&str)` reads the raw body; matching is on element *local* names, so no namespace preprocessing |
 | XML | UPnP event parsing | `quick-xml` + `serde` | Handles escaped nested XML via custom deserializers (`deserialize_nested`) |
 | XML | Outbound payload escaping | `quick_xml::escape::escape` | `operation::xml_escape` delegates; see §10.3 |
-| DIDL-Lite | Track metadata | `serde` | Custom `DidlLite`, `DidlItem`, `DidlResource` structs |
+| DIDL-Lite | Track metadata | — | Not parsed here: `track_metadata()` returns the raw string; `sonos-state` owns the DIDL-Lite model |
 
 ---
 
@@ -732,13 +709,14 @@ backwards compatibility.
 | `quick-xml` | XML parsing **and** escaping | Lightweight, serde-compatible, handles UPnP XML well. The single XML dependency: it deserializes responses and events, and `escape::escape` backs `operation::xml_escape` |
 | `thiserror` | Error derive macro | Clean error type definitions with `#[error]` attributes |
 | `paste` | Identifier manipulation | Required for macro-generated identifier concatenation |
+| `tracing` | Diagnostics | Optional poll reads that fail, subscription drop failures, raw NOTIFY bodies (§11) |
 
 ### 6.2 Dependents (Downstream)
 
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
-| `sonos-state` | Executes operations, parses events | Uses public operation types and event parsers |
-| `sonos-stream` | Event parsing for streaming | Uses `AVTransportEvent`, `RenderingControlEvent`, etc. |
+| `sonos-state` | Executes operations, reads state types | Uses public operation types and per-service state |
+| `sonos-stream` | Event parsing for streaming | Uses `EventProcessor` and each event type's `into_state()` |
 | `sonos-event-manager` | Subscription management | Uses `Service` enum and subscription operations |
 
 ### 6.3 External Systems
@@ -783,9 +761,6 @@ pub enum ApiError {
 
     #[error("Subscription error: {0}")]
     SubscriptionError(String),
-
-    #[error("Device error: {0}")]
-    DeviceError(String),
 }
 ```
 
@@ -797,9 +772,6 @@ pub enum ValidationError {
 
     #[error("Parameter '{parameter}' value '{value}' is invalid: {reason}")]
     InvalidValue { parameter: String, value: String, reason: String },
-
-    #[error("Required parameter '{parameter}' is missing")]
-    MissingParameter { parameter: String },
 
     #[error("Parameter '{parameter}' failed validation: {message}")]
     Custom { parameter: String, message: String },
@@ -824,7 +796,6 @@ pub enum ValidationError {
 | `SoapFault` | Sometimes | Device-specific; retry after fixing request or device state |
 | `InvalidParameter` | Yes | Fix parameter value and retry |
 | `SubscriptionError` | Yes | Create new subscription |
-| `DeviceError` | Sometimes | May require device restart or state change |
 
 ---
 
@@ -866,13 +837,14 @@ pub enum ValidationError {
   half a 60 s grant. Each fails with its mechanism reverted (the 300 s margin back, or the cap on
   `remaining` removed)
 
-**Example** (`src/services/av_transport/operations.rs:802-822`):
+**Example** (`src/services/av_transport/operations.rs`). `request()` and `action()` on
+`ComposableOperation` are `#[cfg(test)]` accessors for exactly this:
 ```rust
 #[test]
 fn test_play_operation_builder() {
     let op = play_operation("1".to_string()).build().unwrap();
     assert_eq!(op.request().speed, "1");
-    assert_eq!(op.metadata().action, "Play");
+    assert_eq!(op.action(), "Play");
 }
 
 #[test]
@@ -1047,22 +1019,19 @@ require review when added. Current hand-written impls and their status:
 
 ### 11.1 Logging
 
-| Level | What's Logged | Example |
-|-------|--------------|---------|
-| `error` | SOAP faults, parse failures | "SOAP fault: error code 500" |
-| `warn` | Subscription expiration | "Failed to unsubscribe during drop" |
-| `info` | Operation execution | Not currently logged |
-| `debug` | Request/response payloads | Not currently logged |
-| `trace` | XML parsing details | Not currently logged |
+Logs through `tracing`, never above `debug`; every failure is also returned to the caller.
 
-*Note: this crate does not depend on `tracing` and emits no log records. The only diagnostic
-output is an `eprintln!` in `ManagedSubscription::drop` (`src/subscription.rs:244`). Everything
-in the table above describes what a consumer would log, not what this crate emits.*
+| Level | What's Logged | Where |
+|-------|--------------|-------|
+| `debug` | An optional `poll()` read that failed and was left unset | `src/services/mod.rs` (`poll_optional`) |
+| `debug` | A best-effort unsubscribe that failed in `ManagedSubscription::drop` | `src/subscription.rs` |
+| `trace` | Each raw NOTIFY body handed to an event type's `from_xml` | `src/services/*/events.rs` |
+
+SOAP request/response bodies are logged one layer down, by `soap-client`.
 
 ### 11.2 Tracing
 
-`tracing` is **not** a dependency of this crate, so there is no instrumentation. Adding it
-would mean taking the dependency first. The natural span structure would be:
+There are no spans. The natural structure, if `execute_enhanced` is instrumented, would be:
 
 ```
 [execute_operation]
@@ -1080,7 +1049,6 @@ would mean taking the dependency first. The natural span structure would be:
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | Validation level | `ValidationLevel` | `Basic` | Controls request validation depth. Only `None` and `Basic` exist |
-| Operation timeout | `Option<Duration>` | `None` | Set via `OperationBuilder::with_timeout`. See §14.1 — it is checked before the SOAP call and so has no effect on it |
 | Subscription timeout | `u32` (seconds) | 1800 | UPnP subscription duration. `subscribe()` hard-codes it; `subscribe_with_timeout()` takes it |
 
 ### 12.2 Environment Variables
@@ -1096,9 +1064,7 @@ would mean taking the dependency first. The natural span structure would be:
 | API | Stability | Notes |
 |-----|-----------|-------|
 | `SonosClient::execute_enhanced` | Stable | The execution path every call site uses |
-| `SonosClient::execute` | Dead | Bounded on `SonosOperation`, which nothing implements, so it cannot be called |
 | `UPnPOperation` | Stable | The operation trait |
-| `SonosOperation` | Dead | Zero implementors workspace-wide (§14.2) |
 | `ApiError` | Stable | **Not** `#[non_exhaustive]`, so adding a variant is breaking |
 | Service modules | Stable | Adding operations is non-breaking |
 | Event types | Evolving | Fields may be added (non-breaking) |
@@ -1107,8 +1073,7 @@ would mean taking the dependency first. The natural span structure would be:
 
 **Policy**: Semantic versioning. Breaking changes require major version bump.
 
-**Current deprecations**: none carry a `#[deprecated]` attribute. `SonosOperation` and
-`SonosClient::execute` are dead rather than deprecated — see §14.2.
+**Current deprecations**: none.
 
 ### 13.3 Version
 
@@ -1126,20 +1091,16 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 | Blocking I/O only | Cannot be used from an async runtime directly | `spawn_blocking()` wrapper, as `sonos-stream` does | Consider an async variant |
 | No retry logic | Network failures require manual retry | Implement retry in the consumer | May add a retry policy |
 | Limited operation set | Not every UPnP operation is implemented; there is no DeviceProperties or ContentDirectory service | Add operations via the macros | Expand as needed |
-| `OperationBuilder::with_timeout` has no effect | A per-operation timeout is checked before the SOAP call (`src/client.rs:139-143`), where no time has elapsed, so it never fires | Rely on `soap-client`'s fixed 5s connect / 10s read timeouts | Thread the timeout into the transport |
-| `execute_enhanced` reports a validation failure as `ApiError::ParseError` | A bad argument looks like a malformed response | Match on the message | Use the `From<ValidationError>` impl (`src/error.rs:82`), which yields `InvalidParameter` |
+| No per-operation timeout | Every call uses `soap-client`'s fixed 5s connect / 10s read timeouts | None | Thread a timeout into the transport if a caller needs one |
+| `ValidationLevel::None` does not skip validation | `build()` skips the check, but `build_payload()` validates at `Basic` anyway, so an invalid request still fails at execute time | None needed: the request would be rejected | Remove the level, or let `build_payload` honour it |
 
 ### 14.2 Technical Debt
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| `SonosOperation` trait has zero implementors, and `SonosClient::execute` is bounded on it | `src/operation/mod.rs:30`, `src/client.rs:80` | Medium | Delete both; nothing can be calling them |
-| `EventParserRegistry` / `EventParser` / `EventParserDyn` have no in-crate consumer — `EventProcessor` dispatches on a hardcoded `match` | `src/events/types.rs:105-180`, `src/events/processor.rs:89` | Low | Adopt the registry in `EventProcessor`, or retire it |
-| `EventProcessorStats` is never incremented; `EventProcessor` is a unit struct with no state | `src/events/processor.rs:11`, `:151` | Low | Give the processor state, or move the counters to the caller that owns them |
+| `EventProcessor` is a unit struct whose one method returns `Box<dyn Any>` for the caller to downcast | `src/events/processor.rs` | Low | Return an enum over the five event types, or make it a free function |
 | `ComposableOperation` is not re-exported from `lib.rs` despite appearing in `execute_enhanced`'s signature | `src/lib.rs:181-183` | Low | Add it to the re-export list |
-| `group_management` puts `SERVICE` and the subscribe helpers in `mod.rs`, unlike the other four services | `src/services/group_management/mod.rs:47-67` | Low | Move them to `operations.rs` for consistency |
-| `eprintln!` in `Drop` | `src/subscription.rs:244` | Low | Use proper logging |
-| No logging at all: `tracing` is not a dependency | Throughout | Medium | Take the dependency and instrument `execute_enhanced` |
+| `group_management` puts `SERVICE` and the subscribe helpers in `mod.rs`, unlike the other four services | `src/services/group_management/mod.rs:41-60` | Low | Move them to `operations.rs` for consistency |
 
 ---
 

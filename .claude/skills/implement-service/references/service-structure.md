@@ -45,8 +45,8 @@ pub mod events;
 // Re-export operations for convenience
 pub use operations::*;
 
-// Re-export event types and parsers
-pub use events::{MyServiceEvent, MyServiceEventParser, create_enriched_event};
+// Re-export event types
+pub use events::MyServiceEvent;
 ```
 
 ## Operations File (operations.rs)
@@ -54,8 +54,8 @@ pub use events::{MyServiceEvent, MyServiceEventParser, create_enriched_event};
 ### Complete Template
 
 ```rust
-use crate::{define_upnp_operation, define_operation_with_response, Validate};
-use paste::paste;
+use crate::operation::{define_operation_with_response, define_upnp_operation};
+use crate::Validate;
 
 // === Operations ===
 
@@ -214,10 +214,9 @@ mod tests {
 
 ```rust
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 
-use crate::{Result, Service, ApiError};
-use crate::events::{EnrichedEvent, EventSource, EventParser, xml_utils};
+use crate::events::xml_utils;
+use crate::{ApiError, Result};
 
 /// MyService event - direct serde mapping from UPnP event XML
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,28 +271,6 @@ impl MyServiceEvent {
         quick_xml::de::from_str(xml)
             .map_err(|e| ApiError::ParseError(format!("Failed to parse MyService XML: {e}")))
     }
-}
-
-pub struct MyServiceEventParser;
-
-impl EventParser for MyServiceEventParser {
-    type EventData = MyServiceEvent;
-
-    fn parse_upnp_event(&self, xml: &str) -> Result<Self::EventData> {
-        MyServiceEvent::from_xml(xml)
-    }
-
-    fn service_type(&self) -> Service {
-        Service::MyService
-    }
-}
-
-pub fn create_enriched_event(
-    speaker_ip: IpAddr,
-    event_source: EventSource,
-    event_data: MyServiceEvent,
-) -> EnrichedEvent<MyServiceEvent> {
-    EnrichedEvent::new(speaker_ip, Service::MyService, event_source, event_data)
 }
 
 #[cfg(test)]
@@ -370,7 +347,19 @@ pub mod av_transport;
 pub mod rendering_control;
 pub mod zone_group_topology;
 pub mod my_service;  // Add new service module
-pub mod events;
+pub(crate) mod events;
+```
+
+### Step 3: Dispatch Its Events
+
+If the service emits events, add an arm to `EventProcessor::process_upnp_event` in
+`sonos-api/src/events/processor.rs`:
+
+```rust
+Service::MyService => {
+    let event = crate::services::my_service::MyServiceEvent::from_xml(event_xml)?;
+    Ok(Box::new(event))
+}
 ```
 
 ## Test Patterns

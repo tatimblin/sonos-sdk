@@ -39,7 +39,7 @@ Each operation provides:
 - XML response parsing into structured data
 
 Operations are not called directly. A request is wrapped in an `OperationBuilder`, which applies
-a `ValidationLevel` and an optional timeout and produces a `ComposableOperation`; that is what
+a `ValidationLevel` and produces a `ComposableOperation`; that is what
 `SonosClient::execute_enhanced` sends to a device.
 
 `parse_response` takes the raw SOAP response body as `&str`. `soap-client` returns text
@@ -129,15 +129,15 @@ let operation = OperationBuilder::<SetVolumeOperation>::new(request).build()?;
 client.execute_enhanced("192.168.1.100", operation)?;
 ```
 
-### Validation and timeouts
+### Validation
 
 `build()` runs the request's `Validate` implementation at the configured level and fails before
-any network traffic. `ValidationLevel::None` skips it:
+any network traffic. `ValidationLevel::None` skips that check, but `execute_enhanced` still
+validates the payload it sends and reports a rejected argument as `ApiError::InvalidParameter`:
 
 ```rust
 use sonos_api::operation::ValidationLevel;
 use sonos_api::services::rendering_control;
-use std::time::Duration;
 
 // Rejected by SetVolume's range check: volume must be 0-100.
 assert!(rendering_control::set_volume_operation("Master".to_string(), 150)
@@ -146,7 +146,6 @@ assert!(rendering_control::set_volume_operation("Master".to_string(), 150)
 
 let operation = rendering_control::set_volume_operation("Master".to_string(), 50)
     .with_validation(ValidationLevel::Basic)
-    .with_timeout(Duration::from_secs(5))
     .build()?;
 ```
 
@@ -198,11 +197,10 @@ let subscription = av_transport::subscribe_with_timeout(
 
 ### Parsing an event body
 
-Delivered NOTIFY bodies are parsed by the service's event parser:
+Delivered NOTIFY bodies are parsed by the service's event type:
 
 ```rust
-use sonos_api::events::EventParser;
-use sonos_api::services::av_transport::AVTransportEventParser;
+use sonos_api::services::av_transport::AVTransportEvent;
 
 let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
     <e:property>
@@ -212,7 +210,7 @@ let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
     </e:property>
 </e:propertyset>"#;
 
-let event = AVTransportEventParser.parse_upnp_event(xml)?;
+let event = AVTransportEvent::from_xml(xml)?;
 assert_eq!(event.transport_state().as_deref(), Some("PLAYING"));
 ```
 
@@ -234,7 +232,6 @@ match client.execute_enhanced("192.168.1.100", operation) {
     Err(ApiError::SoapFault(code)) => eprintln!("Device returned error code: {code}"),
     Err(ApiError::InvalidParameter(msg)) => eprintln!("Invalid parameter: {msg}"),
     Err(ApiError::SubscriptionError(msg)) => eprintln!("Subscription error: {msg}"),
-    Err(ApiError::DeviceError(msg)) => eprintln!("Device error: {msg}"),
 }
 ```
 
@@ -262,8 +259,9 @@ The typical flow is:
 
 ## Adding New Operations
 
-Operations are declared with macros that generate the request struct, the response struct, the
-`UPnPOperation` implementation and the snake_case constructor. `define_upnp_operation!` covers
+Operations in this crate are declared with crate-private macros that generate the request
+struct, the response struct, the `UPnPOperation` implementation and the snake_case constructor.
+Code outside the crate implements `UPnPOperation` directly. `define_upnp_operation!` covers
 actions with no out-arguments; `define_operation_with_response!` covers actions that return data:
 
 ```rust,ignore

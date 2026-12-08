@@ -188,12 +188,7 @@ pub struct NewServiceState {
 
 /// Poll a speaker for complete NewService state.
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<NewServiceState> {
-    let info = client.execute_enhanced(
-        ip,
-        super::get_info_operation()
-            .build()
-            .map_err(|e| crate::ApiError::ParseError(e.to_string()))?,
-    )?;
+    let info = client.execute_enhanced(ip, super::get_info_operation().build()?)?;
 
     Ok(NewServiceState {
         field_one: Some(info.field_one),
@@ -203,7 +198,8 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<NewServiceState> {
 ```
 
 `NewServiceEvent` in `events.rs` deserializes the UPnP event payload and converts
-to the same type through `into_state()`.
+to the same type through `into_state()`. Add an arm for it to `EventProcessor::process_upnp_event`
+in `sonos-api/src/events/processor.rs`, which dispatches a NOTIFY body by service.
 
 ### 2.2 Add the EventData Variant
 

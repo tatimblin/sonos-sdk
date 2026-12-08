@@ -122,7 +122,6 @@ For complex hierarchical data, use nested structs:
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ZoneGroupTopologyState {
     pub zone_groups: Vec<ZoneGroupInfo>,
-    pub vanished_devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

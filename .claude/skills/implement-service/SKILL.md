@@ -103,6 +103,10 @@ Service::NewService => ServiceInfo {
 Service::NewService => ServiceScope::PerSpeaker,  // Or PerNetwork/PerCoordinator
 ```
 
+If the service emits events, also add an arm to `EventProcessor::process_upnp_event` in
+`sonos-api/src/events/processor.rs` that calls the new event type's `from_xml`. The match is
+exhaustive over `Service`, so a missing arm is a compile error.
+
 ### Step 6: Create Service Module
 
 Create directory: `sonos-api/src/services/{service_name}/`
