@@ -1,7 +1,7 @@
 //! Polling task scheduler and management
 //!
-//! This module provides intelligent polling task management with support for
-//! adaptive intervals, graceful shutdown, and coordination with the event system.
+//! This module provides polling task management with a fixed interval, graceful
+//! shutdown, and coordination with the event system.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,7 +81,7 @@ pub struct PollingTask {
     /// Speaker/service pair being polled
     speaker_service_pair: SpeakerServicePair,
 
-    /// Current polling interval
+    /// Polling interval. Fixed for the task's lifetime.
     current_interval: Duration,
 
     /// Task handle for the background polling loop
@@ -102,12 +102,16 @@ pub struct PollingTask {
 
 impl PollingTask {
     /// Create and start a new polling task
+    ///
+    /// The task polls every `initial_interval`. `max_interval` caps the error backoff.
+    /// `_adaptive_polling` has no effect: the interval never adapts (see
+    /// [`BrokerConfig::adaptive_polling`](crate::BrokerConfig::adaptive_polling)).
     pub fn start(
         registration_id: RegistrationId,
         speaker_service_pair: SpeakerServicePair,
         initial_interval: Duration,
         max_interval: Duration,
-        adaptive_polling: bool,
+        _adaptive_polling: bool,
         device_poller: Arc<DeviceStatePoller>,
         event_sender: mpsc::UnboundedSender<EnrichedEvent>,
     ) -> Self {
@@ -128,7 +132,6 @@ impl PollingTask {
                 task_pair,
                 initial_interval,
                 max_interval,
-                adaptive_polling,
                 device_poller,
                 event_sender,
                 task_shutdown_signal,
@@ -155,9 +158,8 @@ impl PollingTask {
     async fn polling_loop(
         registration_id: RegistrationId,
         pair: SpeakerServicePair,
-        mut current_interval: Duration,
+        current_interval: Duration,
         max_interval: Duration,
-        adaptive_polling: bool,
         device_poller: Arc<DeviceStatePoller>,
         event_sender: mpsc::UnboundedSender<EnrichedEvent>,
         shutdown_signal: Arc<ShutdownSignal>,
@@ -273,15 +275,6 @@ impl PollingTask {
                                 );
                             }
                         }
-
-                        // Adjust interval if adaptive polling is enabled
-                        if adaptive_polling {
-                            current_interval = Self::calculate_adaptive_interval(
-                                current_interval,
-                                max_interval,
-                                SystemTime::now(),
-                            );
-                        }
                     }
                 }
                 Err(e) => {
@@ -337,27 +330,6 @@ impl PollingTask {
             service = ?pair.service,
             "polling task ended"
         );
-    }
-
-    /// Calculate adaptive polling interval based on recent activity
-    fn calculate_adaptive_interval(
-        current_interval: Duration,
-        max_interval: Duration,
-        last_change_time: SystemTime,
-    ) -> Duration {
-        let time_since_change = SystemTime::now()
-            .duration_since(last_change_time)
-            .unwrap_or(Duration::ZERO);
-
-        if time_since_change < Duration::from_secs(30) {
-            // Recent activity - poll faster
-            (current_interval / 2).max(Duration::from_secs(2))
-        } else if time_since_change > Duration::from_secs(300) {
-            // No recent activity - poll slower
-            (current_interval * 2).min(max_interval)
-        } else {
-            current_interval
-        }
     }
 
     /// Get the registration ID for this task
@@ -438,11 +410,8 @@ pub struct PollingScheduler {
     /// Base polling interval
     base_interval: Duration,
 
-    /// Maximum polling interval for adaptive polling
+    /// Cap on the error backoff
     max_interval: Duration,
-
-    /// Whether to use adaptive polling intervals
-    adaptive_polling: bool,
 
     /// Maximum number of concurrent polling tasks
     max_concurrent_tasks: usize,
@@ -450,11 +419,15 @@ pub struct PollingScheduler {
 
 impl PollingScheduler {
     /// Create a new polling scheduler
+    ///
+    /// Every task polls at `base_interval`; `max_interval` caps the error backoff.
+    /// `_adaptive_polling` has no effect (see
+    /// [`BrokerConfig::adaptive_polling`](crate::BrokerConfig::adaptive_polling)).
     pub fn new(
         event_sender: mpsc::UnboundedSender<EnrichedEvent>,
         base_interval: Duration,
         max_interval: Duration,
-        adaptive_polling: bool,
+        _adaptive_polling: bool,
         max_concurrent_tasks: usize,
     ) -> Self {
         Self {
@@ -463,7 +436,6 @@ impl PollingScheduler {
             event_sender,
             base_interval,
             max_interval,
-            adaptive_polling,
             max_concurrent_tasks,
         }
     }
@@ -494,7 +466,7 @@ impl PollingScheduler {
             pair.clone(),
             self.base_interval,
             self.max_interval,
-            self.adaptive_polling,
+            false,
             Arc::clone(&self.device_poller),
             self.event_sender.clone(),
         );
@@ -569,7 +541,7 @@ impl PollingScheduler {
             max_concurrent_tasks: self.max_concurrent_tasks,
             base_interval: self.base_interval,
             max_interval: self.max_interval,
-            adaptive_polling: self.adaptive_polling,
+            adaptive_polling: false,
             task_stats,
         }
     }
@@ -608,6 +580,7 @@ pub struct PollingSchedulerStats {
     pub max_concurrent_tasks: usize,
     pub base_interval: Duration,
     pub max_interval: Duration,
+    /// Always `false`: the polling interval is fixed.
     pub adaptive_polling: bool,
     pub task_stats: Vec<PollingTaskStats>,
 }
@@ -622,7 +595,6 @@ impl std::fmt::Display for PollingSchedulerStats {
         )?;
         writeln!(f, "  Base interval: {:?}", self.base_interval)?;
         writeln!(f, "  Max interval: {:?}", self.max_interval)?;
-        writeln!(f, "  Adaptive polling: {}", self.adaptive_polling)?;
 
         if !self.task_stats.is_empty() {
             writeln!(f, "  Task details:")?;
@@ -762,7 +734,8 @@ mod tests {
             SpeakerServicePair::new("203.0.113.70".parse().unwrap(), Service::RenderingControl),
             interval,
             Duration::from_secs(600),
-            false,
+            // The `BrokerConfig` default. It must have no effect on the interval.
+            true,
             device_poller,
             event_sender,
         );
@@ -784,7 +757,7 @@ mod tests {
         let stats = scheduler.stats().await;
         assert_eq!(stats.total_active_tasks, 0);
         assert_eq!(stats.max_concurrent_tasks, 10);
-        assert!(stats.adaptive_polling);
+        assert!(!stats.adaptive_polling, "the interval no longer adapts");
     }
 
     #[tokio::test]
@@ -1111,19 +1084,35 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_adaptive_interval_calculation() {
-        let current = Duration::from_secs(5);
-        let max = Duration::from_secs(30);
-        let recent_change = SystemTime::now() - Duration::from_secs(10);
+    /// The polling interval must stay at the configured value however many changes the
+    /// task sees.
+    ///
+    /// Adaptive polling used to recompute the interval on every observed change, always
+    /// passing "now" as the last-change time, so each change pushed it to the 2s floor
+    /// and nothing ever raised it again. Here every poll reports a change: with the old
+    /// code the second poll waits 2s instead of 50ms and reports a 2s `poll_interval`.
+    #[tokio::test]
+    async fn test_interval_stays_fixed_across_changes() {
+        let interval = Duration::from_millis(50);
+        let (task, mut events, _timings) = start_faked_task(interval, Duration::ZERO);
 
-        let new_interval = PollingTask::calculate_adaptive_interval(current, max, recent_change);
-        // Should decrease interval for recent activity
-        assert!(new_interval <= current);
+        for n in 0..5 {
+            let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("poll {n} did not arrive at the configured interval"))
+                .expect("polling event");
+            match event.event_source {
+                EventSource::PollingDetection { poll_interval } => {
+                    assert_eq!(
+                        poll_interval, interval,
+                        "poll {n} used a different interval"
+                    );
+                }
+                other => panic!("expected a polling event, got {other:?}"),
+            }
+        }
 
-        let old_change = SystemTime::now() - Duration::from_secs(400);
-        let new_interval = PollingTask::calculate_adaptive_interval(current, max, old_change);
-        // Should increase interval for old activity
-        assert!(new_interval >= current);
+        assert_eq!(task.current_interval(), interval);
+        task.shutdown().await.unwrap();
     }
 }

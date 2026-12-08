@@ -104,7 +104,7 @@ This internal crate depends on:
 ## Performance Characteristics
 
 - **Low Latency**: Direct UPnP event processing when available
-- **Adaptive**: Polling intervals back off between `base_polling_interval` and `max_polling_interval`
+- **Predictable polling**: A fixed `base_polling_interval`, with error backoff capped at `max_polling_interval`
 - **Memory Efficient**: Shared HTTP connection pools and event processors
 - **CPU Efficient**: Event-driven architecture with polling only as fallback
 
@@ -129,8 +129,8 @@ let config = BrokerConfig::default()
 |-------|---------|---------|
 | `callback_port_range` | `(3400, 3500)` | Port range the callback server binds within |
 | `event_timeout` | 30s | How long without events before falling back to polling |
-| `base_polling_interval` | 5s | Starting poll interval |
-| `max_polling_interval` | 30s | Ceiling for adaptive backoff |
+| `base_polling_interval` | 5s | Poll interval (fixed) |
+| `max_polling_interval` | 30s | Cap on the backoff after a failed poll |
 | `event_buffer_size` | 1000 | Event channel buffer |
 | `max_concurrent_polls` | 50 | Cap on simultaneous polling tasks |
 | `enable_proactive_firewall_detection` | `true` | Detect blocked callbacks up front |
@@ -138,7 +138,7 @@ let config = BrokerConfig::default()
 | `enable_firewall_caching` | `true` | Cache per-device firewall state |
 | `max_cached_device_states` | 100 | Cap on that cache |
 | `max_registrations` | 1000 | Cap on speaker/service registrations |
-| `adaptive_polling` | `true` | Scale poll interval with change frequency |
+| `adaptive_polling` | `true` | Deprecated, has no effect |
 | `renewal_threshold` | 5min | The renewal loop checks at least every half of this. Renewal itself falls due at half each subscription's granted timeout |
 | `force_polling_mode` | `false` | Skip UPnP entirely; simulates a blocking firewall |
 

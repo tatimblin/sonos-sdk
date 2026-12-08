@@ -20,11 +20,11 @@ pub struct BrokerConfig {
     /// Default: 30 seconds
     pub event_timeout: Duration,
 
-    /// Base interval for polling operations
+    /// Interval between polls. Fixed: it does not adapt to how often state changes.
     /// Default: 5 seconds
     pub base_polling_interval: Duration,
 
-    /// Maximum interval for adaptive polling
+    /// Cap on the backoff between retries after a failed poll
     /// Default: 30 seconds
     pub max_polling_interval: Duration,
 
@@ -56,8 +56,14 @@ pub struct BrokerConfig {
     /// Default: 1000
     pub max_registrations: usize,
 
-    /// Enable adaptive polling intervals based on change frequency
-    /// Default: true
+    /// Has no effect. Polling always uses `base_polling_interval`.
+    ///
+    /// Adaptive polling only ever shortened the interval: every observed change halved
+    /// it toward 2 s and nothing raised it again, so it was removed.
+    #[deprecated(
+        since = "0.11.3",
+        note = "has no effect; polling always uses `base_polling_interval`"
+    )]
     pub adaptive_polling: bool,
 
     /// Caps the renewal loop's sleep at half this value, so it checks at least that
@@ -73,6 +79,8 @@ pub struct BrokerConfig {
     pub force_polling_mode: bool,
 }
 
+// The deprecated `adaptive_polling` field still has to be initialized.
+#[allow(deprecated)]
 impl Default for BrokerConfig {
     fn default() -> Self {
         Self {
