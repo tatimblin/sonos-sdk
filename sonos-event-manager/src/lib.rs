@@ -17,7 +17,6 @@
 //! - **Automatic Lifecycle Management**: UPnP subscriptions created on first consumer, destroyed on last drop
 //! - **Reference Counting**: Thread-safe tracking of active consumers per device/service pair
 //! - **Resource Efficient**: Only subscribe to events that are actually being consumed
-//! - **Discovery Integration**: Easy integration with `sonos-discovery` for adding devices
 //! - **Background Processing**: Async event handling hidden in dedicated worker thread
 //!
 //! ## Usage
@@ -25,47 +24,33 @@
 //! ```rust,ignore
 //! use sonos_event_manager::SonosEventManager;
 //! use sonos_api::{Service, SpeakerId};
-//! use sonos_discovery;
-//! use std::sync::Arc;
 //!
 //! // Create the event manager (sync - no .await!)
-//! let manager = Arc::new(SonosEventManager::new()?);
+//! let manager = SonosEventManager::new()?;
 //!
-//! // Add discovered devices
-//! let devices = sonos_discovery::get();
-//! manager.add_devices(devices)?;
+//! // Subscribe while the guard lives (sync, ref-counted)
+//! let ip = "192.168.1.100".parse()?;
+//! let guard = manager.acquire_watch(&SpeakerId::new("RINCON_1"), "volume", ip, Service::RenderingControl)?;
 //!
-//! // Get a device
-//! let devices = manager.devices();
-//! if let Some(device) = devices.first() {
-//!     let device_ip = device.ip_address.parse()?;
-//!
-//!     let speaker_id = SpeakerId::new(&device.id);
-//!
-//!     // Subscribe to events (sync, ref-counted). The guard holds the
-//!     // subscription; dropping it starts the grace period.
-//!     let guard =
-//!         manager.acquire_watch(&speaker_id, "volume", device_ip, Service::RenderingControl)?;
-//!
-//!     // Iterate over events (blocking)
-//!     for event in manager.iter() {
-//!         println!("Event from {:?}: {:?}", event.speaker_ip, event.service);
-//!     }
-//!
-//!     // Release the subscription when done
-//!     drop(guard);
+//! // Iterate over events (blocking)
+//! for event in manager.iter() {
+//!     println!("Event from {:?}: {:?}", event.speaker_ip, event.service);
 //! }
+//!
+//! // Dropping the guard releases the subscription after a 50 ms grace period
+//! drop(guard);
 //! ```
 //!
 //! ## Architecture
 //!
-//! The event manager implements the **Reference-Counted Observable** pattern:
+//! The event manager implements the **Reference-Counted Observable** pattern
+//! on top of [`sublease`]: one pool keyed by `(ip, service)`, whose transport
+//! enqueues `Subscribe`/`Unsubscribe` commands for the worker thread.
 //!
-//! 1. **Device Registration**: Discovered devices are registered with the manager
-//! 2. **Demand-Driven Subscriptions**: UPnP subscriptions created only when first consumer requests them
-//! 3. **Reference Counting**: Each subscription call increments a reference count
-//! 4. **Automatic Cleanup**: When reference count reaches zero, UPnP subscription is terminated
-//! 5. **Background Processing**: All async operations handled by dedicated worker thread
+//! 1. **Demand-Driven Subscriptions**: the first `WatchGuard` for a pair subscribes
+//! 2. **Reference Counting**: each further guard shares that subscription
+//! 3. **Grace period**: when the last guard drops, teardown waits 50 ms for a re-acquire
+//! 4. **Background Processing**: all async operations run on a dedicated worker thread
 //!
 //! This approach is similar to RxJS's `refCount()` operator or connection pooling with reference counting.
 
@@ -79,7 +64,6 @@
 pub mod error;
 pub mod iter;
 pub mod manager;
-mod timer;
 pub mod worker;
 
 // Re-export main types for convenience
@@ -89,7 +73,6 @@ pub use manager::{SonosEventManager, WatchGuard, WatchRegistry};
 
 // Re-export commonly used types from dependencies
 pub use sonos_api::Service;
-pub use sonos_discovery::Device;
 pub use sonos_stream::events::EnrichedEvent;
 pub use sonos_stream::BrokerConfig;
 
@@ -102,7 +85,7 @@ pub use sonos_stream::BrokerConfig;
 /// ```
 pub mod prelude {
     pub use crate::{
-        BrokerConfig, Device, EnrichedEvent, EventManagerError, EventManagerIterator, Result,
-        Service, SonosEventManager,
+        BrokerConfig, EnrichedEvent, EventManagerError, EventManagerIterator, Result, Service,
+        SonosEventManager,
     };
 }

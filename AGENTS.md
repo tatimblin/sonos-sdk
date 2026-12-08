@@ -24,7 +24,7 @@ A multi-crate rust project to provide a sonos SDK capable of live updates and fu
 - **`/soap-client/`** - Internal rust crate for SOAP API utilities used by sonos-api providing an http client tailored to SOAP requests.
 - **`/sonos-discovery/`** - Internal crate for discovering Sonos devices on a network (re-exported through sonos-sdk).
 - **`/sonos-stream/`** - Internal rust crate for creating and receiving streamed Sonos events.
-- **`/sonos-event-manager/`** - Internal rust crate that wraps sonos-stream and manages subscription lifecycle, including the shared teardown timer behind the watch grace period.
+- **`/sonos-event-manager/`** - Internal rust crate that wraps sonos-stream and manages subscription lifecycle, built on the [`sublease`](https://crates.io/crates/sublease) pool, which supplies the watch grace period.
 - **`/sonos-api/`** - Public rust crate that provides an Http client for interacting with the local Sonos api.
 - **`/sonos-state/`** - Internal rust crate that registers and holds live Sonos properties.
 - **`/sonos-sdk/`** - Public crate for interacting with a Sonos system at a high level.

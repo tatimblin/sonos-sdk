@@ -77,7 +77,7 @@ This document provides an overview of each Rust crate in the Sonos SDK workspace
                                │       │                                 │
                                │       │  • Subscription lifecycle       │
                                │       │  • Ref count management         │
-                               │       │  • Shared teardown timer        │
+                               │       │  • Teardown grace (sublease)    │
                                │       └────────────┬────────────────────┘
                                │                    │
                                │                    ▼
@@ -402,7 +402,7 @@ where the complexity lives, not as a precise figure — regenerate with
 | sonos-stream | `sonos-sdk-stream` | ~6,500 | Internal | Event streaming with fallback |
 | sonos-state | `sonos-sdk-state` | ~7,500 | Internal | Reactive state management |
 | callback-server | `sonos-sdk-callback-server` | ~2,100 | Internal | HTTP event server (axum) |
-| sonos-event-manager | `sonos-sdk-event-manager` | ~3,200 | Internal | Subscription reference counting, teardown timer |
+| sonos-event-manager | `sonos-sdk-event-manager` | ~1,000 | Internal | Subscription reference counting on a `sublease` pool |
 | soap-client | `sonos-sdk-soap-client` | ~1,000 | Internal | SOAP transport (singleton) |
 
 ---
