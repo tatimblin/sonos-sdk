@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.11.3...sonos-sdk-v0.12.0) - 2026-12-08
+
+### Fixed
+
+- *(state)* let dropping the StateManager drop the event manager
+- *(discovery)* ship the description fixtures the unit tests include
+- *(stream)* poll at the configured interval instead of ratcheting to 2s
+
+### Other
+
+- *(sdk)* [**breaking**] remove dead and deprecated surface
+- *(event-manager)* [**breaking**] trim the public surface
+- *(state)* [**breaking**] tighten the decoder and derive satellite IDs
+- *(state)* [**breaking**] delete test-only StateManager methods and Clone
+- *(state)* [**breaking**] prune StateError to the variant that is built
+- *(state)* [**breaking**] drop the manual subscription path and the builder
+- bring stream and callback-server docs in line with the trim
+- drop the retired event framework and dead operation API
+- *(soap-client)* drop dead API and unused dependency features
+- *(api)* [**breaking**] delete the unused event framework and dead operation API
+- *(discovery)* [**breaking**] shrink the public surface to Device, DeviceEvent and the four entry points
+- *(stream,callback-server)* [**breaking**] delete dead API; stop background tasks on drop
+- *(event-manager)* [**breaking**] rebuild subscription lifecycle on sublease
+- *(state)* drop leftover System scope and ApiError mentions
+- *(state)* [**breaking**] trim the public surface of sonos-state
+- *(state)* [**breaking**] drop the write-only system property bag
+- *(stream)* delete the examples and their dev-dependencies
+- trim tokio, axum, futures and ureq features to what is used
+- *(event-manager)* [**breaking**] delete ensure/release_service_subscription
+
 ## [0.11.3](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.11.2...sonos-sdk-v0.11.3) - 2026-12-07
 
 ### Fixed
