@@ -85,7 +85,6 @@ allow = [
     "Zlib",
     "0BSD",
     "Unlicense",
-    "BSL-1.0",
     # Unicode data tables, pulled in via `idna` -> `url`. Permissive; carries an
     # attribution requirement only.
     "Unicode-3.0",
