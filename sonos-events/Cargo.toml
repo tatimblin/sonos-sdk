@@ -12,7 +12,7 @@ readme = "README.md"
 name = "sonos_events"
 
 [dependencies]
-sonos-api = { path = "../sonos-api", version = "0.12.1" }
+sonos-api = { path = "../sonos-api", version = "0.13.0" }
 
 # Reference-counted subscriptions with a grace period.
 sublease = "0.2"
