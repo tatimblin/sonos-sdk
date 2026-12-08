@@ -33,6 +33,8 @@ pub(crate) struct Script {
     /// [`FakeSpeaker::release`] or drop, logged as `"STALLED <path>"`. `""` stalls
     /// everything.
     pub(crate) stall: Option<&'static str>,
+    /// How long an UNSUBSCRIBE waits before it is answered.
+    pub(crate) slow_unsubscribe: Duration,
 }
 
 impl Script {
@@ -45,6 +47,7 @@ impl Script {
             renew,
             refuse_subscribes: 0,
             stall: None,
+            slow_unsubscribe: Duration::ZERO,
         }
     }
 }
@@ -95,6 +98,7 @@ impl FakeSpeaker {
             refuse_subscribes: script.refuse_subscribes,
         }));
         let stall = script.stall;
+        let slow_unsubscribe = script.slow_unsubscribe;
 
         let thread = std::thread::spawn({
             let log = Arc::clone(&log);
@@ -112,7 +116,15 @@ impl FakeSpeaker {
                     let gate = Arc::clone(&gate);
                     let state = Arc::clone(&state);
                     std::thread::spawn(move || {
-                        serve(stream, stall, &state, &log, &callback, &gate);
+                        serve(
+                            stream,
+                            stall,
+                            slow_unsubscribe,
+                            &state,
+                            &log,
+                            &callback,
+                            &gate,
+                        );
                     });
                 }
             }
@@ -163,9 +175,11 @@ impl FakeSpeaker {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     mut stream: TcpStream,
     stall: Option<&'static str>,
+    slow_unsubscribe: Duration,
     state: &Mutex<State>,
     log: &Mutex<Vec<(Instant, String)>>,
     callback: &Mutex<Option<String>>,
@@ -210,6 +224,9 @@ fn serve(
         return;
     }
 
+    if method == "UNSUBSCRIBE" {
+        std::thread::sleep(slow_unsubscribe);
+    }
     let response = {
         let mut state = state.lock().unwrap();
         match (method.as_str(), &sid, state.renew) {
