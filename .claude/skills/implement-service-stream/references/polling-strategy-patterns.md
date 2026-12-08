@@ -5,7 +5,7 @@
 Polling is the fallback when a service's UPnP events do not arrive: the SUBSCRIBE failed, the
 device is firewalled, no first event arrived after the SUBSCRIBE, or the subscription was lost and
 could not be renewed. Each service needs one arm in
-the `match` in `poll_sonos()` in `sonos-stream/src/polling/strategies.rs`.
+the `match` in `poll_sonos()` in `sonos-events/src/polling/strategies.rs`.
 
 ## How a Poll Works
 
@@ -90,7 +90,7 @@ python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_
 ```
 
 The scheduler's own behaviour (change detection, observation stamping, shutdown) is tested in
-`sonos-stream/src/polling/scheduler.rs` with the test-only `DeviceStatePoller::Fake`, which
+`sonos-events/src/polling/scheduler.rs` with the test-only `DeviceStatePoller::Fake`, which
 answers each poll from a closure with no network I/O.
 
 ## Checklist

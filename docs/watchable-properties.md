@@ -121,10 +121,10 @@ again after the next NOTIFY:
 Device NOTIFY
     │
     ▼
-callback-server                     routes by SID
+sonos-events callback server        routes by SID
     │
     ▼
-sonos-stream                        enriches into EnrichedEvent { service, data: EventData }
+sonos-events EventProcessor         enriches into EnrichedEvent { service, event_data: EventData }
     │
     ▼
 sonos-state decoder                 EventData -> Vec<PropertyChange>

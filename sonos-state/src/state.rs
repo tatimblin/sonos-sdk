@@ -36,7 +36,7 @@ use parking_lot::RwLock;
 
 use sonos_api::{Service, ServiceScope};
 use sonos_discovery::Device;
-use sonos_event_manager::{SonosEventManager, WatchRegistry};
+use sonos_events::{SonosEventManager, WatchRegistry};
 use tracing::info;
 
 use crate::decoder::PropertyChange;
@@ -50,10 +50,8 @@ use crate::property::{GroupInfo, Property, Scope, SonosProperty, Topology};
 ///
 /// Stored on `StateManager` as the single source of truth. Called by
 /// `PropertyHandle::watch()` to trigger event manager creation on first use.
-/// Uses `Box<dyn Error>` to avoid circular dependency on `sonos-sdk` error types.
-pub type EventInitFn = Arc<
-    dyn Fn() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + Sync,
->;
+/// It cannot fail: starting events cannot fail (see [`StateManager::start_events`]).
+pub type EventInitFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Asks for a speaker's `Position` to be fetched from the device again.
 ///
@@ -254,7 +252,7 @@ impl ChangeEvent {
 /// - **`subscription`** is a single flag covering every `WatchGuard` acquired
 ///   through [`WatchRegistry::register_watch`]. It cannot be a counter, because
 ///   nothing decrements it one at a time: `WatchGuard::drop` only decrements
-///   `sonos-event-manager`'s per-`(ip, service)` subscription ref count, and
+///   sonos-events' per-`(ip, service)` subscription ref count, and
 ///   `unregister_watches_for_service` fires once, later, when *that* count hits
 ///   zero — at which point every contributing guard is provably gone. A counter
 ///   incremented per guard but cleared only in bulk would either leak (a watch
@@ -1085,6 +1083,42 @@ impl StateManager {
         self.polled.read().contains(&(ip, service))
     }
 
+    /// Record an update for `(ip, service)` from polling (`polled`) or from a
+    /// NOTIFY, exactly as the event worker records one, without applying any
+    /// values. For tests: offline, no speaker can make the stream fall back to
+    /// polling.
+    #[cfg(feature = "test-support")]
+    pub fn record_test_delivery(&self, ip: IpAddr, service: Service, polled: bool) {
+        use sonos_events::{EnrichedEvent, EventData, EventSource, RegistrationId};
+        let event_source = if polled {
+            EventSource::PollingDetection {
+                poll_interval: std::time::Duration::from_secs(5),
+            }
+        } else {
+            EventSource::UPnPNotification {
+                subscription_id: "uuid:test".to_string(),
+            }
+        };
+        // `record_delivery` reads only the source and the pair; the data is a placeholder.
+        let event = EnrichedEvent::observed_at(
+            RegistrationId::new(0),
+            ip,
+            service,
+            event_source,
+            EventData::GroupManagement(
+                sonos_api::services::group_management::state::GroupManagementState {
+                    group_coordinator_is_local: None,
+                    local_group_uuid: None,
+                    reset_volume_after: None,
+                    virtual_line_in_group_id: None,
+                    volume_av_transport_uri: None,
+                },
+            ),
+            Instant::now(),
+        );
+        crate::event_worker::record_delivery(&self.polled, &event);
+    }
+
     /// Check if a property is being watched
     pub fn is_watched(&self, speaker_id: &SpeakerId, property_key: &'static str) -> bool {
         is_pair_watched(&self.watched.read(), speaker_id, property_key)
@@ -1196,35 +1230,34 @@ impl StateManager {
         self.event_manager.get()
     }
 
-    /// Wire an event manager into this StateManager after construction.
+    /// Start UPnP events for this StateManager: create its event manager (a
+    /// worker thread with its own runtime and callback server) and the thread
+    /// that applies events to the store.
     ///
-    /// Spawns the event worker thread.
-    /// Can only be called once — subsequent calls are no-ops.
-    pub fn set_event_manager(&self, em: Arc<SonosEventManager>) {
-        tracing::debug!("wiring event manager into StateManager");
-        if self.event_manager.set(Arc::clone(&em)).is_err() {
-            tracing::debug!("event manager already set, ignoring");
-            return; // Already set — no-op
-        }
-
-        // Wire this StateManager as the WatchRegistry
-        em.set_watch_registry(Arc::new(StateWatchRegistry {
-            watched: Arc::clone(&self.watched),
-            ip_to_speaker: Arc::clone(&self.ip_to_speaker),
-            key_to_service: Arc::clone(&self.key_to_service),
-            polled: Arc::clone(&self.polled),
-        }));
-
-        // Spawn event worker thread
-        // Pass the receiver, not `em`: the thread must not keep the manager
-        // alive, or dropping this StateManager would never tear it down.
-        let Some(events) = em.take_events() else {
-            tracing::warn!(
-                "event manager's events were already taken by another StateManager; \
-                 no events will reach this one"
-            );
+    /// Only the first call does anything; later calls are no-ops.
+    pub fn start_events(&self) {
+        let mut created = None;
+        self.event_manager.get_or_init(|| {
+            // The registry goes in at construction, so no watch can be
+            // acquired before it is wired: `event_manager()` returns nothing
+            // until this closure has returned.
+            let registry = Arc::new(StateWatchRegistry {
+                watched: Arc::clone(&self.watched),
+                ip_to_speaker: Arc::clone(&self.ip_to_speaker),
+                key_to_service: Arc::clone(&self.key_to_service),
+                polled: Arc::clone(&self.polled),
+            });
+            let (em, events) = SonosEventManager::new(registry);
+            created = Some(events);
+            Arc::new(em)
+        });
+        let Some(events) = created else {
+            tracing::debug!("events already started, ignoring");
             return;
         };
+
+        // Pass the receiver, not the manager: the thread must not keep the
+        // manager alive, or dropping this StateManager would never tear it down.
         let worker = spawn_state_event_worker(
             events,
             Arc::clone(&self.store),
@@ -2602,10 +2635,8 @@ mod tests {
     #[test]
     fn test_dropping_state_manager_drops_event_manager() {
         let manager = StateManager::new();
-        let em = Arc::new(SonosEventManager::new());
-        let weak = Arc::downgrade(&em);
-
-        manager.set_event_manager(em);
+        manager.start_events();
+        let weak = Arc::downgrade(manager.event_manager().expect("events started"));
         assert!(weak.upgrade().is_some());
 
         drop(manager);

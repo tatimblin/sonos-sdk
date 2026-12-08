@@ -1,14 +1,15 @@
 //! Event decoder - converts EnrichedEvent to typed property changes
 //!
-//! This module decodes raw events from sonos-stream into typed property
+//! This module decodes raw events from sonos-events into typed property
 //! changes that can be applied to the StateStore.
 
 use serde::Deserialize;
+use sonos_api::services::av_transport::state::AVTransportState;
+use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
+use sonos_api::services::rendering_control::state::RenderingControlState;
+use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
 use sonos_api::Service;
-use sonos_stream::events::{
-    AVTransportState, EnrichedEvent, EventData, GroupRenderingControlState, RenderingControlState,
-    ZoneGroupTopologyState,
-};
+use sonos_events::{EnrichedEvent, EventData};
 use url::{Host, Url};
 
 use std::net::IpAddr;
@@ -853,9 +854,10 @@ mod tests {
 
     #[test]
     fn test_decode_topology_extracts_ips_and_satellites() {
-        use sonos_stream::events::{
-            NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo, ZoneGroupTopologyState,
+        use sonos_api::services::zone_group_topology::events::{
+            NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
         };
+        use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
 
         let event = ZoneGroupTopologyState {
             zone_groups: vec![ZoneGroupInfo {
@@ -914,7 +916,7 @@ mod tests {
     /// A one-group topology whose main speaker has `satellites` as
     /// `(uuid, HTSatChanMapSet)` pairs.
     fn home_theater_topology(main: &str, satellites: &[(&str, &str)]) -> ZoneGroupTopologyState {
-        use sonos_stream::events::{
+        use sonos_api::services::zone_group_topology::events::{
             NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
         };
 
@@ -1318,7 +1320,9 @@ mod tests {
     // Unit Tests for decode_topology_event
     // ========================================================================
 
-    use sonos_stream::events::types::{NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo};
+    use sonos_api::services::zone_group_topology::events::{
+        NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+    };
 
     /// Helper to create a ZoneGroupMemberInfo for testing
     fn make_member(uuid: &str, zone_name: &str) -> ZoneGroupMemberInfo {
@@ -1569,7 +1573,9 @@ mod tests {
 mod property_tests {
     use super::*;
     use proptest::prelude::*;
-    use sonos_stream::events::types::{NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo};
+    use sonos_api::services::zone_group_topology::events::{
+        NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+    };
 
     /// Strategy for generating valid RINCON-style speaker UUIDs
     fn speaker_uuid_strategy() -> impl Strategy<Value = String> {

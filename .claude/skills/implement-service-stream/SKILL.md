@@ -1,13 +1,13 @@
 ---
 name: implement-service-stream
-description: Add event streaming support for a Sonos service in sonos-stream. Implements event types, event processor integration, and polling fallback strategies. Use after implementing the service in sonos-api.
+description: Add event streaming support for a Sonos service in sonos-events. Implements event types, event processor integration, and polling fallback strategies. Use after implementing the service in sonos-api.
 ---
 
 # Implement Service Stream Layer
 
 ## Overview
 
-This skill adds event streaming support for a UPnP service to the sonos-stream crate. It handles:
+This skill adds event streaming support for a UPnP service to the sonos-events crate. It handles:
 1. **State Type** - Define the canonical `{Service}State` in sonos-api
 2. **Event Processing** - Convert sonos-api events into `EventData` variants
 3. **Polling Fallback** - Implement a polling strategy for firewall scenarios
@@ -35,7 +35,7 @@ python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_
 
 ### Step 1: Define the Canonical State Type
 
-The canonical per-service state type lives in **sonos-api**, not sonos-stream. Both the
+The canonical per-service state type lives in **sonos-api**, not sonos-events. Both the
 UPnP event path and the polling path produce it, which is what keeps the two in parity.
 
 Add `sonos-api/src/services/new_service/state.rs`:
@@ -82,7 +82,7 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<NewServiceState> {
 
 ### Step 2: Add EventData Variant
 
-Update the `EventData` enum in `sonos-stream/src/events/types.rs`. The variant is named
+Update the `EventData` enum in `sonos-events/src/events/types.rs`. The variant is named
 for the service with **no `Event` suffix**, and it wraps the sonos-api State type:
 
 ```rust
@@ -107,12 +107,18 @@ pub enum EventData {
 }
 ```
 
+Import the State type next to the others at the top of `types.rs`:
+
+```rust
+pub(crate) use sonos_api::services::new_service::state::NewServiceState;
+```
+
 `EventData` has no `service_type()` method. The originating service travels on the
 enclosing `EnrichedEvent`, not on the payload.
 
 ### Step 3: Add Event Processor Case
 
-Update `convert_api_event_data()` in `sonos-stream/src/events/processor.rs`. The incoming
+Update `convert_api_event_data()` in `sonos-events/src/events/processor.rs`. The incoming
 event is type-erased, so the arm downcasts it and calls `into_state()`:
 
 ```rust
@@ -140,7 +146,7 @@ a compile error rather than a silent drop.
 
 ### Step 4: Add a Polling Arm
 
-Add an arm to the `match` in `poll_sonos()` in `sonos-stream/src/polling/strategies.rs`.
+Add an arm to the `match` in `poll_sonos()` in `sonos-events/src/polling/strategies.rs`.
 Each arm is a non-capturing closure that calls the service's blocking sonos-api `poll()` and
 wraps the result in its `EventData` variant; `poll_sonos` runs it on `spawn_blocking`.
 Change detection is the scheduler's job: it compares consecutive `EventData` values with
@@ -161,7 +167,7 @@ state from its arm without a request, so the scheduler sees no change after the 
 
 ### Step 5: Add Tests
 
-Event parsing is tested in sonos-api, next to `into_state()`. In sonos-stream, extend the
+Event parsing is tested in sonos-api, next to `into_state()`. In sonos-events, extend the
 processor tests if the new service's NOTIFY needs anything beyond the shared path; the polling
 arm itself only runs against a real speaker (see Step 6).
 
@@ -169,7 +175,7 @@ arm itself only runs against a real speaker (see Step 6).
 
 ```bash
 # Run tests
-cargo test -p sonos-sdk-stream
+cargo test -p sonos-sdk-events
 
 # Test polling against real speaker
 python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_ip> NewService
@@ -181,9 +187,9 @@ python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_
 |------|---------|
 | `sonos-api/src/services/{service}/state.rs` | Add `{Service}State` + `poll()` |
 | `sonos-api/src/services/{service}/events.rs` | Add `{Service}Event` + `into_state()` |
-| `sonos-stream/src/events/types.rs` | Add EventData variant wrapping `{Service}State` |
-| `sonos-stream/src/events/processor.rs` | Add case in `convert_api_event_data()` |
-| `sonos-stream/src/polling/strategies.rs` | Add an arm to the `match` in `poll_sonos()` |
+| `sonos-events/src/events/types.rs` | Add EventData variant wrapping `{Service}State` |
+| `sonos-events/src/events/processor.rs` | Add case in `convert_api_event_data()` |
+| `sonos-events/src/polling/strategies.rs` | Add an arm to the `match` in `poll_sonos()` |
 
 ## Common Issues
 

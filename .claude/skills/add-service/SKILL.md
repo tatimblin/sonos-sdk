@@ -10,7 +10,7 @@ description: Add a complete new Sonos service across all SDK layers (api → str
 This skill coordinates the implementation of a new Sonos UPnP service across all 4 SDK layers:
 
 1. **sonos-api** - UPnP operations (SOAP requests/responses)
-2. **sonos-stream** - Event streaming and polling
+2. **sonos-events** - Event streaming and polling
 3. **sonos-state** - Reactive state management
 4. **sonos-sdk** - DOM-like public API
 
@@ -57,15 +57,15 @@ cargo test -p sonos-api
 cargo run -p sonos-api --example cli_example -- <speaker_ip> NewService OperationName
 ```
 
-### Step 2: Stream Layer (sonos-stream)
+### Step 2: Stream Layer (sonos-events)
 
 Use `/implement-service-stream` skill to add event streaming support.
 
 **Files Modified:**
 - `sonos-api/src/services/{service}/state.rs` - `{Service}State` + `poll()`
-- `sonos-stream/src/events/types.rs` - EventData variant wrapping `{Service}State`
-- `sonos-stream/src/events/processor.rs` - Event processor case
-- `sonos-stream/src/polling/strategies.rs` - polling arm in `poll_sonos()`
+- `sonos-events/src/events/types.rs` - EventData variant wrapping `{Service}State`
+- `sonos-events/src/events/processor.rs` - Event processor case
+- `sonos-events/src/polling/strategies.rs` - polling arm in `poll_sonos()`
 
 **Key Tasks:**
 1. Define `{Service}State` in sonos-api with all state fields
@@ -75,7 +75,7 @@ Use `/implement-service-stream` skill to add event streaming support.
 
 **Verify:**
 ```bash
-cargo test -p sonos-sdk-stream
+cargo test -p sonos-sdk-events
 python .claude/skills/implement-service-stream/scripts/analyze_stream_events.py --validate
 python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_ip> NewService
 ```
@@ -143,7 +143,7 @@ cargo run -p sonos-sdk --example basic_usage_sdk
 | Layer | Crate | Purpose | Key Files |
 |-------|-------|---------|-----------|
 | API | sonos-api | UPnP SOAP operations | `services/{service}/operations.rs` |
-| Stream | sonos-stream | Event streaming/polling | `events/types.rs`, `polling/strategies.rs` |
+| Stream | sonos-events | Event streaming/polling | `events/types.rs`, `polling/strategies.rs` |
 | State | sonos-state | Reactive state store | `property.rs`, `decoder.rs` |
 | SDK | sonos-sdk | DOM-like public API | `property/handles.rs`, `speaker.rs` |
 
@@ -154,7 +154,7 @@ cargo run -p sonos-sdk --example basic_usage_sdk
                         │
                         ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ sonos-stream: EventData enum, polling arm                   │
+│ sonos-events: EventData enum, polling arm                   │
 └─────────────────────────────────────────────────────────────┘
                         │
                         ▼
@@ -174,7 +174,7 @@ cargo run -p sonos-sdk --example basic_usage_sdk
 ## Common Issues
 
 ### Events Not Showing Up
-1. Check EventData variant exists in `sonos-stream/src/events/types.rs`
+1. Check EventData variant exists in `sonos-events/src/events/types.rs`
 2. Check `convert_api_event_data()` handles the service
 3. Check decoder exists in `sonos-state/src/decoder.rs`
 
@@ -201,7 +201,7 @@ Use `git diff` to identify changes in each crate:
 ```bash
 git diff sonos-sdk/
 git diff sonos-state/
-git diff sonos-stream/
+git diff sonos-events/
 git diff sonos-api/
 ```
 

@@ -15,7 +15,7 @@ def run_discovery_command() -> Optional[str]:
     try:
         # Try to run the discovery example
         result = subprocess.run(
-            ['cargo', 'run', '-p', 'sonos-discovery', '--example', 'discover_json'],
+            ['cargo', 'run', '-p', 'sonos-sdk-discovery', '--example', 'discover_json'],
             capture_output=True,
             text=True,
             timeout=10

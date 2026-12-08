@@ -1,0 +1,96 @@
+//! Internal implementation detail of [`sonos-sdk`](https://crates.io/crates/sonos-sdk). Not intended for direct use.
+//!
+//! # Sonos events
+//!
+//! UPnP event subscriptions for Sonos speakers behind a synchronous, reference-counted
+//! facade. One background thread runs one Tokio runtime, which owns:
+//!
+//! - the HTTP callback server that receives NOTIFY requests;
+//! - the subscriptions, renewed at half their granted timeout and resubscribed when a
+//!   speaker has forgotten them;
+//! - the polling fallback, used wherever events do not arrive: a failed SUBSCRIBE, no
+//!   first NOTIFY after a SUBSCRIBE, a subscription lost and not renewed, or a device
+//!   already known to be firewalled. An idle speaker that has sent its first NOTIFY stays
+//!   on events however long it is quiet.
+//!
+//! A NOTIFY and a poll both produce sonos-api's state type for the service, delivered as
+//! one stream of [`EnrichedEvent`]s whose [`EventSource`] says which it was.
+//!
+//! ## Usage
+//!
+//! ```rust,ignore
+//! use sonos_events::SonosEventManager;
+//! use sonos_api::{Service, SpeakerId};
+//!
+//! // `registry` implements `WatchRegistry`; sonos-state passes its own.
+//! let (manager, events) = SonosEventManager::new(registry);
+//!
+//! // Subscribe while the guard lives (ref-counted per `(ip, service)`).
+//! let ip = "192.168.1.100".parse()?;
+//! let guard = manager.acquire_watch(&SpeakerId::new("RINCON_1"), "volume", ip, Service::RenderingControl)?;
+//!
+//! // Block on the event stream.
+//! for event in events {
+//!     println!("Event from {:?}: {:?}", event.speaker_ip, event.service);
+//! }
+//!
+//! // Dropping the last guard unsubscribes after a 50 ms grace period.
+//! drop(guard);
+//! ```
+
+// This workspace contains no `unsafe` code. Asserted here so a future
+// addition is a hard compile error, not a silent change in guarantees.
+#![forbid(unsafe_code)]
+// Library code logs through `tracing`; stdout and stderr belong to the host app
+// (a TUI draws on them).
+#![warn(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+
+mod broker;
+mod callback;
+mod config;
+mod error;
+mod events;
+mod firewall;
+mod manager;
+mod manager_error;
+mod polling;
+mod registry;
+mod subscription;
+mod worker;
+
+pub use events::types::{EnrichedEvent, EventData, EventSource};
+pub use manager::{SonosEventManager, WatchGuard, WatchRegistry};
+pub use manager_error::EventManagerError;
+pub use registry::RegistrationId;
+
+/// Where every event goes, UPnP and polling alike: straight to the consumer's
+/// receiver, with no task in between. `send` never blocks, so the runtime's tasks can
+/// call it.
+pub(crate) type EventSender = std::sync::mpsc::Sender<EnrichedEvent>;
+
+/// The next event on `rx`, awaited without blocking the runtime the producers run on;
+/// `None` once every sender is gone.
+#[cfg(test)]
+pub(crate) async fn next_event(
+    rx: &std::sync::mpsc::Receiver<EnrichedEvent>,
+) -> Option<EnrichedEvent> {
+    use std::sync::mpsc::TryRecvError;
+    loop {
+        match rx.try_recv() {
+            Ok(event) => return Some(event),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    }
+}
+
+/// Held by every test that binds a fake speaker on `127.0.0.1:1400`. The SOAP client
+/// always targets port 1400, so those tests cannot pick their own port, and run in
+/// parallel all but one would find it taken and skip.
+#[cfg(test)]
+pub(crate) static SPEAKER_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+mod fake_speaker;

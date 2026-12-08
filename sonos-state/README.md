@@ -67,6 +67,14 @@ Topology:
 Event iteration:
 - `iter() -> ChangeIterator`
 
+Events:
+- `start_events()` creates this manager's `SonosEventManager` (once, however many callers
+  race) and the thread that applies its events to the store; later calls are no-ops
+- `event_manager()` returns it once started, for `acquire_watch()`
+- `WatchGuard` is re-exported from `sonos-events`
+- `record_test_delivery(...)` (feature `test-support`) records a NOTIFY or polled
+  delivery, for testing `is_polling()`
+
 ### ChangeIterator
 
 Blocking iterator over property change events:
@@ -140,7 +148,7 @@ without depending on this crate directly.
 
 ## Change Event Flow
 
-1. UPnP event (or polling result) arrives from `sonos-event-manager` as an `EnrichedEvent`
+1. UPnP event (or polling result) arrives from `sonos-events` as an `EnrichedEvent`, on the receiver `start_events()` takes from the event manager
 2. `decoder` turns it into one or more `PropertyChange` values
 3. Each change is applied to the store with a `WriteStamp`, yielding a `WriteOutcome`
 4. A write that is `Changed` — a real difference, and not older than the stored observation — on a watched property emits a `ChangeEvent`
@@ -149,8 +157,7 @@ without depending on this crate directly.
 ## Dependencies
 
 - `sonos-api` - UPnP operations, service definitions and event types
-- `sonos-stream` - event streaming primitives
-- `sonos-event-manager` - subscription lifecycle and the watch registry
+- `sonos-events` - UPnP subscriptions, polling fallback, `EnrichedEvent`, and the `WatchRegistry` this crate implements
 - `sonos-discovery` - `Device` from discovery
 
 ## License

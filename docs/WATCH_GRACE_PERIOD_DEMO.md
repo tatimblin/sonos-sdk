@@ -71,7 +71,7 @@ cargo clippy --workspace --all-targets --features sonos-sdk/test-support --locke
 ```
 
 The grace period itself comes from the `sublease` crate, which tests it. This crate's coverage
-lives in `sonos-event-manager/src/manager.rs`. The main tests are
+lives in `sonos-events/src/manager.rs`. The main tests are
 `test_expiry_racing_reacquire_keeps_the_watch_registered` (a re-acquire that races a teardown
 keeps its watch) and `test_drop_tears_down_keys_in_grace`.
 
@@ -80,7 +80,7 @@ confirm no SUBSCRIBE/UNSUBSCRIBE churn during Demo 2.
 
 ## How It Works Underneath
 
-Subscriptions are reference counted in `sonos-event-manager`:
+Subscriptions are reference counted in `sonos-events` (`SonosEventManager`):
 
 - First holder creates the UPnP subscription (ref count 0→1)
 - Additional holders share it without duplication
@@ -104,7 +104,7 @@ StateManager              watched-key set, property store
     ↓
 SonosEventManager         reference counting on a sublease pool
     ↓
-sonos-stream              UPnP events / polling fallback
+EventBroker               UPnP events / polling fallback (sonos-events)
     ↓
 UPnP SOAP operations
 ```

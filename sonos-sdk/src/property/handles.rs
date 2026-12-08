@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use sonos_api::operation::{ComposableOperation, UPnPOperation};
 use sonos_api::{Service, ServiceScope, SonosClient};
-use sonos_event_manager::WatchGuard;
+use sonos_state::WatchGuard;
 use sonos_state::{
     property::{Property, SonosProperty},
     ChangeSource, SpeakerId, StateManager, WriteStamp,
@@ -484,7 +484,7 @@ impl<P: SonosProperty> PropertyHandle<P> {
                     P::SERVICE,
                     self.context.speaker_id.as_str()
                 );
-                init().map_err(|e| SdkError::EventManager(e.to_string()))?;
+                init();
             } else {
                 tracing::debug!(
                     "No event_init closure available (test mode?) for {}",
@@ -1389,7 +1389,7 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     P::SERVICE,
                     self.context.group_id.as_str()
                 );
-                init().map_err(|e| SdkError::EventManager(e.to_string()))?;
+                init();
             } else {
                 tracing::debug!(
                     "No event_init closure available (test mode?) for group {}",
@@ -2057,6 +2057,48 @@ mod tests {
         assert_eq!(wh.value(), Some(Volume::new(50)));
         // No event manager configured, so should be CacheOnly mode
         assert_eq!(wh.mode(), WatchMode::CacheOnly);
+    }
+
+    /// An `Events` handle reports `Polling` once an update for its subscription
+    /// arrives by polling, and `Events` again after the next NOTIFY: `mode()` is a
+    /// live read of the state layer's delivery record, not the mode `watch()`
+    /// resolved.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_mode_follows_delivery_source() {
+        // TEST-NET-1: nothing answers there, so the worker's SUBSCRIBE and any
+        // fallback poll fail and no real update can race the recorded ones. Not
+        // loopback, where a sonos-events fake speaker might be listening on 1400.
+        let ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+        let state_manager = StateManager::new();
+        state_manager
+            .add_devices(vec![Device {
+                id: "RINCON_TEST123".to_string(),
+                name: "Test Speaker".to_string(),
+                room_name: "Test Room".to_string(),
+                ip_address: ip.to_string(),
+                port: 1400,
+                model_name: "Sonos One".to_string(),
+            }])
+            .unwrap();
+        let state_manager = Arc::new(state_manager);
+        state_manager.start_events();
+        let context = SpeakerContext::new(
+            SpeakerId::new("RINCON_TEST123"),
+            ip,
+            Arc::clone(&state_manager),
+            SonosClient::new(),
+        );
+        let handle: VolumeHandle = PropertyHandle::new(context);
+
+        let wh = handle.watch().unwrap();
+        assert_eq!(wh.mode(), WatchMode::Events);
+
+        state_manager.record_test_delivery(ip, Volume::SERVICE, true);
+        assert_eq!(wh.mode(), WatchMode::Polling);
+
+        state_manager.record_test_delivery(ip, Volume::SERVICE, false);
+        assert_eq!(wh.mode(), WatchMode::Events);
     }
 
     #[test]

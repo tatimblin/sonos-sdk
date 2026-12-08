@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use parking_lot::RwLock;
 
-use sonos_stream::events::{EnrichedEvent, EventData, EventSource};
+use sonos_events::{EnrichedEvent, EventData, EventSource};
 
 use sonos_api::ServiceScope;
 
@@ -140,7 +140,7 @@ fn run_event_loop<I>(
 /// came from, so the latest event's source is the current mode. Recorded for
 /// every event, before any filtering, because a polled update that changes
 /// nothing a watcher cares about is still evidence of the fallback.
-fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &EnrichedEvent) {
+pub(crate) fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &EnrichedEvent) {
     let pair = (event.speaker_ip, event.service);
     match event.event_source {
         EventSource::PollingDetection { .. } => polled.write().insert(pair),
@@ -1280,8 +1280,8 @@ mod tests {
 
     /// A RenderingControl volume NOTIFY observed at `observed_at`.
     fn volume_event(ip: IpAddr, volume: u8, observed_at: std::time::Instant) -> EnrichedEvent {
-        use sonos_stream::events::RenderingControlState;
-        use sonos_stream::{EventSource, RegistrationId};
+        use sonos_api::services::rendering_control::state::RenderingControlState;
+        use sonos_events::{EventSource, RegistrationId};
 
         EnrichedEvent::observed_at(
             RegistrationId::new(1),
@@ -1519,8 +1519,8 @@ mod tests {
 
     #[test]
     fn test_worker_survives_decoder_panic() {
-        use sonos_stream::events::RenderingControlState;
-        use sonos_stream::{EnrichedEvent, EventSource, RegistrationId};
+        use sonos_api::services::rendering_control::state::RenderingControlState;
+        use sonos_events::{EnrichedEvent, EventSource, RegistrationId};
 
         let store = Arc::new(RwLock::new(StateStore::new()));
         let watched = Arc::new(RwLock::new(WatchCounts::new()));

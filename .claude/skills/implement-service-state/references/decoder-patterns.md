@@ -2,7 +2,7 @@
 
 ## Overview
 
-Decoders convert sonos-stream events into typed property changes that can be applied to the state store. The main decoder is in `sonos-state/src/decoder.rs`.
+Decoders convert events from sonos-events into typed property changes that can be applied to the state store. The main decoder is in `sonos-state/src/decoder.rs`.
 
 ## Core Types
 

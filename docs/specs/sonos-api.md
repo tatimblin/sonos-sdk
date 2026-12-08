@@ -469,7 +469,7 @@ clock reads, so it is unit-tested directly:
   time left than was granted can only mean the wall clock went backwards. The cap does **not**
   repair that case: `expires_at` is a `SystemTime` that only a renewal moves, so every check sees
   the same inflated `remaining` and renewal waits until the wall clock catches up, by which time
-  the device may have dropped the SID. Recovery is sonos-stream's resubscribe on 412. Moving
+  the device may have dropped the SID. Recovery is `sonos-events`' resubscribe on 412. Moving
   expiry to a monotonic clock was considered and not done, since `Instant` does not reliably
   advance across host sleep either;
 - `TIMEOUT: Second-infinite`, or a missing or malformed header, never reaches it as "infinite":
@@ -500,7 +500,7 @@ Each service module provides a strongly-typed event structure whose `from_xml` c
 let event = AVTransportEvent::from_xml(event_xml)?;
 println!("Transport state: {:?}", event.transport_state());
 
-// When the service is only known at runtime (sonos-stream's case)
+// When the service is only known at runtime (sonos-events' case)
 let event = EventProcessor::new().process_upnp_event(Service::AVTransport, event_xml)?;
 let event = event.downcast::<AVTransportEvent>().expect("dispatched on the service");
 ```
@@ -514,7 +514,7 @@ let event = event.downcast::<AVTransportEvent>().expect("dispatched on the servi
   the service, calls that event type's `from_xml`, and returns it as
   `Box<dyn Any + Send + Sync>`. The match is exhaustive over `Service`, so a new service
   cannot be forgotten. Speaker, subscription and timestamp context belong to the caller
-  (`sonos-stream`'s `EnrichedEvent`), not to this crate
+  (`sonos-events`' `EnrichedEvent`), not to this crate
 
 #### Why there is no namespace preprocessing
 
@@ -671,7 +671,7 @@ modelled as a `Vec` of channel/value pairs rather than as a single value.
 
 **Why this matters**: a single-value model makes serde reject the event with
 `duplicate field`, and because `from_xml()` returns `Err` the *entire* event is discarded
-by `sonos-stream`'s event processor. Any unrelated volume or mute change riding in the
+by `sonos-events`' event processor. Any unrelated volume or mute change riding in the
 same event is lost with it, so volume and mute silently stop updating on any device that
 reports per-channel EQ. Collections keep the event parseable so unaffected fields survive.
 
@@ -716,8 +716,7 @@ backwards compatibility.
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
 | `sonos-state` | Executes operations, reads state types | Uses public operation types and per-service state |
-| `sonos-stream` | Event parsing for streaming | Uses `EventProcessor` and each event type's `into_state()` |
-| `sonos-event-manager` | Subscription management | Uses `Service` enum and subscription operations |
+| `sonos-events` | Subscriptions, event parsing, polling fallback | `SonosClient::subscribe` and `ManagedSubscription` (renew, unsubscribe, renewal timing), `EventProcessor` and each event type's `into_state()`, each service's `state::poll`, the state types inside its `EventData`, `Service`, `SpeakerId` |
 
 ### 6.3 External Systems
 
@@ -1088,7 +1087,7 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 
 | Limitation | Impact | Workaround | Planned Fix |
 |------------|--------|------------|-------------|
-| Blocking I/O only | Cannot be used from an async runtime directly | `spawn_blocking()` wrapper, as `sonos-stream` does | Consider an async variant |
+| Blocking I/O only | Cannot be used from an async runtime directly | `spawn_blocking()` wrapper, as `sonos-events` does | Consider an async variant |
 | No retry logic | Network failures require manual retry | Implement retry in the consumer | May add a retry policy |
 | Limited operation set | Not every UPnP operation is implemented; there is no DeviceProperties or ContentDirectory service | Add operations via the macros | Expand as needed |
 | No per-operation timeout | Every call uses `soap-client`'s fixed 5s connect / 10s read timeouts | None | Thread a timeout into the transport if a caller needs one |

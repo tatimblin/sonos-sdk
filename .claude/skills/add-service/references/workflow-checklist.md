@@ -40,14 +40,14 @@ cargo run -p sonos-api --example cli_example -- <speaker_ip> <Service> <Operatio
 
 ---
 
-## Layer 2: Stream (sonos-stream)
+## Layer 2: Stream (sonos-events)
 
 ### Files to Modify
 - [ ] `sonos-api/src/services/{service}/state.rs`
 - [ ] `sonos-api/src/services/{service}/events.rs`
-- [ ] `sonos-stream/src/events/types.rs`
-- [ ] `sonos-stream/src/events/processor.rs`
-- [ ] `sonos-stream/src/polling/strategies.rs`
+- [ ] `sonos-events/src/events/types.rs`
+- [ ] `sonos-events/src/events/processor.rs`
+- [ ] `sonos-events/src/polling/strategies.rs`
 
 ### Implementation Steps
 - [ ] Define `{Service}State` in sonos-api with `Option<T>` fields, deriving
@@ -60,7 +60,7 @@ cargo run -p sonos-api --example cli_example -- <speaker_ip> <Service> <Operatio
 
 ### Verification
 ```bash
-cargo test -p sonos-sdk-stream
+cargo test -p sonos-sdk-events
 python .claude/skills/implement-service-stream/scripts/analyze_stream_events.py --validate
 python .claude/skills/implement-service-stream/scripts/test_polling.py <speaker_ip> <Service>
 ```
@@ -185,9 +185,9 @@ Layer 1: API
 └── sonos-api/src/lib.rs
 
 Layer 2: Stream
-├── sonos-stream/src/events/types.rs                (EventData variant)
-├── sonos-stream/src/events/processor.rs
-└── sonos-stream/src/polling/strategies.rs
+├── sonos-events/src/events/types.rs                (EventData variant)
+├── sonos-events/src/events/processor.rs
+└── sonos-events/src/polling/strategies.rs
 
 Layer 3: State
 ├── sonos-state/src/property.rs

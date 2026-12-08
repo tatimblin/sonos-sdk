@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Analyze sonos-stream event types.
+Analyze sonos-events event types.
 
 Usage:
     python analyze_stream_events.py --list
@@ -17,11 +17,11 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).parent
 WORKSPACE_ROOT = SCRIPT_DIR.parents[3]  # Up from .claude/skills/implement-service-stream/scripts
 
-TYPES_FILE = WORKSPACE_ROOT / "sonos-stream" / "src" / "events" / "types.rs"
+TYPES_FILE = WORKSPACE_ROOT / "sonos-events" / "src" / "events" / "types.rs"
 # The canonical `{Service}State` types live in sonos-api, one directory per
-# service. sonos-stream only wraps them in `EventData`.
+# service. sonos-events only wraps them in `EventData`.
 API_SERVICES_DIR = WORKSPACE_ROOT / "sonos-api" / "src" / "services"
-PROCESSOR_FILE = WORKSPACE_ROOT / "sonos-stream" / "src" / "events" / "processor.rs"
+PROCESSOR_FILE = WORKSPACE_ROOT / "sonos-events" / "src" / "events" / "processor.rs"
 
 
 def parse_event_structs(_content: str = "") -> dict:
@@ -197,7 +197,7 @@ def validate_coverage():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Analyze sonos-stream event types")
+    parser = argparse.ArgumentParser(description="Analyze sonos-events event types")
     parser.add_argument("--list", action="store_true", help="List all event types")
     parser.add_argument("--service", type=str, help="Show details for a specific service")
     parser.add_argument("--validate", action="store_true", help="Validate event coverage")

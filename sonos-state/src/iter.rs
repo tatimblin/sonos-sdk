@@ -59,10 +59,9 @@ use crate::state::ChangeEvent;
 /// This crate is deliberately sync-first: `recv()` blocks and no runtime is
 /// assumed. `broadcast::Receiver::blocking_recv()` *panics* when called from a
 /// thread already inside a Tokio runtime ("Cannot block the current thread from
-/// within a runtime") — the same runtime-within-runtime failure already tracked
-/// against `sonos-stream` in `docs/STATUS.md`. It also has no `recv_timeout`,
-/// which [`ChangeIterator::recv_timeout`] needs, and its fixed ring buffer drops
-/// events for slow consumers. A registry of plain `std::sync::mpsc` senders needs
+/// within a runtime"), so a consumer iterating from async code would crash.
+/// It also has no `recv_timeout`, which [`ChangeIterator::recv_timeout`] needs,
+/// and its fixed ring buffer drops events for slow consumers. A registry of plain `std::sync::mpsc` senders needs
 /// no runtime, keeps `recv_timeout`, and drops nothing.
 ///
 /// # Delivery guarantees

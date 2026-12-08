@@ -50,7 +50,7 @@ refactor/property-handle-generics
 
 ```
 feat(api): add AlarmClock service operations
-fix(stream): handle timeout during firewall detection
+fix(events): handle timeout during firewall detection
 refactor(state): simplify decoder registration
 docs: update STATUS.md after completing GroupManagement
 ci: add MSRV check to CI pipeline
@@ -71,7 +71,7 @@ chore: update dependencies
 | `chore` | Maintenance tasks | none |
 | `perf` | Performance improvement | patch |
 
-**Scope** is the crate name without prefix: `api`, `sdk`, `stream`, `state`, `discovery`, `ci`.
+**Scope** is the crate name without prefix: `api`, `sdk`, `events`, `state`, `discovery`, `ci`.
 
 ### 3. Run CI Checks Locally
 
@@ -247,10 +247,8 @@ sonos-sdk/
 ├── sonos-sdk/               # Public: high-level SDK facade
 ├── sonos-api/               # Public: type-safe UPnP operations
 ├── sonos-state/             # Internal: reactive state management
-├── sonos-stream/            # Internal: event streaming
-├── sonos-event-manager/     # Internal: subscription lifecycle
+├── sonos-events/            # Internal: UPnP subscriptions, callback server, polling
 ├── sonos-discovery/         # Internal: SSDP device discovery
-├── callback-server/         # Internal: HTTP event reception
 └── soap-client/             # Internal: SOAP transport
 ```
 

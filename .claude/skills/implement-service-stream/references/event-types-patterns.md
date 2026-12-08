@@ -4,7 +4,7 @@
 
 A service's state type carries the complete state information received from UPnP events or
 polling. It lives in **`sonos-api/src/services/{service}/state.rs`** as `{Service}State`.
-`sonos-stream/src/events/types.rs` holds only the `EventData` enum that wraps those types.
+`sonos-events/src/events/types.rs` holds only the `EventData` enum that wraps those types.
 
 Both paths converge on the same type — `{Service}Event::into_state()` for UPnP events,
 `state::poll()` for polling — which is what keeps events and polling in parity.
@@ -42,7 +42,7 @@ Using `Option<T>` allows:
 
 ## EventData Enum
 
-`EventData` in `sonos-stream/src/events/types.rs` is the unified payload type. Each variant
+`EventData` in `sonos-events/src/events/types.rs` is the unified payload type. Each variant
 is named for its service with **no `Event` suffix**, and wraps the canonical State type
 from `sonos-api`:
 
@@ -214,6 +214,6 @@ mod tests {
 - [ ] `{Service}Event::into_state()` in `events.rs` produces it
 - [ ] `state::poll()` produces it
 - [ ] `EventData::{Service}({Service}State)` variant added
-- [ ] `convert_api_event_data()` arm added in `sonos-stream/src/events/processor.rs`
+- [ ] `convert_api_event_data()` arm added in `sonos-events/src/events/processor.rs`
 - [ ] Unit tests for creation
 - [ ] Serialization roundtrip test — the poller round-trips this type through JSON

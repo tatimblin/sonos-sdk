@@ -28,7 +28,7 @@ The soap-client crate provides a unified, resource-efficient transport layer tha
 
 ### 1.3 Non-Goals
 
-- **Async HTTP**: The crate uses blocking I/O via `ureq` because the primary consumer (sonos-api) is designed as a stateless, blocking API. Async event processing is handled at higher layers (sonos-stream, sonos-state).
+- **Async HTTP**: The crate uses blocking I/O via `ureq` because the primary consumer (sonos-api) is designed as a stateless, blocking API. Async event processing is handled at a higher layer (sonos-events), which runs these blocking calls on Tokio's blocking pool.
 - **Connection pooling configuration**: The singleton pattern with default timeouts covers 99% of use cases. Connection pool tuning is not exposed.
 - **Generic SOAP support**: This crate is specifically designed for UPnP/Sonos communication, not general-purpose SOAP services.
 - **Response caching**: Caching is a higher-level concern handled by sonos-state.
@@ -520,7 +520,6 @@ pub struct SubscriptionResponse {
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
 | `sonos-api` | `SonosClient` wraps `SoapClient` for all device communication | Primary consumer; changes here require sonos-api updates |
-| `sonos-stream` | References `SoapClient` in error types | Minimal coupling via error types only |
 
 ### 6.3 External Systems
 
@@ -545,7 +544,7 @@ pub struct SubscriptionResponse {
 - Error statuses with no parseable fault body mapped to `SoapError::Network` with the status preserved
 - XML parse failures mapped to `SoapError::Parse`
 
-**Retry strategy**: None at this layer - retry logic is implemented in higher layers (sonos-api, sonos-stream)
+**Retry strategy**: None at this layer - retry logic is implemented in higher layers (sonos-api, sonos-events)
 
 ---
 
@@ -831,7 +830,7 @@ The crate is published as `sonos-sdk-soap-client` and takes its version from the
 
 ### 15.2 Open Questions
 
-- [ ] **Should we add async support?**: The blocking design is deliberate, but async would enable tighter integration with sonos-stream. A feature-gated async variant is the likely shape.
+- [ ] **Should we add async support?**: The blocking design is deliberate, but async would enable tighter integration with sonos-events. A feature-gated async variant is the likely shape.
 - [ ] **When to move to `ureq` 3.x?**: requires replacing `Agent::request` and the `Error::Status` / `Error::Transport` split that §3.3 depends on.
 
 ---

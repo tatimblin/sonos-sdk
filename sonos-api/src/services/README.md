@@ -77,7 +77,7 @@ services/
 
 `state.rs` holds the service's snapshot type (`AVTransportState`, `RenderingControlState`, …).
 Both a parsed UPnP event and a polling round produce one of these, which is what lets
-`sonos-stream` fall back to polling without the consumer noticing.
+`sonos-events` fall back to polling without the consumer noticing.
 
 ## Using Services
 
@@ -361,7 +361,7 @@ event type. The match is exhaustive over `Service`, so a missing arm is a compil
 ### 5. State (`state.rs`)
 
 Define the snapshot type the service reports, and a conversion from the event type. Polling
-strategies in `sonos-stream` build the same type from GET operations, so downstream consumers
+strategies in `sonos-events` build the same type from GET operations, so downstream consumers
 handle one shape regardless of where the data came from.
 
 ### 6. Update Service Enum
@@ -558,11 +558,11 @@ pub fn my_action_operation(parameter: String) -> OperationBuilder<MyActionOperat
 
 ### Event Integration
 
-`sonos-stream` converts each parsed event into the service's state snapshot and wraps it in
+`sonos-events` converts each parsed event into the service's state snapshot and wraps it in
 `EventData`:
 
 ```rust,ignore
-// In sonos-stream
+// In sonos-events (an internal crate) or its consumer, sonos-state
 match event.event_data {
     EventData::AVTransport(state) => {
         println!("Transport state: {:?}", state.transport_state);
