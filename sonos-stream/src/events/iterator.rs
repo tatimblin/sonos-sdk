@@ -3,7 +3,7 @@
 //! This module provides both sync and async iterator interfaces for consuming events,
 //! with sync being the best practice for local state management and async for real-time processing.
 
-use futures::Stream;
+use futures_util::Stream;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};

@@ -723,8 +723,8 @@ pub struct DeviceFirewallState {
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
 | `if-addrs` | IPv4 interface enumeration with netmasks | Callback address selection needs each interface's real netmask (§4.5); already used by `sonos-discovery` for per-interface SSDP |
-| `tokio` | Async runtime | Standard async runtime in Rust ecosystem; required for async HTTP server |
-| `axum` | HTTP server framework | This crate serves exactly **one** route, so a framework's composition story is nearly irrelevant; what matters is a small dependency tree, first-party `tower`/`hyper` alignment, and a `FromRequest` extractor that lets every gate run before the handler with its own status. It also keeps `openssl-sys`, and its C toolchain requirement, out of the tree |
+| `tokio` | Async runtime | Standard async runtime in Rust ecosystem; required for async HTTP server. Adds `net` (the listener) to the workspace's `rt`/`sync`/`time`/`macros` |
+| `axum` | HTTP server framework | This crate serves exactly **one** route, so a framework's composition story is nearly irrelevant; what matters is a small dependency tree, first-party `tower`/`hyper` alignment, and a `FromRequest` extractor that lets every gate run before the handler with its own status. It also keeps `openssl-sys`, and its C toolchain requirement, out of the tree. Built with `default-features = false, features = ["tokio", "http1"]`: the defaults add HTTP/2 and JSON/form/query extractors this route never uses |
 | `reqwest` | HTTP client (**dev-dependency only**) | Test client for driving the server end to end |
 
 **Deliberately absent**: `bytes` (axum re-exports `Bytes`), `async-trait` (this crate has no

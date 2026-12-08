@@ -624,7 +624,7 @@ impl SubscriptionManager {
             let result = self.replace_subscription(Arc::clone(&wrapper)).await;
             (wrapper, result)
         });
-        for (wrapper, result) in futures::future::join_all(resubscribes).await {
+        for (wrapper, result) in futures_util::future::join_all(resubscribes).await {
             match result {
                 Ok(ResubscribeOutcome::Replaced { .. }) => renewed_count += 1,
                 Ok(ResubscribeOutcome::Gone) => {}
