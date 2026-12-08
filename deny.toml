@@ -96,18 +96,12 @@ confidence-threshold = 0.9
 
 # Weak copyleft (MPL-2.0) exceptions. MPL's obligations are per-file on the
 # licensed crate's own sources, so linking one does not affect this workspace's
-# licensing. Both are recorded individually rather than adding "MPL-2.0" to the
+# licensing. Each is recorded individually rather than adding "MPL-2.0" to the
 # global allow-list, so a new MPL dependency still has to be reviewed.
 [[licenses.exceptions]]
 # Transitive via `dirs` -> `dirs-sys`, in the shipped build graph of sonos-sdk.
 # Used for XDG base-directory lookup only.
 name = "option-ext"
-allow = ["MPL-2.0"]
-
-[[licenses.exceptions]]
-# Dev-dependency only: `mockito` -> `colored`, for coloured test output. Never
-# in a downstream user's build graph.
-name = "colored"
 allow = ["MPL-2.0"]
 
 # ---------------------------------------------------------------------------
