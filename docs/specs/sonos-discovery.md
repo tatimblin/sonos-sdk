@@ -605,8 +605,9 @@ description XML for saving as a new fixture. It asserts nothing.
 
 ### 8.4 Test Fixtures
 
-`tests/fixtures/*.xml`, loaded with `include_str!` by the unit tests in `src/device.rs`. The
-directory is in the manifest's `exclude`, so the unit tests compile only in-repo.
+`src/fixtures/*.xml`, loaded with `include_str!` by the unit tests in `src/device.rs`. They
+live under `src/` rather than the excluded `tests/` so they ship in the package (about 30 KB)
+and the unit tests compile from the published crate too.
 
 **Available fixtures**:
 - `sonos_one_device.xml` - Sonos One (S18)

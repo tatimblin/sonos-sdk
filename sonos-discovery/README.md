@@ -115,9 +115,10 @@ cargo run -p sonos-sdk-discovery --example discover_json
 cargo test -p sonos-sdk-discovery
 ```
 
-Tests are excluded from the published package. Unit tests in `src/device.rs` parse
-description XML captured from real hardware; see
-[`tests/fixtures/README.md`](tests/fixtures/README.md).
+The integration tests in `tests/` are excluded from the published package. Unit tests in
+`src/device.rs` parse description XML captured from real hardware, stored in `src/fixtures/`
+so it ships with the crate; see
+[`src/fixtures/README.md`](src/fixtures/README.md).
 
 ## License
 

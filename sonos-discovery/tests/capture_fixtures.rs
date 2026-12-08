@@ -1,5 +1,5 @@
 //! Manual tool that prints the device description XML of every Sonos device on
-//! the network, for saving as a fixture under `tests/fixtures/`.
+//! the network, for saving as a fixture under `src/fixtures/`.
 //!
 //! Run with:
 //! `cargo test -p sonos-sdk-discovery --test capture_fixtures -- --nocapture --ignored`
@@ -34,7 +34,7 @@ fn capture_real_device_data() {
                     .replace(' ', "_")
                     .replace(':', "");
                 println!("{xml}");
-                println!("Save to: sonos-discovery/tests/fixtures/sonos_{model_slug}_device.xml\n");
+                println!("Save to: sonos-discovery/src/fixtures/sonos_{model_slug}_device.xml\n");
             }
             Err(e) => println!("Failed to fetch {url}: {e}\n"),
         }
