@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.12.0...sonos-api-v0.12.1) - 2026-12-08
+
+### Other
+
+- drop TLS from ureq and ban TLS crates
+
 ## [0.12.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.11.3...sonos-api-v0.12.0) - 2026-12-08
 
 ### Other

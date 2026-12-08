@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-api"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "paste",
  "proptest",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ctrlc",
  "dirs",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-callback-server"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "axum",
  "if-addrs",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-discovery"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "if-addrs",
  "quick-xml",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-event-manager"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "sonos-api",
  "sonos-sdk-stream",
@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-soap-client"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "quick-xml",
  "thiserror",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-state"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "parking_lot",
  "proptest",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-stream"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "sonos-api",
  "sonos-sdk-callback-server",

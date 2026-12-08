@@ -20,10 +20,10 @@ quick-xml = { workspace = true, features = ["serialize"] }
 url = { workspace = true }
 
 # Workspace dependencies
-sonos-api = { path = "../sonos-api", version = "0.12.0" }
-sonos-stream = { package = "sonos-sdk-stream", path = "../sonos-stream", version = "0.12.0" }
-sonos-event-manager = { package = "sonos-sdk-event-manager", path = "../sonos-event-manager", version = "0.12.0" }
-sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.12.0" }
+sonos-api = { path = "../sonos-api", version = "0.12.1" }
+sonos-stream = { package = "sonos-sdk-stream", path = "../sonos-stream", version = "0.12.1" }
+sonos-event-manager = { package = "sonos-sdk-event-manager", path = "../sonos-event-manager", version = "0.12.1" }
+sonos-discovery = { package = "sonos-sdk-discovery", path = "../sonos-discovery", version = "0.12.1" }
 
 [dev-dependencies]
 proptest = { workspace = true }
