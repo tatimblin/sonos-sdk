@@ -1085,6 +1085,42 @@ impl StateManager {
         self.polled.read().contains(&(ip, service))
     }
 
+    /// Record an update for `(ip, service)` from polling (`polled`) or from a
+    /// NOTIFY, exactly as the event worker records one, without applying any
+    /// values. For tests: offline, no speaker can make the stream fall back to
+    /// polling.
+    #[cfg(feature = "test-support")]
+    pub fn record_test_delivery(&self, ip: IpAddr, service: Service, polled: bool) {
+        use sonos_events::{EnrichedEvent, EventData, EventSource, RegistrationId};
+        let event_source = if polled {
+            EventSource::PollingDetection {
+                poll_interval: std::time::Duration::from_secs(5),
+            }
+        } else {
+            EventSource::UPnPNotification {
+                subscription_id: "uuid:test".to_string(),
+            }
+        };
+        // `record_delivery` reads only the source and the pair; the data is a placeholder.
+        let event = EnrichedEvent::observed_at(
+            RegistrationId::new(0),
+            ip,
+            service,
+            event_source,
+            EventData::GroupManagement(
+                sonos_api::services::group_management::state::GroupManagementState {
+                    group_coordinator_is_local: None,
+                    local_group_uuid: None,
+                    reset_volume_after: None,
+                    virtual_line_in_group_id: None,
+                    volume_av_transport_uri: None,
+                },
+            ),
+            Instant::now(),
+        );
+        crate::event_worker::record_delivery(&self.polled, &event);
+    }
+
     /// Check if a property is being watched
     pub fn is_watched(&self, speaker_id: &SpeakerId, property_key: &'static str) -> bool {
         is_pair_watched(&self.watched.read(), speaker_id, property_key)

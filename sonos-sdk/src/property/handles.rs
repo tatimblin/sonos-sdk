@@ -2059,6 +2059,46 @@ mod tests {
         assert_eq!(wh.mode(), WatchMode::CacheOnly);
     }
 
+    /// An `Events` handle reports `Polling` once an update for its subscription
+    /// arrives by polling, and `Events` again after the next NOTIFY: `mode()` is a
+    /// live read of the state layer's delivery record, not the mode `watch()`
+    /// resolved.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_mode_follows_delivery_source() {
+        // Loopback, so the event worker's SUBSCRIBE never leaves the machine.
+        let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let state_manager = StateManager::new();
+        state_manager
+            .add_devices(vec![Device {
+                id: "RINCON_TEST123".to_string(),
+                name: "Test Speaker".to_string(),
+                room_name: "Test Room".to_string(),
+                ip_address: ip.to_string(),
+                port: 1400,
+                model_name: "Sonos One".to_string(),
+            }])
+            .unwrap();
+        let state_manager = Arc::new(state_manager);
+        state_manager.start_events();
+        let context = SpeakerContext::new(
+            SpeakerId::new("RINCON_TEST123"),
+            ip,
+            Arc::clone(&state_manager),
+            SonosClient::new(),
+        );
+        let handle: VolumeHandle = PropertyHandle::new(context);
+
+        let wh = handle.watch().unwrap();
+        assert_eq!(wh.mode(), WatchMode::Events);
+
+        state_manager.record_test_delivery(ip, Volume::SERVICE, true);
+        assert_eq!(wh.mode(), WatchMode::Polling);
+
+        state_manager.record_test_delivery(ip, Volume::SERVICE, false);
+        assert_eq!(wh.mode(), WatchMode::Events);
+    }
+
     #[test]
     fn test_watch_handle_accessors() {
         let state_manager = create_test_state_manager();

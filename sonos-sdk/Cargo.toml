@@ -21,7 +21,7 @@ serde_json = { workspace = true }
 dirs = "6"
 
 [features]
-test-support = []
+test-support = ["sonos-state/test-support"]
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -140,7 +140,7 @@ fn run_event_loop<I>(
 /// came from, so the latest event's source is the current mode. Recorded for
 /// every event, before any filtering, because a polled update that changes
 /// nothing a watcher cares about is still evidence of the fallback.
-fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &EnrichedEvent) {
+pub(crate) fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &EnrichedEvent) {
     let pair = (event.speaker_ip, event.service);
     match event.event_source {
         EventSource::PollingDetection { .. } => polled.write().insert(pair),
