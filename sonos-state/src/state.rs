@@ -684,7 +684,9 @@ pub struct StateManager {
 /// # Contract this must keep
 ///
 /// `unregister_watches_for_service` is called from the event manager's
-/// teardown thread **while its subscription pool's lock is held**.
+/// teardown thread **while its subscription pool's lock is held**, or, for
+/// the final teardown, from whichever thread drops the last `WatchGuard` or
+/// the manager itself.
 /// Both methods must therefore stay short and lock-local — `watched`,
 /// `ip_to_speaker` and `key_to_service` only — with no I/O, no waiting on
 /// another thread, and no call back into `SonosEventManager`, which would
@@ -1186,8 +1188,10 @@ impl StateManager {
         }));
 
         // Spawn event worker thread
+        // Pass the iterator, not `em`: the thread must not keep the manager
+        // alive, or dropping this StateManager would never tear it down.
         let worker = spawn_state_event_worker(
-            em,
+            em.iter(),
             Arc::clone(&self.store),
             Arc::clone(&self.watched),
             Arc::clone(&self.fanout),
@@ -2524,6 +2528,28 @@ mod tests {
         assert_eq!(
             manager.get_property::<Volume>(&speaker_id),
             Some(Volume::new(20))
+        );
+    }
+
+    /// Dropping the `StateManager` must drop the event manager it owns. The
+    /// state worker thread used to hold its own `Arc` to the manager while
+    /// blocking on the manager's event iterator, which only ends once the manager
+    /// is gone: neither could be dropped, so the event worker, the timer thread
+    /// and the callback port leaked and no final unsubscribe was ever sent.
+    #[test]
+    fn test_dropping_state_manager_drops_event_manager() {
+        let manager = StateManager::new();
+        let em = Arc::new(SonosEventManager::new().expect("event manager starts"));
+        let weak = Arc::downgrade(&em);
+
+        manager.set_event_manager(em);
+        assert!(weak.upgrade().is_some());
+
+        drop(manager);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "the state worker thread is still holding the event manager"
         );
     }
 }

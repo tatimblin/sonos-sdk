@@ -217,6 +217,9 @@ receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManag
 - Every speaker in `store.speakers` has a matching `ip_to_speaker` entry, maintained on
   `add_devices()` (`src/state.rs:764`), `update_speaker_ip()` (`:851`), and topology IP updates
 - `_worker` holds at most one thread; the thread exits when the event manager's iterator ends
+- The worker thread holds the event iterator, never the `SonosEventManager`. The `OnceLock` in
+  `StateManager` is the manager's only lasting owner, so dropping the `StateManager` drops the
+  manager. Its final unsubscribes are queued, the event channel closes, and this thread exits
 
 #### `StateWatchRegistry` (`src/state.rs:691`)
 
@@ -229,7 +232,7 @@ struct StateWatchRegistry {
 ```
 
 **Purpose**: implements `sonos_event_manager::WatchRegistry`
-(`sonos-event-manager/src/manager.rs:251`) so the event manager can add and remove watches
+(`sonos-event-manager/src/manager.rs:56`) so the event manager can add and remove watches
 without depending on `sonos-state`.
 
 **Why it is not `StateManager` itself**: the registry is handed to `sonos-event-manager`, which

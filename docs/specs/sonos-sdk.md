@@ -555,8 +555,8 @@ speaker.volume.watch()                     src/property/handles.rs:366
         |
         +-- WatchHandle { read, mode, _cleanup }
         |
-        +-- drop -> WatchGuard::Drop -> release_watch()
-              at zero holds, a 50 ms grace period starts
+        +-- drop -> WatchGuard drops its sublease Lease
+              at zero leases, a 50 ms grace period starts
 ```
 
 **The handle is a live view, not a snapshot.** `value()` invokes the stored closure, which reads

@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use parking_lot::RwLock;
 
-use sonos_event_manager::SonosEventManager;
+use sonos_event_manager::EventManagerIterator;
 use sonos_stream::events::{EnrichedEvent, EventData};
 
 use sonos_api::ServiceScope;
@@ -32,8 +32,12 @@ use crate::state::{
 /// - Emits ChangeEvents for watched properties
 /// - Asks for a fresh `Position` when a watched one has jumped (see
 ///   [`position_refresh_target`])
+///
+/// It takes the event iterator, not the `SonosEventManager`: holding the
+/// manager here would keep it alive for as long as this thread runs, while this
+/// thread runs until the manager is gone, so neither would ever be dropped.
 pub(crate) fn spawn_state_event_worker(
-    event_manager: Arc<SonosEventManager>,
+    events: EventManagerIterator,
     store: Arc<RwLock<StateStore>>,
     watched: Arc<RwLock<WatchCounts>>,
     fanout: Arc<EventFanout>,
@@ -45,7 +49,7 @@ pub(crate) fn spawn_state_event_worker(
 
         // Consume events from event manager (blocking)
         run_event_loop(
-            event_manager.iter(),
+            events,
             &store,
             &watched,
             &fanout,
