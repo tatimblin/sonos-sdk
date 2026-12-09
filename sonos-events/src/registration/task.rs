@@ -21,17 +21,27 @@ use super::RegistrationId;
 use crate::callback::NotificationPayload;
 use crate::error::PollingResult;
 use crate::events::processor::convert_api_event_data;
-use crate::events::types::{EnrichedEvent, EventData, EventSource};
+use crate::events::types::{EnrichedEvent, EventData, EventSource, ZoneGroupTopologyState};
 use crate::polling::strategies::DeviceStatePoller;
 
 /// A registration's key: one subscription per speaker and service.
 pub(crate) type Key = (IpAddr, Service);
+
+/// The subscription lifetime asked for, in seconds. Sonos grants exactly what is asked.
+///
+/// Short, because a speaker that reboots forgets its SIDs and sends nothing: the next
+/// RENEW, at half the grant, is what finds out (L6). At 300 s that is within 150 s, for
+/// one small request per subscription every 150 s. A BootSeq change seen in a topology
+/// event brings that RENEW forward, when there is one.
+pub(crate) const GRANT_SECONDS: u32 = 300;
 
 /// What the worker tells a task.
 #[derive(Debug)]
 pub(crate) enum ToTask {
     /// A NOTIFY arrived on a SID this task bound.
     Notify(NotificationPayload),
+    /// The device's BootSeq changed: it may have forgotten the SID.
+    Restarted,
     /// The last holder let go.
     Close,
 }
@@ -45,6 +55,8 @@ pub(crate) enum FromTask {
     Unbind { sid: String },
     /// The device did not deliver a first NOTIFY in time.
     Silent { ip: IpAddr },
+    /// A topology event listed these devices with these BootSeqs.
+    BootSeqs(Vec<(IpAddr, u32)>),
     /// The task for `key` with this id has ended.
     Finished { key: Key, id: RegistrationId },
 }
@@ -74,6 +86,28 @@ enum Gena {
     /// the grant ran out.
     Renewed(Result<(), String>, bool),
     Unsubscribed,
+}
+
+/// Each member's address and BootSeq. A member whose `location` has no literal IP
+/// address is skipped.
+fn boot_seqs(topology: &ZoneGroupTopologyState) -> Vec<(IpAddr, u32)> {
+    topology
+        .zone_groups
+        .iter()
+        .flat_map(|group| &group.members)
+        .filter_map(|member| Some((location_ip(&member.location)?, member.boot_seq)))
+        .collect()
+}
+
+/// The IP address in a device description URL such as
+/// `http://192.168.1.5:1400/xml/device_description.xml`.
+fn location_ip(location: &str) -> Option<IpAddr> {
+    let uri: axum::http::Uri = location.parse().ok()?;
+    let host = uri.host()?;
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
 }
 
 /// Await `handle` if there is one, or never. Clears it once it resolves.
@@ -128,6 +162,7 @@ pub(crate) async fn run(
                     pending_notify = Some(payload);
                     Input::Notified { sid }
                 }
+                Some(ToTask::Restarted) => Input::Restarted,
                 Some(ToTask::Close) | None => Input::Close,
             },
             result = join(&mut task.gena) => {
@@ -185,7 +220,7 @@ impl Task {
                 self.gena = Some(tokio::task::spawn_blocking(move || {
                     Gena::Subscribed(
                         client
-                            .subscribe(&ip.to_string(), service, &url)
+                            .subscribe_with_timeout(&ip.to_string(), service, &url, GRANT_SECONDS)
                             .map_err(|e| e.to_string()),
                     )
                 }));
@@ -358,6 +393,12 @@ impl Task {
 
     fn send(&self, source: EventSource, data: EventData, observed_at: Instant) {
         let (ip, service) = self.key;
+        if let EventData::ZoneGroupTopology(topology) = &data {
+            let _ = self
+                .env
+                .worker
+                .send(FromTask::BootSeqs(boot_seqs(topology)));
+        }
         let event = EnrichedEvent::observed_at(self.id, ip, service, source, data, observed_at);
         // A closed receiver means the consumer is gone; the task ends at its `Close`.
         let _ = self.env.events.send(event);
@@ -865,6 +906,67 @@ mod tests {
         let h = Harness::start_at(NOWHERE, true, poller);
         assert!(polled(&h.next_event().await));
         assert_eq!(polls.load(Ordering::Relaxed), FAILURES + 1);
+        h.task.abort();
+    }
+
+    /// L6: the SUBSCRIBE asks for a 300 s grant, so a speaker that reboots and forgets
+    /// the SID is found by a RENEW within 150 s.
+    #[tokio::test]
+    async fn subscribes_with_a_short_grant() {
+        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let speaker = speaker_or_skip!(Script::new(&["uuid:grant"], 300, RenewReply::Grant(300)));
+        let (poller, _) = counting_poller(Duration::ZERO);
+        let mut h = Harness::start(false, poller);
+        h.expect_message(is_bind("uuid:grant")).await;
+        assert_eq!(speaker.requested_timeout().as_deref(), Some("Second-300"));
+        drop(h.close().await);
+    }
+
+    /// L6: a topology event, polled here, reports every member's address and BootSeq
+    /// to the worker, which is how a restart is noticed.
+    #[tokio::test]
+    async fn a_topology_event_reports_boot_seqs() {
+        use sonos_api::services::zone_group_topology::events::{
+            NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+        };
+        let member = |location: &str, boot_seq| ZoneGroupMemberInfo {
+            uuid: format!("RINCON_{boot_seq}"),
+            location: location.into(),
+            zone_name: "Room".into(),
+            software_version: "92.0".into(),
+            boot_seq,
+            network_info: NetworkInfo::default(),
+            satellites: Vec::new(),
+        };
+        let topology = ZoneGroupTopologyState {
+            zone_groups: vec![ZoneGroupInfo {
+                coordinator: "RINCON_42".into(),
+                id: "RINCON_42:1".into(),
+                members: vec![
+                    member("http://192.168.1.20:1400/xml/device_description.xml", 42),
+                    member("http://[fe80::1]:1400/xml/device_description.xml", 7),
+                    member("not a url", 9),
+                ],
+            }],
+        };
+        let poller = DeviceStatePoller::Fake(Box::new(move || {
+            let topology = topology.clone();
+            Box::pin(async move { Ok(EventData::ZoneGroupTopology(topology)) })
+        }));
+        let mut h = Harness::start_at(NOWHERE, true, poller);
+        let message = h
+            .expect_message(|m| matches!(m, FromTask::BootSeqs(_)))
+            .await;
+        let FromTask::BootSeqs(reports) = message else {
+            unreachable!()
+        };
+        assert_eq!(
+            reports,
+            [
+                ("192.168.1.20".parse().unwrap(), 42),
+                ("fe80::1".parse().unwrap(), 7),
+            ]
+        );
         h.task.abort();
     }
 }

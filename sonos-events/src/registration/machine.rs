@@ -23,6 +23,11 @@
 //! An idle speaker that has delivered its first NOTIFY stays on events however long it
 //! is quiet (L1), and polling never gives up on errors, it only backs off (L2).
 //!
+//! A speaker that reboots forgets its SIDs and sends nothing, so silence cannot reveal
+//! it. Two things do (L6): the next RENEW answers 412, and the grant is short enough
+//! that it comes soon; and [`Input::Restarted`], from a BootSeq change seen in a
+//! topology event, brings that RENEW forward to now.
+//!
 //! The invariant [`Machine::is_covered`] holds after every input until [`Input::Close`]:
 //! a registration is always subscribing, subscribed or polling, never none of them.
 
@@ -100,6 +105,10 @@ pub(crate) enum Input {
     PollFailed,
     /// The time reported by [`Machine::next_deadline`] has come.
     Tick,
+    /// The device's BootSeq changed: it restarted or rejoined the network, and may have
+    /// forgotten the SID. Renew (or resubscribe) now instead of at the scheduled time;
+    /// a forgotten SID then answers 412, which resubscribes.
+    Restarted,
     /// The last holder let go: tear down.
     Close,
 }
@@ -361,6 +370,15 @@ impl Machine {
                 // already proved events work, and is at least as fresh.
             }
             Input::Tick => self.tick(now, &mut actions),
+            Input::Restarted => {
+                match &mut self.subscription {
+                    Subscription::None { retry_at } => *retry_at = now,
+                    Subscription::Live { renew_at, .. } => *renew_at = now,
+                    // A SUBSCRIBE in flight answers for the device as it is now.
+                    Subscription::Pending | Subscription::Closed => {}
+                }
+                self.tick(now, &mut actions);
+            }
             Input::Close => {
                 self.closing = true;
                 if self.is_polling() {
@@ -392,7 +410,11 @@ impl Machine {
             }
             Input::Unsubscribed => self.gena_busy = false,
             Input::Polled | Input::PollFailed => self.polling = Polling::Off,
-            Input::Start { .. } | Input::Notified { .. } | Input::Tick | Input::Close => {}
+            Input::Start { .. }
+            | Input::Notified { .. }
+            | Input::Tick
+            | Input::Restarted
+            | Input::Close => {}
         }
     }
 
@@ -814,6 +836,87 @@ mod tests {
         assert!(m.is_finished());
     }
 
+    /// L6: a restarted device is renewed now, not at the scheduled time. A forgotten SID
+    /// then fails with 412, which resubscribes at once.
+    #[test]
+    fn a_restart_renews_now() {
+        let t0 = Instant::now();
+        let mut m = subscribed(t0);
+        m.handle(notified(), t0 + secs(1));
+        let at = t0 + secs(60);
+        assert_eq!(m.handle(Input::Restarted, at), [Action::Renew(SID.into())]);
+        assert_eq!(
+            m.handle(Input::RenewFailed { gone: true }, at),
+            [Action::Unbind(SID.into()), Action::Subscribe]
+        );
+        assert!(!m.is_polling());
+    }
+
+    /// A BootSeq change without a reboot (a network rejoin) costs one RENEW, which
+    /// succeeds and keeps the SID.
+    #[test]
+    fn a_restart_that_kept_the_sid_renews_and_carries_on() {
+        let t0 = Instant::now();
+        let mut m = subscribed(t0);
+        m.handle(notified(), t0 + secs(1));
+        let at = t0 + secs(60);
+        m.handle(Input::Restarted, at);
+        assert_eq!(
+            m.handle(
+                Input::Renewed {
+                    renew_in: secs(150)
+                },
+                at
+            ),
+            []
+        );
+        assert_eq!(m.sid(), Some(SID));
+        assert_eq!(m.next_deadline(), Some(at + secs(150)));
+    }
+
+    /// With a RENEW already out, a restart sends nothing more: that RENEW's answer
+    /// decides, and only one GENA request runs at a time.
+    #[test]
+    fn a_restart_during_a_renew_waits_for_it() {
+        let t0 = Instant::now();
+        let mut m = subscribed(t0);
+        m.handle(notified(), t0 + secs(1));
+        assert_eq!(
+            m.handle(Input::Tick, t0 + secs(900)),
+            [Action::Renew(SID.into())]
+        );
+        assert_eq!(m.handle(Input::Restarted, t0 + secs(900)), []);
+    }
+
+    /// A device that was unreachable, so the registration polls and backs off before
+    /// the next SUBSCRIBE, is retried at once when it comes back.
+    #[test]
+    fn a_restart_cuts_the_subscribe_backoff_short() {
+        let t0 = Instant::now();
+        let mut m = Machine::new(timing(), t0);
+        m.handle(Input::Start { blocked: false }, t0);
+        m.handle(Input::SubscribeFailed, t0);
+        assert_eq!(m.next_deadline(), Some(t0 + secs(2)));
+        assert_eq!(
+            m.handle(Input::Restarted, t0 + secs(1)),
+            [Action::Subscribe]
+        );
+    }
+
+    /// A SUBSCRIBE in flight answers for the device as it is now; a closing
+    /// registration starts nothing.
+    #[test]
+    fn a_restart_while_subscribing_or_closing_does_nothing() {
+        let t0 = Instant::now();
+        let mut m = Machine::new(timing(), t0);
+        m.handle(Input::Start { blocked: false }, t0);
+        assert_eq!(m.handle(Input::Restarted, t0), []);
+
+        let mut m = subscribed(t0);
+        m.handle(Input::Close, t0);
+        assert_eq!(m.handle(Input::Restarted, t0), []);
+    }
+
     /// The invariant, over every sequence of up to five inputs after `Start`: until
     /// `Close`, the registration is always subscribing, subscribed or polling.
     /// Inputs arrive in any order, including results nothing asked for, and each one
@@ -834,6 +937,7 @@ mod tests {
             Input::Polled,
             Input::PollFailed,
             Input::Tick,
+            Input::Restarted,
         ];
         let t0 = Instant::now();
         let mut checked = 0usize;
