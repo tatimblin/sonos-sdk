@@ -470,6 +470,7 @@ retry, a RENEW, the first-NOTIFY deadline or a poll), or `None`.
 | `Notified { sid }` | A NOTIFY arrived carrying this SID |
 | `Polled` / `PollFailed` | A poll returned the service's state, or failed |
 | `Tick` | The time `next_deadline` reported has come |
+| `Restarted` | The device's BootSeq changed in a topology event: renew, or retry the SUBSCRIBE, now (§3.3) |
 | `Close` | The last holder let go |
 
 | `Action` | Meaning |
@@ -716,10 +717,33 @@ Sonos speaker ── NOTIFY ──▶ axum, Router::new().fallback(handle_notify
 
 **Renewal is scheduled from each subscription's grant.** After every SUBSCRIBE and RENEW the
 task reads `ManagedSubscription::renewal_due_in()` from sonos-api, which is due once half the
-granted timeout has passed (900 s into the default 1800 s grant), and hands it to the machine
+granted timeout has passed, and hands it to the machine
 as `renew_in`. Each registration keeps its own `renew_at` and renews on a `Tick`; there is no
 shared renewal loop and so no floor or ceiling on its sleep. A short grant is renewed at half
 its length (`a_short_grant_renews_at_half_its_length`).
+
+**The grant is 300 s** (`task::GRANT_SECONDS`, passed to `subscribe_with_timeout`; sonos-api's
+own default stays 1800 s). Sonos grants exactly what is asked, from 1 s to a day, and answers in
+2.5–30 ms, so a RENEW every 150 s per registration costs about 0.2 requests a second for eight
+speakers on four services. Short, because the RENEW is what finds a rebooted speaker (below and
+§3.4): at 300 s it comes within 150 s, against 900 s at 1800 s
+(`subscribes_with_a_short_grant`). Never ask for `Second-infinite`: Sonos answers `Second-0` and
+the SID is dead at once (412 on RENEW and UNSUBSCRIBE).
+
+**A restarted speaker is renewed at once.** Every topology event, NOTIFY or poll, lists each
+member's BootSeq with its device-description `location`. The task reports `(ip, BootSeq)` pairs
+to the worker (`FromTask::BootSeqs`, `a_topology_event_reports_boot_seqs`), which keeps each
+device's last value. When one changes (a first sighting is not a change), the worker sends
+`ToTask::Restarted` to every registration on that device and no other
+(`a_boot_seq_change_restarts_that_devices_registrations`). The machine's `Input::Restarted` moves
+`renew_at` to now on a live SID, or `retry_at` to now while backing off before a SUBSCRIBE; a
+SUBSCRIBE already in flight, a RENEW already out, or a closing registration is left alone. A
+speaker that really rebooted answers that RENEW 412 and is resubscribed as below
+(`a_restart_renews_now`); one whose BootSeq rose without forgetting the SID (BootSeq also
+counts network rejoins) renews successfully and keeps it
+(`a_restart_that_kept_the_sid_renews_and_carries_on`). This only helps while some topology
+subscription is live, which today means something watches `GroupMembership` (the sonos-cli
+speakers screen does); otherwise the 300 s grant is the bound.
 
 **Renewals are independent.** Each registration sends its own RENEW from its own task, so N
 unreachable speakers cost N blocking-pool threads waiting in parallel, not N timeouts in turn.
@@ -787,8 +811,10 @@ or a callback URL the speaker cannot reach. Polling then starts, and the subscri
 renewals go on, and its first NOTIFY, however late, stops polling.
 
 The cost: a speaker that silently stops delivering after its first NOTIFY is not noticed until
-something else reveals it. For a reboot that is the next RENEW, due at half the grant (15 minutes
-into the default 30): it is answered 412, and the resubscribe re-arms the check. A dead callback
+something else reveals it. For a reboot that is a BootSeq change in a topology event, when one is
+subscribed, or else the next RENEW, due at half the 300 s grant: it is answered 412, and the
+resubscribe re-arms the check (§3.3). GENA `SEQ` cannot help here: a rebooted speaker sends
+nothing on the SID it forgot, so there is no gap to see. A dead callback
 server is never noticed (§14.1). Polling every idle speaker to cover those cases is what this
 rule removed.
 
@@ -1836,7 +1862,9 @@ only so `sonos-sdk` resolves. Breaking changes are made together with `sonos-sta
 |------------|--------|------------|-------------|
 | **One callback URL for all subscriptions** | A household spanning genuinely different subnets gets a URL only one half can reach; the rest logs a warning and polls | Polling still delivers state, less promptly | **Named follow-up**: per-subscription callback URLs. `Env::callback_url` is one `String` shared by every task; `select_interface` / `local_ip_for_speaker` are the pieces to consume. Moot on the dev network (one flat /22), but multi-subnet households are **not** supported today |
 | Interface selection is address-based, not route-based | A speaker reachable only through a gateway is reported unreachable | Polling | Consult the routing table |
-| A subscription that stops delivering after its first NOTIFY is not noticed by silence | A rebooted speaker is not updated until its next RENEW (half the grant, 15 min by default) is answered 412; a dead callback server is never noticed | None | Re-arm on a signal that a speaker restarted (e.g. topology change), not on silence |
+| A subscription that stops delivering after its first NOTIFY is not noticed by silence | A rebooted speaker is noticed at once if a topology subscription sees its BootSeq change, else at its next RENEW, within 150 s; a dead callback server is never noticed | BootSeq-triggered RENEW; 300 s grant | Hold a topology subscription whenever any watch exists, so the BootSeq path covers every caller |
+| A missed NOTIFY is not noticed | NOTIFYs after the initial one carry only what changed (AVTransport: 25 variables in the initial NOTIFY, 11 in the next), so a lost one leaves those values stale until they change again | A host asleep past the 300 s grant resubscribes and gets full state | Track GENA `SEQ` and resubscribe on a gap, once it is confirmed that Sonos advances `SEQ`, rather than dropping the SID, when a delivery fails |
+| Satellites refuse AVTransport and RenderingControl SUBSCRIBEs with 503 | A watch on a satellite polls, and retries the SUBSCRIBE every 150 s, forever | Polling delivers state | Do not subscribe those services on satellites |
 | Registry callback runs under the pool lock, on the worker thread | A slow registry stalls every lease and teardown, and the worker with them | Contract on `WatchRegistry` | None |
 | A failed `Unsubscribe` is forgotten | The speaker may hold the subscription until it expires | GENA subscriptions expire on their own | None |
 | Shutdown waits at most 2 s | Registrations still unsubscribing then are abandoned; the worker thread is detached, so a process that exits at once can lose UNSUBSCRIBEs | The speaker drops each subscription when it expires | None |

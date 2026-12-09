@@ -57,6 +57,8 @@ struct State {
     granted: u32,
     renew: RenewReply,
     refuse_subscribes: usize,
+    /// The `TIMEOUT` header of the latest request that carried one.
+    timeout: Option<String>,
 }
 
 /// Released stalls, shared with every connection thread.
@@ -72,6 +74,7 @@ pub(crate) struct FakeSpeaker {
     log: Arc<Mutex<Vec<(Instant, String)>>>,
     /// The `CALLBACK` URL of the latest SUBSCRIBE that carried one.
     callback: Arc<Mutex<Option<String>>>,
+    state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
     gate: Gate,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -96,11 +99,13 @@ impl FakeSpeaker {
             granted: script.first_grant,
             renew: script.renew,
             refuse_subscribes: script.refuse_subscribes,
+            timeout: None,
         }));
         let stall = script.stall;
         let slow_unsubscribe = script.slow_unsubscribe;
 
         let thread = std::thread::spawn({
+            let state = Arc::clone(&state);
             let log = Arc::clone(&log);
             let callback = Arc::clone(&callback);
             let stop = Arc::clone(&stop);
@@ -133,6 +138,7 @@ impl FakeSpeaker {
         Some(Self {
             log,
             callback,
+            state,
             stop,
             gate,
             thread: Some(thread),
@@ -142,6 +148,12 @@ impl FakeSpeaker {
     /// Every request so far, in arrival order.
     pub(crate) fn requests(&self) -> Vec<String> {
         self.timed_requests().into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The `TIMEOUT` header of the latest request that carried one, such as
+    /// `Second-300`.
+    pub(crate) fn requested_timeout(&self) -> Option<String> {
+        self.state.lock().unwrap().timeout.clone()
     }
 
     /// The `CALLBACK` URL of the latest SUBSCRIBE that carried one: where the
@@ -202,6 +214,8 @@ fn serve(
         } else if let Some((name, value)) = trimmed.split_once(':') {
             if name.eq_ignore_ascii_case("SID") {
                 sid = Some(value.trim().to_string());
+            } else if name.eq_ignore_ascii_case("TIMEOUT") {
+                state.lock().unwrap().timeout = Some(value.trim().to_string());
             } else if name.eq_ignore_ascii_case("CALLBACK") {
                 let url = value.trim().trim_start_matches('<').trim_end_matches('>');
                 *callback.lock().unwrap() = Some(url.to_string());

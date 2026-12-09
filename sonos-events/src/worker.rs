@@ -150,6 +150,9 @@ async fn run(
     // Devices that did not deliver a first NOTIFY in time: a new registration for one
     // polls from the start. Any NOTIFY from the device clears it.
     let mut silent: HashSet<IpAddr> = HashSet::new();
+    // Each device's last BootSeq, from topology events. A change means it restarted
+    // or rejoined the network and may have forgotten its SIDs.
+    let mut boot_seqs: HashMap<IpAddr, u32> = HashMap::new();
     let mut tasks = JoinSet::new();
     let mut next_id = 1u64;
 
@@ -186,7 +189,7 @@ async fn run(
                 None => break,
             },
             Some(message) = from_tasks.recv() => {
-                handle_task_message(message, &router, &mut sids, &mut silent).await;
+                handle_task_message(message, &router, &registrations, &mut sids, &mut silent, &mut boot_seqs).await;
             }
             Some(payload) = notifies.recv() => {
                 route_notify(payload, &registrations, &sids, &mut silent);
@@ -212,14 +215,14 @@ async fn run(
         remaining = registrations.len(),
         "event worker shutting down"
     );
-    for running in registrations.into_values() {
+    for running in registrations.values() {
         let _ = running.inbox.send(ToTask::Close);
     }
     let drained = tokio::time::timeout(SHUTDOWN_PATIENCE, async {
         while !tasks.is_empty() {
             tokio::select! {
                 Some(message) = from_tasks.recv() => {
-                    handle_task_message(message, &router, &mut sids, &mut silent).await;
+                    handle_task_message(message, &router, &registrations, &mut sids, &mut silent, &mut boot_seqs).await;
                 }
                 Some(_) = tasks.join_next() => {}
             }
@@ -245,8 +248,10 @@ async fn sleep(due: Option<Duration>) {
 async fn handle_task_message(
     message: FromTask,
     router: &crate::callback::EventRouter,
+    registrations: &HashMap<Key, Running>,
     sids: &mut HashMap<String, Key>,
     silent: &mut HashSet<IpAddr>,
+    boot_seqs: &mut HashMap<IpAddr, u32>,
 ) {
     match message {
         // Mapped before the router learns the SID, so a NOTIFY the router buffered
@@ -262,10 +267,43 @@ async fn handle_task_message(
         FromTask::Silent { ip } => {
             silent.insert(ip);
         }
+        FromTask::BootSeqs(reports) => report_boot_seqs(reports, registrations, boot_seqs),
         FromTask::Finished { key, id } => {
             debug!(ip = %key.0, service = ?key.1, registration = %id, "registration ended");
         }
     }
+}
+
+/// Record BootSeqs from a topology event, and tell every registration on a device whose
+/// BootSeq changed that it restarted.
+fn report_boot_seqs(
+    reports: Vec<(IpAddr, u32)>,
+    registrations: &HashMap<Key, Running>,
+    boot_seqs: &mut HashMap<IpAddr, u32>,
+) {
+    for ip in restarted(boot_seqs, reports) {
+        info!(%ip, "device restarted; renewing its subscriptions now");
+        for ((_, service), running) in registrations.iter().filter(|(key, _)| key.0 == ip) {
+            debug!(%ip, ?service, registration = %running.id, "restarted");
+            let _ = running.inbox.send(ToTask::Restarted);
+        }
+    }
+}
+
+/// Record `reports` in `known` and return the devices whose BootSeq changed. A first
+/// sighting is not a change: there is nothing to compare it with.
+fn restarted(known: &mut HashMap<IpAddr, u32>, reports: Vec<(IpAddr, u32)>) -> Vec<IpAddr> {
+    let mut changed = Vec::new();
+    for (ip, boot_seq) in reports {
+        if known
+            .insert(ip, boot_seq)
+            .is_some_and(|old| old != boot_seq)
+            && !changed.contains(&ip)
+        {
+            changed.push(ip);
+        }
+    }
+    changed
 }
 
 fn route_notify(
@@ -347,5 +385,53 @@ mod tests {
         route_notify(payload("uuid:known"), &registrations, &sids, &mut silent);
         assert!(!silent.contains(&ip), "the device delivers after all");
         assert!(matches!(inbox_rx.try_recv(), Ok(ToTask::Notify(_))));
+    }
+
+    fn running(id: u64) -> (Running, tokio_mpsc::UnboundedReceiver<ToTask>) {
+        let (inbox, inbox_rx) = tokio_mpsc::unbounded_channel();
+        (
+            Running {
+                inbox,
+                id: RegistrationId::new(id),
+            },
+            inbox_rx,
+        )
+    }
+
+    /// L6: a BootSeq change reaches every registration on that device and no other.
+    /// A first sighting, or the same value again, reaches none.
+    #[test]
+    fn a_boot_seq_change_restarts_that_devices_registrations() {
+        let x: IpAddr = "192.168.1.20".parse().unwrap();
+        let y: IpAddr = "192.168.1.21".parse().unwrap();
+        let (x_rc, mut x_rc_rx) = running(1);
+        let (x_av, mut x_av_rx) = running(2);
+        let (y_rc, mut y_rc_rx) = running(3);
+        let registrations = HashMap::from([
+            ((x, Service::RenderingControl), x_rc),
+            ((x, Service::AVTransport), x_av),
+            ((y, Service::RenderingControl), y_rc),
+        ]);
+        let mut boot_seqs = HashMap::new();
+        let restarted = |rx: &mut tokio_mpsc::UnboundedReceiver<ToTask>| {
+            let mut n = 0;
+            while let Ok(message) = rx.try_recv() {
+                assert!(matches!(message, ToTask::Restarted));
+                n += 1;
+            }
+            n
+        };
+
+        report_boot_seqs(vec![(x, 7), (y, 3)], &registrations, &mut boot_seqs);
+        report_boot_seqs(vec![(x, 7), (y, 3)], &registrations, &mut boot_seqs);
+        assert_eq!(restarted(&mut x_rc_rx), 0, "first sighting, then unchanged");
+        assert_eq!(restarted(&mut y_rc_rx), 0);
+
+        // The same device can appear in one event twice (a group and its members);
+        // it is restarted once.
+        report_boot_seqs(vec![(x, 8), (x, 8), (y, 3)], &registrations, &mut boot_seqs);
+        assert_eq!(restarted(&mut x_rc_rx), 1);
+        assert_eq!(restarted(&mut x_av_rx), 1);
+        assert_eq!(restarted(&mut y_rc_rx), 0, "another device is untouched");
     }
 }
