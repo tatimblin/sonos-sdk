@@ -2007,6 +2007,7 @@ mod tests {
     /// fetch, so after the (refused, loopback) fetch finishes nothing is left.
     #[test]
     fn test_dropping_system_after_position_watch_releases_state_manager() {
+        let _port = crate::speaker_port();
         let devices = vec![Device {
             id: "RINCON_111".to_string(),
             name: "Living Room".to_string(),

@@ -87,11 +87,22 @@ pub(crate) async fn next_event(
     }
 }
 
-/// Held by every test that binds a fake speaker on `127.0.0.1:1400`. The SOAP client
-/// always targets port 1400, so those tests cannot pick their own port, and run in
+/// Locks `127.0.0.1:1400` for the life of the returned file. Taken by every test that
+/// binds a fake speaker there or sends a request there. The SOAP client always
+/// targets port 1400, so those tests cannot pick their own port, and run in
 /// parallel all but one would find it taken and skip.
+///
+/// A file lock rather than a mutex so that it also holds across processes: two
+/// checkouts testing at once share the port, and a SUBSCRIBE from one would take
+/// a SID the other's fake speaker scripted. sonos-sdk's tests that reach the
+/// port take the same file.
 #[cfg(test)]
-pub(crate) static SPEAKER_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) fn speaker_port() -> std::fs::File {
+    let path = std::env::temp_dir().join("sonos-sdk-port-1400.lock");
+    let file = std::fs::File::create(&path).expect("create the port lock file");
+    file.lock().expect("lock the port lock file");
+    file
+}
 
 #[cfg(test)]
 mod fake_speaker;

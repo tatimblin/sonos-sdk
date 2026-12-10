@@ -494,7 +494,7 @@ mod tests {
             Self::start_at(LOCALHOST, blocked, poller)
         }
 
-        /// Start against `ip`, which only a test holding `SPEAKER_PORT_LOCK` may make
+        /// Start against `ip`, which only a test holding [`crate::speaker_port`] may make
         /// `127.0.0.1`: every registration subscribes, polling or not.
         fn start_at(ip: &str, blocked: bool, poller: DeviceStatePoller) -> Self {
             let (inbox, inbox_rx) = mpsc::unbounded_channel();
@@ -595,7 +595,7 @@ mod tests {
     /// to events once a retried SUBSCRIBE succeeds and its first NOTIFY arrives.
     #[tokio::test]
     async fn a_refused_subscribe_polls_then_retries_into_events() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let mut script = Script::new(&["uuid:late"], 1800, RenewReply::Grant(1800));
         script.refuse_subscribes = 2;
         let speaker = speaker_or_skip!(script);
@@ -637,7 +637,7 @@ mod tests {
     /// routed in place of the old one; polling does not start.
     #[tokio::test]
     async fn a_forgotten_sid_is_resubscribed() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(
             &["uuid:old", "uuid:new"],
             2,
@@ -677,7 +677,7 @@ mod tests {
     /// If the resubscribe fails too, the registration polls.
     #[tokio::test]
     async fn a_failed_resubscribe_polls() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(
             &["uuid:old"],
             2,
@@ -706,7 +706,7 @@ mod tests {
     /// A short grant is renewed at half its length, on the speaker's own clock.
     #[tokio::test]
     async fn a_short_grant_renews_at_half_its_length() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(&["uuid:short"], 4, RenewReply::Grant(4)));
         let (poller, _) = counting_poller(Duration::ZERO);
         let mut h = Harness::start(false, poller);
@@ -731,7 +731,7 @@ mod tests {
     /// one, the device is reported and polled.
     #[tokio::test]
     async fn silence_polls_only_before_the_first_notify() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let _speaker = speaker_or_skip!(Script::new(
             &["uuid:heard", "uuid:silent"],
             1800,
@@ -762,7 +762,7 @@ mod tests {
     /// still be live.
     #[tokio::test]
     async fn a_failed_renewal_backs_off_without_polling() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(&["uuid:flaky"], 2, RenewReply::ServerError));
         let (poller, timings) = counting_poller(Duration::ZERO);
         let mut h = Harness::start(false, poller);
@@ -798,7 +798,7 @@ mod tests {
 
     #[tokio::test]
     async fn close_unbinds_and_unsubscribes() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(&["uuid:bye"], 1800, RenewReply::Grant(1800)));
         let (poller, _) = counting_poller(Duration::ZERO);
         let mut h = Harness::start(false, poller);
@@ -817,7 +817,7 @@ mod tests {
     /// failed one leaves nothing to undo.
     #[tokio::test]
     async fn close_waits_out_a_stalled_subscribe() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let mut script = Script::new(&[], 1800, RenewReply::Grant(1800));
         script.stall = Some("");
         let speaker = speaker_or_skip!(script);
@@ -866,7 +866,7 @@ mod tests {
     /// after the NOTIFY.
     #[tokio::test]
     async fn a_poll_that_lands_after_events_resume_is_dropped() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let _speaker = speaker_or_skip!(Script::new(&["uuid:x"], 1800, RenewReply::Grant(1800)));
         // Blocked: polling from the start, first poll at 50 ms, back at 350 ms.
         let (poller, timings) = counting_poller(Duration::from_millis(300));
@@ -913,7 +913,7 @@ mod tests {
     /// the SID is found by a RENEW within 150 s.
     #[tokio::test]
     async fn subscribes_with_a_short_grant() {
-        let _port = crate::SPEAKER_PORT_LOCK.lock().await;
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(&["uuid:grant"], 300, RenewReply::Grant(300)));
         let (poller, _) = counting_poller(Duration::ZERO);
         let mut h = Harness::start(false, poller);

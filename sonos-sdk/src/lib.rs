@@ -198,3 +198,15 @@ pub mod property;
 mod refresh;
 mod speaker;
 mod system;
+
+/// Locks `127.0.0.1:1400` for the life of the returned file, for a test that
+/// sends a request there. The same file as sonos-events' `speaker_port`, whose
+/// fake speakers listen on that port: a request from here, sent while another
+/// checkout's sonos-events tests run, would land on one of them and break it.
+#[cfg(test)]
+fn speaker_port() -> std::fs::File {
+    let path = std::env::temp_dir().join("sonos-sdk-port-1400.lock");
+    let file = std::fs::File::create(&path).expect("create the port lock file");
+    file.lock().expect("lock the port lock file");
+    file
+}

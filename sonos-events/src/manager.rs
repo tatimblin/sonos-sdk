@@ -596,7 +596,7 @@ mod tests {
     /// would consume a SID another test scripted.
     #[test]
     fn test_new_smoke() {
-        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let _port = crate::speaker_port();
         let registry = Arc::new(OrderingRegistry::default());
         let (manager, events) = SonosEventManager::new(registry.clone());
 
@@ -642,7 +642,7 @@ mod tests {
         use crate::fake_speaker::{FakeSpeaker, RenewReply};
         use std::io::{Read, Write};
 
-        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let _port = crate::speaker_port();
         let Some(speaker) = FakeSpeaker::bind(&["uuid:rc"], 1800, RenewReply::Grant(1800)) else {
             eprintln!("skipped: 127.0.0.1:1400 is in use, so no fake speaker can be bound");
             return;
@@ -850,7 +850,7 @@ mod tests {
     /// thread.
     #[test]
     fn test_grace_teardown_runs_on_the_worker_thread() {
-        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let _port = crate::speaker_port();
         let speaker = speaker_or_skip!(Script::new(&["uuid:t"], 1800, RenewReply::Grant(1800)));
         let registry = Arc::new(ThreadRegistry::default());
         let (manager, _events) = SonosEventManager::new(registry.clone());
@@ -878,7 +878,7 @@ mod tests {
     /// answering. The worker used to await each SUBSCRIBE in turn.
     #[test]
     fn test_stalled_subscribe_does_not_hold_up_another_service() {
-        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let _port = crate::speaker_port();
         let mut script = Script::new(&["uuid:rc"], 1800, RenewReply::Grant(1800));
         script.stall = Some("AVTransport");
         let speaker = speaker_or_skip!(script);
@@ -916,7 +916,7 @@ mod tests {
     /// holder left is the leak a queued polling start used to cause.
     #[test]
     fn test_closed_registration_falls_silent() {
-        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let _port = crate::speaker_port();
         let mut script = Script::new(&[], 1800, RenewReply::Grant(1800));
         script.refuse_subscribes = usize::MAX;
         let speaker = speaker_or_skip!(script);
@@ -952,7 +952,7 @@ mod tests {
     #[test]
     fn test_drop_unsubscribes_and_exits() {
         const SLOW: Duration = Duration::from_millis(400);
-        let _port = crate::SPEAKER_PORT_LOCK.blocking_lock();
+        let _port = crate::speaker_port();
         let mut script = Script::new(&["uuid:av", "uuid:rc"], 1800, RenewReply::Grant(1800));
         script.slow_unsubscribe = SLOW;
         let speaker = speaker_or_skip!(script);

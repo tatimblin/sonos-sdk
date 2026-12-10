@@ -1589,7 +1589,7 @@ Pure: each test builds a `Machine` with `Timing::default()`, feeds it inputs at 
 A `Harness` spawns `task::run` on a Tokio test runtime with fast `Timing` (first NOTIFY 400 ms,
 polls every 50 ms, caps at 200 ms, retries from 50 ms), holds the worker's side of both
 channels, and reads events from the consumer's side. Tests that need a speaker run against
-`FakeSpeaker` on `127.0.0.1:1400` under `SPEAKER_PORT_LOCK`; tests that only poll target
+`FakeSpeaker` on `127.0.0.1:1400` under `speaker_port()`; tests that only poll target
 `127.0.0.2` (`NOWHERE`), where SUBSCRIBEs fail fast, and poll a `DeviceStatePoller::Fake`.
 Each test closes the task and waits for it to end, so no UNSUBSCRIBE reaches the next test's
 speaker.
@@ -1625,7 +1625,7 @@ regression fails rather than hangs. Races `sublease` tests itself are not repeat
 | `test_acquire_with_worker_gone_registers_nothing` | A failed acquire rolls back |
 
 The second group runs the real worker, most through `fast_manager` (`with_config` with the
-same fast `Timing` as the task tests), against `FakeSpeaker` under `SPEAKER_PORT_LOCK`:
+same fast `Timing` as the task tests), against `FakeSpeaker` under `speaker_port()`:
 
 | Test | Guards |
 |------|--------|
@@ -1677,8 +1677,11 @@ same fast `Timing` as the task tests), against `FakeSpeaker` under `SPEAKER_PORT
 | Unreachable speaker | `127.0.0.2` for poll-only task tests; RFC 5737 TEST-NET-3 (`203.0.113.x`) in the poller test | `src/registration/task.rs`, `src/polling/strategies.rs` |
 
 **Port 1400.** The SOAP client always targets port 1400, so tests that bind a fake speaker there
-cannot pick their own port. They hold `SPEAKER_PORT_LOCK` (`src/lib.rs`), and skip with a message
-when the port is taken by something outside the test binary. They close their registrations
+cannot pick their own port. They hold `speaker_port()` (`src/lib.rs`), and skip with a message
+when the port is taken by something that does not take that lock. The lock is a file lock in the
+temp directory, not a mutex, so it also serializes test binaries of other checkouts running at the
+same time: without it a SUBSCRIBE or SOAP POST from one lands on the other's fake speaker and takes
+a scripted SID. sonos-sdk's two tests that send to `127.0.0.1:1400` take the same file. They close their registrations
 (task tests wait for the task to end; manager tests drop their guards and the manager and wait
 for the UNSUBSCRIBE or the receiver to disconnect) before releasing the lock, so no request
 reaches the next test's speaker.
