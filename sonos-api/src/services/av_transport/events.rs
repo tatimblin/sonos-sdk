@@ -81,6 +81,9 @@ struct AVTransportInstance {
 
     #[serde(rename = "CurrentTransportActions", default)]
     pub current_transport_actions: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "CurrentValidPlayModes", default)]
+    pub current_valid_play_modes: Option<xml_utils::ValueAttribute>,
 }
 
 impl AVTransportEvent {
@@ -251,6 +254,17 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
+    /// Get the play modes the current source allows, as the comma list Sonos
+    /// sends (`"SHUFFLE,REPEAT,REPEATONE,CROSSFADE"`, or `""` for none)
+    pub fn current_valid_play_modes(&self) -> Option<String> {
+        self.property
+            .last_change
+            .instance
+            .current_valid_play_modes
+            .as_ref()
+            .map(|v| v.val.clone())
+    }
+
     /// Convert parsed UPnP event to canonical state representation.
     pub fn into_state(&self) -> super::state::AVTransportState {
         super::state::AVTransportState {
@@ -271,6 +285,7 @@ impl AVTransportEvent {
             queue_length: self.queue_length(),
             sleep_timer_generation: self.sleep_timer_generation(),
             current_transport_actions: self.current_transport_actions(),
+            current_valid_play_modes: self.current_valid_play_modes(),
         }
     }
 
@@ -313,6 +328,7 @@ mod tests {
                 queue_length: None,
                 sleep_timer_generation: None,
                 current_transport_actions: None,
+                current_valid_play_modes: None,
             },
         };
 
@@ -390,6 +406,7 @@ mod tests {
                         }),
                         sleep_timer_generation: None,
                         current_transport_actions: None,
+                        current_valid_play_modes: None,
                     },
                 },
             },
@@ -477,5 +494,23 @@ mod tests {
             state.current_transport_actions.as_deref(),
             Some("Set, Stop, Pause, Play, X_DLNA_SeekTime, Next, X_DLNA_SeekTrackNr")
         );
+    }
+
+    #[test]
+    fn test_current_valid_play_modes_parses() {
+        // From the Roam's first NOTIFY while Spotify Connect played: no play
+        // mode is valid, and the empty list is still a value.
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;CurrentValidPlayModes val=""/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(state.current_valid_play_modes.as_deref(), Some(""));
     }
 }

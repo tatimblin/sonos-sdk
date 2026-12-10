@@ -971,7 +971,7 @@ use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
     PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, Volume,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1401,12 +1401,12 @@ impl FetchableWithContext for Battery {
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
 //
-// GroupVolumeChangeable is the only remaining event-only property — there is
-// no GetGroupVolumeChangeable operation in the Sonos UPnP API. Its value
-// is obtained exclusively from GroupRenderingControl events.
+// GroupVolumeChangeable and ValidPlayModes have no fetch(): no Sonos UPnP
+// action returns GroupVolumeChangeable or CurrentValidPlayModes, so their
+// values come only from GroupRenderingControl and AVTransport events.
 //
-// All other properties now have fetch() via Fetchable, FetchableWithContext,
-// or GroupFetchable trait implementations.
+// All other properties have fetch() via Fetchable, FetchableWithContext,
+// GroupFetchable or a concrete impl.
 
 // ============================================================================
 // Type aliases
@@ -1456,6 +1456,9 @@ pub type SleepTimerHandle = PropertyHandle<SleepTimer>;
 
 /// Handle for the transport actions the current source allows
 pub type TransportActionsHandle = PropertyHandle<TransportActions>;
+
+/// Handle for the play modes the current source allows (event-only, no fetch)
+pub type ValidPlayModesHandle = PropertyHandle<ValidPlayModes>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;

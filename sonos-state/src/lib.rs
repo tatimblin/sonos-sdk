@@ -99,7 +99,7 @@ pub use property::{
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel,
     Mute, NightMode, PlayMode, PlaybackSource, PlaybackState, Position, Property, SleepTimer,
     SonosProperty, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, Topology, TransportActions, Treble, Volume,
+    SurroundMode, Topology, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // Model types

@@ -536,6 +536,10 @@ fn refresh_targets(
 /// ([`reads_coordinator`]). A speaker that becomes or stops being a
 /// coordinator drops its copy of all of them, so a watched one is fetched
 /// again (see [`coordinator_change_refreshes`]).
+///
+/// `ValidPlayModes` is coordinator-owned too but is left out: no action
+/// returns it, so there is nothing to fetch. Its dropped copy reads `None`
+/// until the next AVTransport event carries it.
 const COORDINATOR_OWNED: &[&str] = &[
     PlaybackState::KEY,
     Position::KEY,

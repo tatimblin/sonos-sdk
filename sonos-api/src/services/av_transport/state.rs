@@ -93,6 +93,13 @@ pub struct AVTransportState {
     /// Evented only when it changes, and owned by the group coordinator: a
     /// member reports `"Stop, Play"`.
     pub current_transport_actions: Option<String>,
+
+    /// Play modes the current source allows (`CurrentValidPlayModes`), the
+    /// comma list Sonos sends, such as `"SHUFFLE,REPEAT,REPEATONE,CROSSFADE"`;
+    /// `""` when none is (Spotify Connect). Owned by the group coordinator: a
+    /// member reports `"CROSSFADE"`. No action returns it, so it comes only
+    /// from events and a poll leaves it `None`.
+    pub current_valid_play_modes: Option<String>,
 }
 
 /// Poll a speaker for complete AVTransport state.
@@ -147,5 +154,6 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
         queue_length: media.map(|m| m.nr_tracks),
         sleep_timer_generation: sleep_timer.map(|t| t.current_sleep_timer_generation),
         current_transport_actions: actions.map(|a| a.actions),
+        current_valid_play_modes: None,
     })
 }

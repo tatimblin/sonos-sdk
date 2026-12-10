@@ -207,6 +207,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `position` | `Position` | Current position and duration, in milliseconds |
 | `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) |
 | `transport_actions` | `TransportActions` | Actions the source allows: `can_play()`, `can_pause()`, `can_next()`, `can_previous()`, `can_seek_time()`... |
+| `valid_play_modes` | `ValidPlayModes` | Play modes the source allows: `can_shuffle()`, `can_repeat()`, `can_repeat_one()`, `can_crossfade()`, `allows(PlayMode)`. Event-only (no `fetch()`) |
 
 ### Grouping (ZoneGroupTopology)
 | Property | Type | Description |

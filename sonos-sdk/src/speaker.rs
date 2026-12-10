@@ -13,7 +13,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use sonos_api::SonosClient;
+use sonos_api::{Service, SonosClient};
 use sonos_state::{
     Balance, Bass, CrossfadeMode, Loudness, Mute, PlaybackState, SatelliteRole, SleepTimer,
     SpeakerId, StateManager, Treble, Volume,
@@ -80,7 +80,7 @@ use crate::property::{
     MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
     PositionHandle, PropertyHandle, SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle,
     SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TrebleHandle, VolumeHandle,
+    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -193,6 +193,13 @@ pub struct Speaker {
     /// previous, seek...), for enabling transport buttons. Owned by the group
     /// coordinator; a member reads the coordinator's copy
     pub transport_actions: TransportActionsHandle,
+    /// Which play modes the current source allows (shuffle, repeat, repeat
+    /// one, crossfade). Owned by the group coordinator. No action returns it,
+    /// so it has no `fetch()`: `watch()` it and the subscription's first
+    /// NOTIFY fills it. While watched and delivered by NOTIFY it also makes
+    /// [`set_play_mode`](Self::set_play_mode) refuse a mode the source
+    /// does not allow
+    pub valid_play_modes: ValidPlayModesHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -253,6 +260,7 @@ impl Speaker {
             crossfade_mode: PropertyHandle::new(Arc::clone(&context)),
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
             transport_actions: PropertyHandle::new(Arc::clone(&context)),
+            valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
@@ -488,13 +496,23 @@ impl Speaker {
     ///
     /// Updates the state cache to the new `PlayMode` on success.
     ///
+    /// Some sources take no play mode: on Spotify Connect the speaker answers
+    /// `SetPlayMode` with success and changes nothing. While
+    /// [`valid_play_modes`](Self::valid_play_modes) is watched and has a value
+    /// from the coordinator's live NOTIFYs, a mode it does not allow fails with
+    /// [`SdkError::InvalidOperation`] and nothing is sent. Otherwise (unwatched,
+    /// not yet known, or the subscription is polling) the mode is sent as is.
+    /// [`PlayMode::Normal`] is always allowed.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
+    /// let _modes = speaker.valid_play_modes.watch()?; // opt in to the check
     /// speaker.set_play_mode(PlayMode::Shuffle)?;
     /// speaker.set_play_mode(PlayMode::RepeatAll)?;
     /// ```
     pub fn set_play_mode(&self, mode: PlayMode) -> Result<(), SdkError> {
+        self.check_play_mode(mode)?;
         self.exec(av_transport::set_play_mode(mode.to_string()).build())?;
         self.context
             .state_manager
@@ -502,9 +520,44 @@ impl Speaker {
         Ok(())
     }
 
+    /// Refuse `mode` when the source is known not to allow it: the watched
+    /// [`valid_play_modes`](Self::valid_play_modes) value leaves it out.
+    ///
+    /// The value is trusted only while it is watched and the coordinator's
+    /// AVTransport subscription is delivering NOTIFYs: its first NOTIFY carries
+    /// `CurrentValidPlayModes`, and later ones carry every change. A poll does
+    /// not carry it, and a value from an earlier subscription, or from another
+    /// coordinator's, may be stale, so in those cases the mode is sent as is.
+    fn check_play_mode(&self, mode: PlayMode) -> Result<(), SdkError> {
+        if !self.valid_play_modes.is_watched() || !self.coordinator_avt_is_notified() {
+            return Ok(());
+        }
+        match self.valid_play_modes.get() {
+            Some(valid) if !valid.allows(mode) => Err(SdkError::InvalidOperation(format!(
+                "play mode {mode} is not available for the current source \
+                 (valid play modes: \"{valid}\")"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the AVTransport subscription on this speaker's coordinator is
+    /// live and its latest update came by NOTIFY.
+    fn coordinator_avt_is_notified(&self) -> bool {
+        let state_manager = &self.context.state_manager;
+        let ip = state_manager
+            .get_speaker_ip(&self.id)
+            .unwrap_or(self.context.speaker_ip);
+        let (_, coordinator_ip) =
+            state_manager.resolve_subscription_target(&self.id, ip, Service::AVTransport);
+        state_manager.is_notified(coordinator_ip, Service::AVTransport)
+    }
+
     /// Set crossfade mode
     ///
-    /// Updates the state cache to the new `CrossfadeMode` on success.
+    /// Updates the state cache to the new `CrossfadeMode` on success. A source
+    /// that takes no crossfade (see
+    /// [`ValidPlayModes::can_crossfade`](crate::ValidPlayModes::can_crossfade)) answers with UPnP error 712.
     pub fn set_crossfade_mode(&self, enabled: bool) -> Result<(), SdkError> {
         self.exec(av_transport::set_crossfade_mode(enabled).build())?;
         self.context
@@ -752,6 +805,8 @@ impl Speaker {
 mod tests {
     use super::*;
     use sonos_discovery::Device;
+    #[cfg(feature = "test-support")]
+    use sonos_state::ValidPlayModes;
 
     fn create_test_speaker() -> Speaker {
         let manager = StateManager::new();
@@ -775,6 +830,108 @@ mod tests {
             state_manager,
             api_client,
         )
+    }
+
+    /// A speaker for the play-mode check, with events started, and the id of a
+    /// second speaker to group it with. TEST-NET-1 addresses: nothing answers
+    /// there, so no real SUBSCRIBE or poll can race the deliveries a test records.
+    #[cfg(feature = "test-support")]
+    fn play_mode_test_speakers() -> (Speaker, SpeakerId) {
+        let manager = StateManager::new();
+        let device = |id: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: id.to_string(),
+            room_name: id.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        manager
+            .add_devices(vec![
+                device("RINCON_TEST123", "192.0.2.1"),
+                device("RINCON_OTHER", "192.0.2.2"),
+            ])
+            .unwrap();
+        manager.start_events();
+        let speaker = Speaker::new(
+            SpeakerId::new("RINCON_TEST123"),
+            "Test Speaker".to_string(),
+            "192.0.2.1".parse().unwrap(),
+            "Sonos One".to_string(),
+            Arc::new(manager),
+            SonosClient::new(),
+        );
+        (speaker, SpeakerId::new("RINCON_OTHER"))
+    }
+
+    /// A watched `valid_play_modes` delivered by NOTIFY refuses the modes it
+    /// leaves out, before anything is sent.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_set_play_mode_refuses_a_mode_the_source_does_not_allow() {
+        let (speaker, _) = play_mode_test_speakers();
+        let manager = &speaker.context.state_manager;
+        let _watch = speaker.valid_play_modes.watch().unwrap();
+        manager.record_test_delivery(speaker.context.speaker_ip, Service::AVTransport, false);
+        manager.set_property(&speaker.id, ValidPlayModes::from_upnp("REPEAT,CROSSFADE"));
+
+        let result = speaker.set_play_mode(PlayMode::Shuffle);
+        assert!(
+            matches!(&result, Err(SdkError::InvalidOperation(msg)) if msg.contains("SHUFFLE")),
+            "got {result:?}"
+        );
+        assert_eq!(speaker.play_mode.get(), None, "the cache is untouched");
+        assert!(speaker.check_play_mode(PlayMode::RepeatAll).is_ok());
+        assert!(speaker.check_play_mode(PlayMode::Normal).is_ok());
+    }
+
+    /// The check refuses only on a value it can trust: watched, and from the
+    /// coordinator's AVTransport subscription while it delivers NOTIFYs.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_play_mode_check_trusts_only_a_notified_value() {
+        let (speaker, _) = play_mode_test_speakers();
+        let manager = &speaker.context.state_manager;
+        let ip = speaker.context.speaker_ip;
+        let refuses = || speaker.check_play_mode(PlayMode::Shuffle).is_err();
+
+        manager.set_property(&speaker.id, ValidPlayModes::from_upnp(""));
+        assert!(!refuses(), "unwatched");
+
+        let _watch = speaker.valid_play_modes.watch().unwrap();
+        assert!(!refuses(), "watched, but no update yet: an old value");
+
+        manager.record_test_delivery(ip, Service::AVTransport, true);
+        assert!(!refuses(), "polling, which does not carry the value");
+
+        manager.record_test_delivery(ip, Service::AVTransport, false);
+        assert!(refuses(), "delivered by NOTIFY");
+    }
+
+    /// After a regroup a member reads its new coordinator's copy, which the
+    /// member's own subscription does not refresh: not trusted.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_play_mode_check_ignores_a_new_coordinators_unnotified_value() {
+        let (speaker, other) = play_mode_test_speakers();
+        let manager = &speaker.context.state_manager;
+        let _watch = speaker.valid_play_modes.watch().unwrap();
+        manager.record_test_delivery(speaker.context.speaker_ip, Service::AVTransport, false);
+
+        manager.initialize(sonos_state::Topology::new(
+            vec![],
+            vec![sonos_state::GroupInfo::new(
+                sonos_state::GroupId::new("RINCON_OTHER:1"),
+                other.clone(),
+                vec![other.clone(), speaker.id.clone()],
+            )],
+        ));
+        manager.set_property(&other, ValidPlayModes::from_upnp(""));
+        assert_eq!(
+            speaker.valid_play_modes.get(),
+            Some(ValidPlayModes::from_upnp(""))
+        );
+        assert!(speaker.check_play_mode(PlayMode::Shuffle).is_ok());
     }
 
     #[test]

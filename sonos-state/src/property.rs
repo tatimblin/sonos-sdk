@@ -1162,6 +1162,114 @@ impl std::fmt::Display for TransportActions {
     }
 }
 
+/// Which play modes the current source allows
+///
+/// Carried as `CurrentValidPlayModes` in AVTransport `LastChange` events.
+/// Sonos sends a comma list of `SHUFFLE`, `REPEAT`, `REPEATONE` and
+/// `CROSSFADE`: all four for the queue, and an empty list for Spotify
+/// Connect, where `SetPlayMode` reports success and changes nothing. Use it to
+/// enable or disable shuffle, repeat and crossfade controls.
+///
+/// No action returns it, so it only ever arrives on an event: the first
+/// NOTIFY of an AVTransport subscription carries it, and later ones when the
+/// source changes. Polling never fills it.
+///
+/// The modes are the group coordinator's. A group member reports
+/// `"CROSSFADE"` for itself, so a member reads the coordinator's copy, as it
+/// does for [`PlayMode`].
+///
+/// Parsing never fails. Tokens the accessors do not name are kept, so
+/// [`ValidPlayModes::contains`] and [`ValidPlayModes::iter`] still see them.
+///
+/// ```
+/// # use sonos_state::{PlayMode, ValidPlayModes};
+/// let modes = ValidPlayModes::from_upnp("REPEAT,CROSSFADE");
+/// assert!(modes.allows(PlayMode::RepeatAll) && modes.can_crossfade());
+/// assert!(!modes.allows(PlayMode::Shuffle));
+/// assert!(ValidPlayModes::from_upnp("").allows(PlayMode::Normal));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidPlayModes {
+    /// Each mode as the device named it, in the device's order
+    modes: Vec<String>,
+}
+
+impl Property for ValidPlayModes {
+    const KEY: &'static str = "valid_play_modes";
+}
+
+impl SonosProperty for ValidPlayModes {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::ValidPlayModes(self.clone()))
+    }
+}
+
+impl ValidPlayModes {
+    /// Parse the comma list Sonos sends. Blank entries are dropped, so an
+    /// empty string means no mode is allowed.
+    pub fn from_upnp(list: &str) -> Self {
+        let modes = list
+            .split(',')
+            .map(str::trim)
+            .filter(|mode| !mode.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self { modes }
+    }
+
+    /// Whether the list names `mode`, ignoring ASCII case
+    pub fn contains(&self, mode: &str) -> bool {
+        self.modes.iter().any(|m| m.eq_ignore_ascii_case(mode))
+    }
+
+    /// Each mode as the device named it, in the device's order
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.modes.iter().map(String::as_str)
+    }
+
+    /// `SHUFFLE`
+    pub fn can_shuffle(&self) -> bool {
+        self.contains("SHUFFLE")
+    }
+
+    /// `REPEAT`: repeating the whole queue
+    pub fn can_repeat(&self) -> bool {
+        self.contains("REPEAT")
+    }
+
+    /// `REPEATONE`: repeating the current track
+    pub fn can_repeat_one(&self) -> bool {
+        self.contains("REPEATONE")
+    }
+
+    /// `CROSSFADE`
+    pub fn can_crossfade(&self) -> bool {
+        self.contains("CROSSFADE")
+    }
+
+    /// Whether the source allows `mode`: its shuffle and its repeat must each
+    /// be allowed. [`PlayMode::Normal`] turns both off, so it always is.
+    pub fn allows(&self, mode: PlayMode) -> bool {
+        let shuffle = !mode.is_shuffle() || self.can_shuffle();
+        let repeat = match mode {
+            PlayMode::Normal | PlayMode::ShuffleNoRepeat => true,
+            PlayMode::RepeatAll | PlayMode::Shuffle => self.can_repeat(),
+            PlayMode::RepeatOne | PlayMode::ShuffleRepeatOne => self.can_repeat_one(),
+        };
+        shuffle && repeat
+    }
+}
+
+impl std::fmt::Display for ValidPlayModes {
+    /// The comma list as Sonos writes it
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.modes.join(","))
+    }
+}
+
 /// Sleep timer state, as of the last time it was read or set
 ///
 /// AVTransport events never carry the remaining time, only
@@ -1611,6 +1719,45 @@ mod tests {
         assert!(actions.contains("x_future"), "unknown actions are kept");
         assert_eq!(actions.to_string(), "play, X_Future");
         assert_eq!(TransportActions::from_upnp(""), TransportActions::default());
+    }
+
+    #[test]
+    fn test_valid_play_modes_allows() {
+        let all = [
+            PlayMode::Normal,
+            PlayMode::RepeatAll,
+            PlayMode::RepeatOne,
+            PlayMode::ShuffleNoRepeat,
+            PlayMode::Shuffle,
+            PlayMode::ShuffleRepeatOne,
+        ];
+        let allowed = |list: &str| -> Vec<PlayMode> {
+            let modes = ValidPlayModes::from_upnp(list);
+            all.into_iter().filter(|m| modes.allows(*m)).collect()
+        };
+        assert_eq!(allowed("SHUFFLE,REPEAT,REPEATONE,CROSSFADE"), all);
+        assert_eq!(allowed(""), [PlayMode::Normal]);
+        assert_eq!(allowed("CROSSFADE"), [PlayMode::Normal]);
+        assert_eq!(allowed("REPEAT"), [PlayMode::Normal, PlayMode::RepeatAll]);
+        assert_eq!(
+            allowed("shuffle,repeatone"),
+            [
+                PlayMode::Normal,
+                PlayMode::RepeatOne,
+                PlayMode::ShuffleNoRepeat,
+                PlayMode::ShuffleRepeatOne
+            ]
+        );
+    }
+
+    #[test]
+    fn test_valid_play_modes_parse_tolerantly() {
+        let modes = ValidPlayModes::from_upnp(" CROSSFADE,, X_FUTURE ,");
+        assert_eq!(modes.iter().collect::<Vec<_>>(), ["CROSSFADE", "X_FUTURE"]);
+        assert!(modes.can_crossfade() && !modes.can_shuffle());
+        assert!(modes.contains("x_future"), "unknown modes are kept");
+        assert_eq!(modes.to_string(), "CROSSFADE,X_FUTURE");
+        assert_eq!(ValidPlayModes::from_upnp(""), ValidPlayModes::default());
     }
 
     #[test]

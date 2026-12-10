@@ -232,7 +232,8 @@ speaker), checked under the `deliveries` write lock. `StateWatchRegistry::unregi
 releases those holds first and then removes the pair, so a later subscription starts as events, and
 an event already queued or routed when the subscription ended cannot put the pair back (it would
 otherwise keep a speaker's own topology view counting as live after it stopped). `is_polling(ip, service)` reads the mode; the
-SDK's `WatchHandle::mode()` is its consumer. The topology flow (3.2) reads presence alone: an
+SDK's `WatchHandle::mode()` is its consumer. `is_notified(ip, service)` is its opposite for a
+live pair (latest update by NOTIFY); `Speaker::set_play_mode` trusts `ValidPlayModes` only then. The topology flow (3.2) reads presence alone: an
 `(ip, ZoneGroupTopology)` entry means that speaker's own topology view is arriving.
 
 **Invariants**:
@@ -403,7 +404,11 @@ remaining time: the decoder turns generation `0` into `SleepTimer::off()`, and a
 generation is a `Trigger::Counter` refresh (§3.1 step 9). A timer that runs out sends no event,
 so `remaining_ms` stays the last fetched snapshot until something reads or sets it again.
 `TransportActions` keeps every token of `CurrentTransportActions`, known or not, and its
-`can_*()` accessors match case-insensitively; the coordinator sends it only when it changes. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+`can_*()` accessors match case-insensitively; the coordinator sends it only when it changes.
+`ValidPlayModes` does the same for `CurrentValidPlayModes` (`SHUFFLE`, `REPEAT`, `REPEATONE`,
+`CROSSFADE`; empty on Spotify Connect), and `allows(PlayMode)` says whether a mode's shuffle and
+repeat are both allowed (`Normal` always is). No action returns it, so it is event-only; it is
+coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fetch. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track) and
@@ -1571,7 +1576,7 @@ construction by `start_events()`, normally through the SDK's `EventInitFn` on th
 
 | Cargo feature | Default | Effect |
 |---------------|---------|--------|
-| `test-support` | off | Adds `StateManager::record_test_delivery(ip, service, polled)`, which records a polled or NOTIFY update for `(ip, service)` through the same `record_delivery` the event worker uses, without applying values. Offline tests use it to drive `is_polling` (and so the SDK's `WatchHandle::mode()`), since no speaker can make the stream fall back to polling. `sonos-sdk`'s `test-support` enables it |
+| `test-support` | off | Adds `StateManager::record_test_delivery(ip, service, polled)`, which records a polled or NOTIFY update for `(ip, service)` through the same `record_delivery` the event worker uses, without applying values. Offline tests use it to drive `is_polling` and `is_notified` (and so the SDK's `WatchHandle::mode()` and play-mode check), since no speaker can make the stream fall back to polling. `sonos-sdk`'s `test-support` enables it |
 
 ### 12.2 Environment Variables
 

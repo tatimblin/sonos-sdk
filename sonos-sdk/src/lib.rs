@@ -63,6 +63,7 @@
 //! - `crossfade_mode` - Crossfade between tracks
 //! - `sleep_timer` - Sleep timer state (fetched when an event says it changed)
 //! - `transport_actions` - Which transport actions (play, pause, next...) the source allows
+//! - `valid_play_modes` - Which play modes (shuffle, repeat, crossfade) the source allows
 //! - `group_membership` - Group id and whether this speaker coordinates it
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //!
@@ -128,8 +129,8 @@ pub use sonos_state::{
     CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness,
     MusicSurroundLevel, Mute, NightMode, PlaybackSource, PlaybackState, PropertyChange,
     RawVariable, SatelliteRole, SleepTimer, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, Volume, WriteOutcome,
-    WriteStamp,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is
