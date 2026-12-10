@@ -160,6 +160,8 @@ src/
 |                     #   WriteStamp/WriteOutcome, WatchCounts,
 |                     #   StateWatchRegistry
 +-- event_worker.rs   # spawn_state_event_worker: the std::thread event loop
++-- coordinator_watch.rs # CoordinatorWatch: a PerCoordinator watch that follows
+|                     #   its speaker's coordinator across regroups
 +-- decoder.rs        # PropertyChange enum + per-service decode functions
 +-- diagnostic.rs     # RawVariable + the generic NOTIFY body reader for diagnostics
 +-- iter.rs           # EventFanout, ChangeIterator, TryIter, TimeoutIter
@@ -175,6 +177,7 @@ src/
 |--------|---------------|------------|
 | `state` | Manager, store, type-erased bags, watch registry | `pub` |
 | `event_worker` | Background thread draining the event manager | `pub(crate)` (`src/lib.rs:71`) |
+| `coordinator_watch` | `CoordinatorWatches`, the registry of live `CoordinatorWatch`es that the event worker moves after a topology change | private (`CoordinatorWatch` re-exported) |
 | `decoder` | `EnrichedEvent` -> `Vec<PropertyChange>` (`decode_event` is `pub(crate)`; `decode_topology_event` and `parse_track_metadata` are `pub` for the SDK's polling and `fetch()` paths) | `pub` |
 | `diagnostic` | `RawVariable`; `raw_variables` reads every variable out of a NOTIFY body, whatever the service | private (`RawVariable` re-exported) |
 | `iter` | Per-subscriber fan-out; blocking / try / timeout iteration over `ChangeEvent` | `pub` (`EventFanout` is `pub(crate)`) |
@@ -590,12 +593,33 @@ Last, for each flipped speaker it asks for a fetch of every coordinator-owned pr
 `CrossfadeMode`, `TransportActions`, `SleepTimer`) that is watched on the speaker or on a member
 of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
 coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
-and no event may come to fill it. A member's watch keeps the subscription it opened, so a
-speaker watched as a member stays subscribed to its old coordinator after it leaves and never
-sends the store its own events. The fetch's write emits the `ChangeEvent` the drop did not, so
+and an event may not come to fill it soon. The moved watch's new subscription (see below)
+sends one when it opens, but only if that coordinator was not subscribed already, and not at
+all if its SUBSCRIBE fails. The fetch's write emits the `ChangeEvent` the drop did not, so
 `iter()` and `get_property()` agree again once it lands. Until it lands, or if it fails, a read
 returns `None` while `iter()` last reported the old value; an unwatched value stays empty until
-the next event or `fetch()`. Moving a member's subscription after a flip is not fixed here.
+the next event or `fetch()`.
+
+**Moving coordinator-owned watches.** After every topology event, once `handle_event` has
+returned and no lock is held, `run_event_loop` calls `CoordinatorWatches::retarget`
+(`src/coordinator_watch.rs`). It resolves each live `CoordinatorWatch`'s target again
+(`StateStore::coordinator_target`: the speaker's coordinator and that speaker's IP) and, for
+each one that changed, leases the new target's `(ip, service)` subscription through
+`SonosEventManager::acquire_watch` before it drops the old lease. Leasing first keeps a
+subscription both share open, and the old one, if nothing else holds it, ends after the event
+manager's 50 ms grace period. Live (Basement joining and leaving the Roam's group,
+2026-12-09), the move subscribed the Roam's AVTransport on joining and the Basement's own on
+leaving, and a sleep timer set on the Roam while they were grouped reached the Basement's
+`sleep_timer` watch. Before this, a speaker watched while standalone stayed subscribed to
+itself after it joined a group, whose events the gate drops, and nobody subscribed its new
+coordinator, so nothing the group did after the join reached its watches. A speaker watched
+as a member stayed subscribed to its old coordinator after it left.
+`StateManager::initialize` retargets too, so a topology installed by hand moves watches the
+same way.
+
+A member that moves from one group to another is not a flip, so nothing is dropped or fetched
+for it; its watch moves, and its reads resolve to the new coordinator's copy at once, but no
+`ChangeEvent` reports that copy unless it changes.
 
 **Why `boot_seq` is stored**: GroupManagement's `AddMember` requires it, and topology events
 are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it to the SDK.
@@ -603,11 +627,34 @@ are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it 
 ### 3.3 Secondary Flow: watch registration
 
 `watch()` on an SDK handle (`sonos-sdk/src/property/handles.rs`) triggers lazy
-`event_init`, calls `resolve_subscription_target()` (`src/state.rs:1204`) to route
-`PerCoordinator` subscriptions to the coordinator's `(SpeakerId, IpAddr)`, then acquires a
-`WatchGuard` from the event manager (`SonosEventManager::acquire_watch`,
-`sonos-events/src/manager.rs`). The guard's `register_watch` flows back through
-`StateWatchRegistry` (`src/state.rs:716`).
+`event_init`, then acquires a `WatchGuard` from the event manager
+(`SonosEventManager::acquire_watch`, `sonos-events/src/manager.rs`). The guard's
+`register_watch` flows back through `StateWatchRegistry` (`src/state.rs:716`).
+
+A property of a `PerCoordinator` service goes through
+`StateManager::acquire_coordinator_watch()` instead, which returns a `CoordinatorWatch`. It
+holds a `WatchGuard` on the speaker's coordinator (the speaker itself when standalone), a
+`direct` hold on the speaker's own `(speaker_id, key)` pair for its whole life, and its place in
+`CoordinatorWatches`, through which the event worker moves the guard to the new coordinator
+after a regroup (3.2). The pair is held directly, not through the guard, because the guard's
+subscription may be another speaker's and is torn down on its own schedule. Dropping the watch
+releases the hold and whichever lease it holds then.
+
+**Why the move lives here, not in the SDK.** The state layer is the one that sees a topology
+change: the event worker applies it, and knows the new coordinators the moment it has. Moving
+the leases there needs nothing new crossing the crate boundary and happens on the thread that
+applied the change, before the next event. Moving them from the SDK's handles would need a
+hook from the worker back into the SDK (like the refresh hook) and a registry of handles on the
+SDK side, to do what the state layer can do with what it already holds. The SDK handle only
+keeps the `CoordinatorWatch` and asks it where its subscription is now, for `mode()`.
+`CoordinatorWatches` keeps a `Weak` reference to the event manager, because the worker thread
+must not keep the manager alive (3.1), and `Weak` references to the watches, which their
+handles own.
+
+A watch moves only when a topology event arrives, which needs a `ZoneGroupTopology`
+subscription: a `group_membership` (or other topology property) watch on any speaker. Without
+one the store never learns of the regroup, and the watch, like every read, keeps resolving to
+the coordinator it last knew.
 
 The returned `WatchHandle` holds the guard and *reads through* `get_property()` on each access
 rather than capturing a value — see [sonos-sdk.md](sonos-sdk.md) §4.3. Reads therefore go through
@@ -956,8 +1003,9 @@ pub(crate) fn resolve_write_target<P: SonosProperty>(&self, speaker_id: &Speaker
 - **SDK writes**: `set_property()` (`src/state.rs:936`) routes through `resolve_write_target()`.
 - **Notifications**: `notify_group_members()` (`src/event_worker.rs:419`) emits a
   `ChangeEvent` per watching member and copies nothing.
-- **Subscriptions**: `resolve_subscription_target()` (`src/state.rs:1186`) points the member's
-  subscription at the coordinator's IP.
+- **Subscriptions**: `acquire_coordinator_watch()` (`src/state.rs`) subscribes the member's
+  watch on the coordinator, and moves it when the coordinator changes (3.2).
+  `resolve_subscription_target()` gives the SDK's `fetch()` the coordinator's ID and IP.
 
 `resolve_coordinator()` (`src/state.rs:431`) returns the speaker's own ID when no group data
 exists, so a standalone speaker and a not-yet-known speaker both behave correctly.

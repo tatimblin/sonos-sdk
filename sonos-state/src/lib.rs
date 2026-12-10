@@ -72,6 +72,7 @@ pub mod decoder;
 mod diagnostic;
 
 // Event processing
+mod coordinator_watch;
 pub(crate) mod event_worker;
 
 // Sync-first API
@@ -114,3 +115,5 @@ pub use error::StateError;
 
 /// Held by a `watch()` for as long as its UPnP subscription should stay open.
 pub use sonos_events::WatchGuard;
+
+pub use coordinator_watch::CoordinatorWatch;

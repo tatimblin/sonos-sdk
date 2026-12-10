@@ -153,6 +153,13 @@ for _event in sonos.iter() {
 }
 ```
 
+A speaker's playback values (`playback_state`, `current_track`, `position`,
+`sleep_timer`, ...) belong to its group's coordinator, and a watch on them
+follows the speaker: when it joins a group the watch reports that group's
+playback, and when it leaves, its own again. The SDK learns of the change from
+topology events, which arrive while a `group_membership` watch is held on any
+speaker.
+
 Membership changes do not mutate an existing `Group` handle — `Group` is a
 snapshot of `id`, `coordinator_id`, and `member_ids` as they stood when it was
 built. Re-read `sonos.groups()` or `speaker.group()` after a join or leave to

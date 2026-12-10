@@ -37,9 +37,10 @@ use parking_lot::RwLock;
 
 use sonos_api::{Service, ServiceScope};
 use sonos_discovery::Device;
-use sonos_events::{EnrichedEvent, SonosEventManager, WatchRegistry};
+use sonos_events::{EnrichedEvent, EventManagerError, SonosEventManager, WatchRegistry};
 use tracing::info;
 
+use crate::coordinator_watch::{CoordinatorWatch, CoordinatorWatches};
 use crate::decoder::PropertyChange;
 use crate::error::{Result, StateError};
 use crate::event_worker::spawn_state_event_worker;
@@ -344,7 +345,11 @@ pub(crate) fn retain_direct_watch(
 ///
 /// Releasing a pair that is not held is a no-op: an over-release must not wrap
 /// around and resurrect the watch.
-fn release_direct_watch(watched: &RwLock<WatchCounts>, speaker_id: &SpeakerId, key: &'static str) {
+pub(crate) fn release_direct_watch(
+    watched: &RwLock<WatchCounts>,
+    speaker_id: &SpeakerId,
+    key: &'static str,
+) {
     let mut guard = watched.write();
     let entry_key = (speaker_id.clone(), key);
     if let Some(holds) = guard.get_mut(&entry_key) {
@@ -507,6 +512,21 @@ impl StateStore {
 
     fn speakers(&self) -> Vec<SpeakerInfo> {
         self.speakers.values().cloned().collect()
+    }
+
+    /// The speaker whose `PerCoordinator` subscriptions serve `speaker_id`
+    /// (its coordinator, itself when standalone) and that speaker's IP, or
+    /// `fallback_ip` when the store does not know it.
+    pub(crate) fn coordinator_target(
+        &self,
+        speaker_id: &SpeakerId,
+        fallback_ip: IpAddr,
+    ) -> (SpeakerId, IpAddr) {
+        let coordinator_id = self.resolve_coordinator(speaker_id);
+        let ip = self
+            .speaker(&coordinator_id)
+            .map_or(fallback_ip, |s| s.ip_address);
+        (coordinator_id, ip)
     }
 
     pub(crate) fn add_group(&mut self, group: GroupInfo) {
@@ -794,6 +814,10 @@ pub struct StateManager {
     /// Lazy event manager initialization closure (set-once).
     /// Called by watch() to trigger event manager creation on first use.
     event_init: OnceLock<EventInitFn>,
+
+    /// Watches of coordinator-owned properties, moved by the event worker when
+    /// the topology changes a watched speaker's coordinator.
+    coordinator_watches: Arc<CoordinatorWatches>,
 }
 
 // ============================================================================
@@ -928,6 +952,7 @@ impl StateManager {
             refresh: Arc::new(OnceLock::new()),
             deliveries: Arc::new(RwLock::new(Deliveries::new())),
             event_init: OnceLock::new(),
+            coordinator_watches: Arc::new(CoordinatorWatches::default()),
         };
         tracing::debug!("StateManager created");
         manager
@@ -1307,13 +1332,16 @@ impl StateManager {
 
     /// Initialize from topology data
     pub fn initialize(&self, topology: Topology) {
-        let mut store = self.store.write();
-        for speaker in &topology.speakers {
-            store.add_speaker(speaker.clone());
+        {
+            let mut store = self.store.write();
+            for speaker in &topology.speakers {
+                store.add_speaker(speaker.clone());
+            }
+            for group in topology.groups {
+                store.add_group(group);
+            }
         }
-        for group in topology.groups {
-            store.add_group(group);
-        }
+        self.coordinator_watches.retarget(&self.store);
     }
 
     /// Get number of groups
@@ -1373,6 +1401,38 @@ impl StateManager {
         }
     }
 
+    /// Watch the coordinator-owned property `key` of `speaker_id`, whose
+    /// `PerCoordinator` `service` is subscribed on the speaker's coordinator.
+    ///
+    /// Leases that subscription on the coordinator now (the speaker itself when
+    /// it is standalone, subscribed at `speaker_ip` if the store does not know
+    /// its coordinator's IP) and holds `(speaker_id, key)` in the watched set.
+    /// When a topology change gives the speaker another coordinator, the watch
+    /// leases the new coordinator's subscription and then releases the old one,
+    /// so a subscription other watches share stays open. Dropping the watch
+    /// releases whichever lease it holds then.
+    ///
+    /// # Errors
+    ///
+    /// [`EventManagerError::WorkerDisconnected`] when events have not been
+    /// started with [`Self::start_events`], or the event worker is gone.
+    pub fn acquire_coordinator_watch(
+        &self,
+        speaker_id: &SpeakerId,
+        speaker_ip: IpAddr,
+        key: &'static str,
+        service: Service,
+    ) -> std::result::Result<CoordinatorWatch, EventManagerError> {
+        self.coordinator_watches.acquire(
+            &self.store,
+            &self.watched,
+            speaker_id,
+            speaker_ip,
+            key,
+            service,
+        )
+    }
+
     /// Get access to the event manager (if configured)
     ///
     /// This allows PropertyHandle::watch() to open UPnP subscriptions
@@ -1406,7 +1466,9 @@ impl StateManager {
             let registry = Arc::new(self.subscriptions());
             let (em, events) = SonosEventManager::new(Arc::clone(&registry) as _);
             created = Some((events, registry));
-            Arc::new(em)
+            let em = Arc::new(em);
+            self.coordinator_watches.set_manager(&em);
+            em
         });
         let Some((events, subscriptions)) = created else {
             tracing::debug!("events already started, ignoring");
@@ -1421,6 +1483,7 @@ impl StateManager {
             Arc::clone(&self.fanout),
             Arc::clone(&self.refresh),
             subscriptions,
+            Arc::clone(&self.coordinator_watches),
         );
         info!("state event worker started (lazy init)");
 
