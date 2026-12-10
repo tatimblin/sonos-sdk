@@ -41,7 +41,8 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `button_lock` | `ButtonLock(bool)` | `.is_locked() -> bool` — see below |
 | `mic_enabled` | `MicEnabled(bool)` | `.is_enabled() -> bool` — read-only, events only, no `fetch()`, see below |
 | `optical_connected` | `Option` of `OpticalConnected(bool)` | `.is_connected() -> bool` — soundbars and the Amp only, read-only, events only, no `fetch()`, see below |
-| `ir_repeater` | `Option` of `IrRepeater` | `On`, `Off`, `Disabled` — soundbars and the Amp only, read-only, see below |
+| `ir_repeater` | `Option` of `IrRepeater` | `On`, `Off`, `Disabled` — soundbars and the Amp only, see below |
+| `led_feedback` | `Option` of `LedFeedback(bool)` | `.is_on() -> bool` — soundbars and the Amp only, not evented, see below |
 | `line_in_connected` | `Option` of `LineInConnected(bool)` | `.is_connected() -> bool` — line-in speakers only, read-only, events only, no `fetch()`, see below |
 | `line_in_level` | `Option` of `LineInLevel` | `.left`, `.right` (`i32`) — line-in speakers only, read-only, see below |
 
@@ -150,7 +151,7 @@ match speaker.mic_enabled.get() {
 }
 ```
 
-`optical_connected` and `ir_repeater` come from the HTControl service, which only
+`optical_connected`, `ir_repeater` and `led_feedback` come from the HTControl service, which only
 soundbars (Playbar, Playbase, Beam, Arc, Ray) and the Amp have. On any other
 speaker the fields are `None`, so there is nothing to watch. `optical_connected`
 says whether an optical cable is plugged in; a TV on HDMI leaves it `false`. No
@@ -164,6 +165,19 @@ if let Some(optical) = &speaker.optical_connected {
 }
 if let Some(ir) = &speaker.ir_repeater {
     println!("IR repeater: {:?}", ir.fetch()?);
+    ir.set(IrRepeater::Off)?;
+}
+```
+
+`led_feedback` says whether the status light flashes to acknowledge a remote
+command. It is not evented: changing it sends no event at all, so a watch
+fetches it once when it starts and after that sees only the SDK's own `set()`.
+Call `fetch()` to read a change made in the Sonos app.
+
+```rust
+if let Some(led) = &speaker.led_feedback {
+    println!("LED feedback: {}", led.fetch()?.is_on());
+    led.set(LedFeedback(false))?;
 }
 ```
 

@@ -100,14 +100,14 @@ pub use property::{
     Alarm, AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember,
     BondedSet, ButtonLock, ChannelRole, ChargingState, CrossfadeMode, CurrentTrack, Favorite,
     FavoriteKind, Favorites, GroupInfo, GroupMembership, GroupMute, GroupName, GroupVolume,
-    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
-    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
-    OutputFixed, PlayMode, PlaybackSource, PlaybackState, Playlist, Playlists, Position, Property,
-    Queue, QueueItem, QueuePosition, Recurrence, RoomName, SleepTimer, SnoozeRunning,
-    SoftwareUpdate, SoftwareVersion, SonosProperty, SpeechEnhanceEnabled, SpeechEnhancement,
-    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Topology,
-    TransportActions, TransportStatus, Treble, Trueplay, TrueplayAvailable, UpdateItem,
-    ValidPlayModes, Volume, Weekday,
+    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LedFeedback, LineInConnected,
+    LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    OpticalConnected, OutputFixed, PlayMode, PlaybackSource, PlaybackState, Playlist, Playlists,
+    Position, Property, Queue, QueueItem, QueuePosition, Recurrence, RoomName, SleepTimer,
+    SnoozeRunning, SoftwareUpdate, SoftwareVersion, SonosProperty, SpeechEnhanceEnabled,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, Topology, TransportActions, TransportStatus, Treble, Trueplay, TrueplayAvailable,
+    UpdateItem, ValidPlayModes, Volume, Weekday,
 };
 
 // Model types

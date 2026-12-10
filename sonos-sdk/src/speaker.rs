@@ -77,8 +77,8 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AlarmRunningHandle, AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle,
     BondedSetHandle, ButtonLockHandle, CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle,
-    GroupMembershipHandle, HeightChannelLevelHandle, IrRepeaterHandle, LineInConnectedHandle,
-    LineInLevelHandle, LoudnessHandle, MediaSourceHandle, MicEnabledHandle,
+    GroupMembershipHandle, HeightChannelLevelHandle, IrRepeaterHandle, LedFeedbackHandle,
+    LineInConnectedHandle, LineInLevelHandle, LoudnessHandle, MediaSourceHandle, MicEnabledHandle,
     MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle, OpticalConnectedHandle,
     OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
     QueueHandle, QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SnoozeRunningHandle,
@@ -328,8 +328,13 @@ pub struct Speaker {
     /// and the subscription's first NOTIFY fills it. A TV on an HDMI input
     /// leaves it `false`
     pub optical_connected: Option<OpticalConnectedHandle>,
-    /// IR repeater mode (on, off or disabled). Read-only
+    /// IR repeater mode (on, off or disabled)
     pub ir_repeater: Option<IrRepeaterHandle>,
+    /// Whether the status light flashes to acknowledge a remote command. Not
+    /// evented: a change sends no NOTIFY, so `watch()` fetches it once when
+    /// the watch starts and then sees only the SDK's own `set()`. Call
+    /// `fetch()` to read a change made by another app
+    pub led_feedback: Option<LedFeedbackHandle>,
 
     // ========================================================================
     // AudioIn (speakers with a line-in jack only)
@@ -421,6 +426,7 @@ impl Speaker {
             // HTControl properties
             optical_connected: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
             ir_repeater: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
+            led_feedback: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
             // AudioIn properties
             line_in_connected: audio_in.then(|| PropertyHandle::new(Arc::clone(&context))),
             line_in_level: audio_in.then(|| PropertyHandle::new(Arc::clone(&context))),
@@ -1181,6 +1187,7 @@ mod tests {
         let one = create_test_speaker();
         assert!(one.optical_connected.is_none());
         assert!(one.ir_repeater.is_none());
+        assert!(one.led_feedback.is_none());
 
         let playbar = Speaker::new(
             one.id.clone(),
@@ -1192,6 +1199,7 @@ mod tests {
         );
         assert!(playbar.optical_connected.is_some());
         assert!(playbar.ir_repeater.is_some());
+        assert!(playbar.led_feedback.is_some());
     }
 
     #[test]

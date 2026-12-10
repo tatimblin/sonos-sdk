@@ -98,6 +98,14 @@
 //!   first NOTIFY to fill `optical_connected` and agree with the fetch
 //! - Needs a soundbar, found the same way as `test_home_theater_settings`
 //!
+//! ### test_ht_control_writes
+//! **Purpose:** Validates the HTControl setters and the unevented LED feedback
+//! - `led_feedback` exists exactly where `ir_repeater` does
+//! - Watching `led_feedback` fetches it when the watch starts
+//! - Toggles the soundbar's IR repeater mode and LED feedback once each,
+//!   reads both back, then restores the originals and reads them back
+//! - Needs a soundbar, found the same way as `test_home_theater_settings`
+//!
 //! ### test_audio_in
 //! **Purpose:** Validates the AudioIn handles, read-only
 //! - Only line-in speakers (Connect, Connect:Amp, Amp, Port, Play:5, Five,
@@ -888,6 +896,61 @@ fn test_ht_control() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert!(ir_evented, "IRRepeaterState never arrived as an event");
     assert_eq!(notified, Some(fetched), "event and fetch disagree");
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_ht_control_writes() -> Result<(), Box<dyn std::error::Error>> {
+    let system = require_real_speakers()?;
+    for speaker in system.speakers() {
+        assert_eq!(
+            speaker.led_feedback.is_some(),
+            speaker.ir_repeater.is_some()
+        );
+    }
+
+    let bar = find_home_theater(&system)?;
+    let (Some(ir_repeater), Some(led)) = (&bar.ir_repeater, &bar.led_feedback) else {
+        return Err(format!("{} ({}) has no HTControl handles", bar.name, bar.model_name).into());
+    };
+
+    // LEDFeedbackState is not evented, so the watch fetches it when it starts.
+    let _led = led.watch()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while led.get().is_none() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        led.get().is_some(),
+        "LEDFeedbackState was not fetched when the watch started"
+    );
+
+    // Toggle each once, then restore the original and read it back.
+    let ir_before = ir_repeater.fetch()?;
+    let led_before = led.fetch()?;
+    let ir_toggled = if ir_before == sonos_sdk::IrRepeater::On {
+        sonos_sdk::IrRepeater::Off
+    } else {
+        sonos_sdk::IrRepeater::On
+    };
+    let led_toggled = sonos_sdk::LedFeedback::new(!led_before.is_on());
+    println!(
+        "{}: IR repeater {ir_before:?} -> {ir_toggled:?}, LED feedback {led_before:?} -> {led_toggled:?}",
+        bar.name
+    );
+
+    let ir_read = ir_repeater
+        .set(ir_toggled)
+        .and_then(|_| ir_repeater.fetch());
+    let led_read = led.set(led_toggled).and_then(|_| led.fetch());
+    ir_repeater.set(ir_before)?;
+    led.set(led_before)?;
+
+    assert_eq!(ir_read?, ir_toggled);
+    assert_eq!(led_read?, led_toggled);
+    assert_eq!(ir_repeater.fetch()?, ir_before, "IR repeater not restored");
+    assert_eq!(led.fetch()?, led_before, "LED feedback not restored");
     Ok(())
 }
 

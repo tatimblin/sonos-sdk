@@ -1143,7 +1143,11 @@ use sonos_api::services::{
         self, GetGroupMuteOperation, GetGroupMuteResponse, GetGroupVolumeOperation,
         GetGroupVolumeResponse, SetGroupMuteOperation, SetGroupVolumeOperation,
     },
-    ht_control::{self, GetIRRepeaterStateOperation, GetIRRepeaterStateResponse},
+    ht_control::{
+        self, GetIRRepeaterStateOperation, GetIRRepeaterStateResponse,
+        GetLEDFeedbackStateOperation, GetLEDFeedbackStateResponse, SetIRRepeaterStateOperation,
+        SetLEDFeedbackStateOperation,
+    },
     rendering_control::{
         self, EqType, GetBassOperation, GetBassResponse, GetEQOperation, GetEQResponse,
         GetLoudnessOperation, GetLoudnessResponse, GetMuteOperation, GetMuteResponse,
@@ -1160,13 +1164,13 @@ use sonos_api::services::{
 use sonos_state::{
     AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode,
     CurrentTrack, Favorites, GroupId, GroupMembership, GroupMute, GroupName, GroupVolume,
-    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
-    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
-    OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
-    SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeechEnhanceEnabled,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, Trueplay, TrueplayAvailable,
-    ValidPlayModes, Volume,
+    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LedFeedback, LineInConnected,
+    LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    OpticalConnected, OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue,
+    QueuePosition, RoomName, SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion,
+    SpeechEnhanceEnabled, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
+    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, Trueplay,
+    TrueplayAvailable, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1504,6 +1508,20 @@ impl Fetchable for IrRepeater {
     }
 }
 
+impl Fetchable for LedFeedback {
+    type Operation = GetLEDFeedbackStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        ht_control::get_led_feedback_state()
+            .build()
+            .map_err(|e| build_error("GetLEDFeedbackState", e))
+    }
+
+    fn from_response(response: GetLEDFeedbackStateResponse) -> Self {
+        LedFeedback::new(response.led_feedback_state)
+    }
+}
+
 impl Fetchable for LineInLevel {
     type Operation = GetLineInLevelOperation;
 
@@ -1590,6 +1608,22 @@ impl Settable for ButtonLock {
 
     fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
         Ok(device_properties::set_button_lock_state(self.0).build()?)
+    }
+}
+
+impl Settable for IrRepeater {
+    type Operation = SetIRRepeaterStateOperation;
+
+    fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Ok(ht_control::set_ir_repeater_state(self.as_str().to_string()).build()?)
+    }
+}
+
+impl Settable for LedFeedback {
+    type Operation = SetLEDFeedbackStateOperation;
+
+    fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Ok(ht_control::set_led_feedback_state(self.0).build()?)
     }
 }
 
@@ -1937,8 +1971,13 @@ pub type MicEnabledHandle = PropertyHandle<MicEnabled>;
 /// read-only, event-only, no fetch)
 pub type OpticalConnectedHandle = PropertyHandle<OpticalConnected>;
 
-/// Handle for the IR repeater mode (home-theater speakers; read-only)
+/// Handle for the IR repeater mode (home-theater speakers)
 pub type IrRepeaterHandle = PropertyHandle<IrRepeater>;
+
+/// Handle for whether the status light acknowledges remote commands
+/// (home-theater speakers; not evented, so `watch()` does not see a change
+/// made by another app)
+pub type LedFeedbackHandle = PropertyHandle<LedFeedback>;
 
 /// Handle for whether a cable is plugged into the line-in jack (line-in
 /// speakers; read-only, event-only, no fetch)
@@ -3254,6 +3293,7 @@ mod tests {
         assert_fetchable::<StatusLight>();
         assert_fetchable::<ButtonLock>();
         assert_fetchable::<IrRepeater>();
+        assert_fetchable::<LedFeedback>();
         assert_fetchable::<LineInLevel>();
         assert_fetchable::<CurrentTrack>();
         assert_fetchable::<PlayMode>();
@@ -3454,6 +3494,8 @@ mod tests {
         assert_settable::<Trueplay>();
         assert_settable::<StatusLight>();
         assert_settable::<ButtonLock>();
+        assert_settable::<IrRepeater>();
+        assert_settable::<LedFeedback>();
         assert_settable::<SubEnabled>();
         assert_settable::<SubLevel>();
         assert_settable::<SurroundEnabled>();
