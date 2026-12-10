@@ -68,36 +68,42 @@ impl ContentDirectoryState {
     }
 }
 
-/// The Sonos favorites container.
-const FAVORITES: &str = "FV:2";
+/// The containers a poll reports versions for: Sonos favorites and Sonos
+/// playlists.
+const POLLED: [&str; 2] = ["FV:2", "SQ:"];
 
 /// Poll a speaker for its ContentDirectory state.
 ///
-/// Two requests: `GetSystemUpdateID`, and a one-object `Browse` of `FV:2`
-/// whose `UpdateID` the poll reports as `container_update_ids` `FV:2,<n>`,
-/// the form a NOTIFY uses. That number is this speaker's version of the
-/// favorites container, not the household's `FavoritesUpdateID` counter
-/// (speakers in one household answered 3 and 4 with `FavoritesUpdateID` at
-/// 4), but it moves when the favorites change, so a watched favorites list
+/// Three requests: `GetSystemUpdateID`, and a one-object `Browse` of `FV:2`
+/// and of `SQ:`, whose `UpdateID`s the poll reports as `container_update_ids`
+/// `FV:2,<n>,SQ:,<m>`, the form a NOTIFY uses. Each number is this speaker's
+/// version of that container, not the household's `FavoritesUpdateID` or
+/// `SavedQueuesUpdateID` counter (speakers in one household answered 3 and 4
+/// for `FV:2` with `FavoritesUpdateID` at 4, and 2 and 3 for `SQ:`), but it
+/// moves when the list changes, so a watched favorites or playlists list
 /// keeps refreshing under polling. No action returns `FavoritesUpdateID` or
 /// `SavedQueuesUpdateID`, so they poll as `None`.
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<ContentDirectoryState> {
     let system = client.execute_enhanced(ip, super::get_system_update_id().build()?)?;
-    // One object, not zero: Sonos answers RequestedCount 0 with every object.
-    let favorites = super::browse(
-        FAVORITES.to_string(),
-        super::BrowseFlag::DirectChildren,
-        "*".to_string(),
-        0,
-        1,
-        String::new(),
-    )
-    .build()?;
-    let favorites = client.execute_enhanced(ip, favorites)?;
+    let mut versions = Vec::with_capacity(POLLED.len());
+    for container in POLLED {
+        // One object, not zero: Sonos answers RequestedCount 0 with every object.
+        let browse = super::browse(
+            container.to_string(),
+            super::BrowseFlag::DirectChildren,
+            "*".to_string(),
+            0,
+            1,
+            String::new(),
+        )
+        .build()?;
+        let update_id = client.execute_enhanced(ip, browse)?.update_id;
+        versions.push(format!("{container},{update_id}"));
+    }
 
     Ok(ContentDirectoryState {
         system_update_id: Some(system.id),
-        container_update_ids: Some(format!("{FAVORITES},{}", favorites.update_id)),
+        container_update_ids: Some(versions.join(",")),
         ..ContentDirectoryState::default()
     })
 }

@@ -17,7 +17,9 @@ use sonos_state::{
     ChangeSource, EventInitFn, GroupId, SpeakerId, StateManager, Topology, WriteStamp,
 };
 
-use crate::property::{AlarmsHandle, FavoritesHandle, PropertyHandle, SpeakerContext};
+use crate::property::{
+    AlarmsHandle, FavoritesHandle, PlaylistsHandle, PropertyHandle, SpeakerContext,
+};
 use crate::speaker::find_by_room_name;
 use crate::{cache, Group, SdkError, Speaker};
 
@@ -833,6 +835,32 @@ impl SonosSystem {
         self.household_context().map(PropertyHandle::new)
     }
 
+    /// The household's Sonos playlists (saved queues)
+    ///
+    /// Playlists belong to the household, like [`Self::favorites`]: the
+    /// handle reads and subscribes through the speaker with the lowest id,
+    /// and `get()` returns the household's one copy. `None` when the system
+    /// has no speakers.
+    ///
+    /// Events never carry the list, only that it changed. A watch reads it
+    /// (`Browse` of `SQ:`) when it starts and again each time a playlist is
+    /// saved, edited or deleted, on any speaker or in the Sonos app.
+    /// Read-only: the handle has no `set()`.
+    ///
+    /// ```rust,ignore
+    /// let playlists = system.playlists().expect("a speaker").watch()?;
+    /// for event in system.iter() {
+    ///     if let PropertyChange::Playlists(playlists) = &event.change {
+    ///         for playlist in playlists.iter() {
+    ///             println!("{} {}", playlist.id, playlist.title);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn playlists(&self) -> Option<PlaylistsHandle> {
+        self.household_context().map(PropertyHandle::new)
+    }
+
     /// The speaker a household-wide property reads and subscribes through:
     /// the one with the lowest id, so every handle picks the same one and
     /// repeated watches share one subscription.
@@ -1239,6 +1267,25 @@ mod tests {
             .state_manager()
             .set_property(&SpeakerId::new("RINCON_222"), list.clone());
         assert_eq!(favorites.get(), Some(list));
+    }
+
+    #[test]
+    fn test_playlists_read_through_the_lowest_id_speaker() {
+        use sonos_state::{Playlist, Playlists};
+
+        let system = create_test_system(vec![
+            device("RINCON_222", "Office", "192.0.2.22"),
+            device("RINCON_111", "Kitchen", "192.0.2.11"),
+        ])
+        .unwrap();
+        let playlists = system.playlists().unwrap();
+        assert_eq!(playlists.speaker_id(), &SpeakerId::new("RINCON_111"));
+
+        let list = Playlists::new(vec![Playlist::new("SQ:0", "Road Trip")]);
+        system
+            .state_manager()
+            .set_property(&SpeakerId::new("RINCON_222"), list.clone());
+        assert_eq!(playlists.get(), Some(list));
     }
 
     #[test]

@@ -91,6 +91,24 @@ let result = speaker.create_saved_queue(
 println!("New playlist: {}", result.assigned_object_id);
 ```
 
+## List playlists
+
+Sonos playlists belong to the household, not to one speaker, so the list is on
+the system:
+
+```rust
+let playlists = system.playlists().expect("a speaker").fetch()?;
+for playlist in playlists.iter() {
+    // id is the playlist's object id (SQ:3); uri is what plays it
+    println!("{} {} {:?}", playlist.id, playlist.title, playlist.uri);
+}
+```
+
+`watch()` on `system.playlists()` reads the list when it starts and again each
+time a playlist is saved, edited or deleted, on any speaker or in the Sonos
+app: events say only that the list changed. Titles need not be unique, and a
+`Playlist` carries no track count.
+
 ## Backup
 
 ```rust

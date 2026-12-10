@@ -2838,6 +2838,126 @@ impl FavoriteKind {
     }
 }
 
+/// The household's Sonos playlists
+///
+/// Sonos keeps one list of saved playlists per household (the `SQ:`
+/// container), and every speaker serves the same copy. ContentDirectory
+/// events never carry the list: each playlist saved, renamed, edited or
+/// deleted, on any speaker or in the Sonos app, bumps the household's
+/// `SavedQueuesUpdateID`, and `sonos-sdk` reads the list again with
+/// `Browse`. A new watch reads it too.
+///
+/// ```
+/// # use sonos_api::services::content_directory::DidlObject;
+/// # use sonos_state::Playlists;
+/// let objects = DidlObject::parse_list(
+///     r#"<DIDL-Lite><container id="SQ:0" parentID="SQ:"><dc:title>Road Trip</dc:title><res>file:///jffs/settings/savedqueues.rsq#0</res></container></DIDL-Lite>"#,
+/// )
+/// .unwrap();
+/// let playlists = Playlists::from_didl(&objects);
+/// let playlist = playlists.iter().next().unwrap();
+/// assert_eq!(playlist.id, "SQ:0");
+/// assert_eq!(playlist.title, "Road Trip");
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playlists {
+    /// In the order the Sonos app shows them
+    playlists: Vec<Playlist>,
+}
+
+impl Property for Playlists {
+    const KEY: &'static str = "playlists";
+}
+
+impl SonosProperty for Playlists {
+    const SCOPE: Scope = Scope::System;
+    const SERVICE: Service = Service::ContentDirectory;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Playlists(self.clone()))
+    }
+}
+
+impl Playlists {
+    /// The ContentDirectory container that holds them, for `Browse`
+    pub const CONTAINER: &'static str = "SQ:";
+
+    /// A list of these playlists
+    pub fn new(playlists: Vec<Playlist>) -> Self {
+        Self { playlists }
+    }
+
+    /// The playlists among `objects`, the children `Browse` of `SQ:`
+    /// returns. Items are skipped: every playlist is a container.
+    pub fn from_didl(objects: &[DidlObject]) -> Self {
+        let playlists = objects
+            .iter()
+            .filter(|object| object.is_container)
+            .map(Playlist::from_didl)
+            .collect();
+        Self { playlists }
+    }
+
+    /// Each playlist, in the order the Sonos app shows them
+    pub fn iter(&self) -> impl Iterator<Item = &Playlist> {
+        self.playlists.iter()
+    }
+
+    /// How many playlists there are
+    pub fn len(&self) -> usize {
+        self.playlists.len()
+    }
+
+    /// Whether the household has no playlists
+    pub fn is_empty(&self) -> bool {
+        self.playlists.is_empty()
+    }
+}
+
+/// One Sonos playlist: a queue saved in the Sonos app
+///
+/// It carries no track count: `Browse` of `SQ:` does not say, and counting
+/// would cost one more request per playlist (`Browse` of its id).
+///
+/// `#[non_exhaustive]`: build one with [`Playlist::new`] and set the fields
+/// you need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Playlist {
+    /// The playlist's object id, e.g. `SQ:3`. `Browse` of it lists the
+    /// tracks.
+    pub id: String,
+    /// Its name in the Sonos app (`dc:title`). Names need not be unique.
+    pub title: String,
+    /// The URI that plays it (`res`), e.g.
+    /// `file:///jffs/settings/savedqueues.rsq#3`
+    pub uri: Option<String>,
+    /// Its artwork (`upnp:albumArtURI`, the first of up to four). It may be a
+    /// path relative to the speaker's `http://<ip>:1400`.
+    pub album_art_uri: Option<String>,
+}
+
+impl Playlist {
+    /// A playlist with this id and title, every other field empty
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            uri: None,
+            album_art_uri: None,
+        }
+    }
+
+    fn from_didl(object: &DidlObject) -> Self {
+        Self {
+            id: object.id.clone(),
+            title: object.title.clone().unwrap_or_default(),
+            uri: object.uri.clone(),
+            album_art_uri: object.album_art_uri.clone(),
+        }
+    }
+}
+
 // ============================================================================
 // Topology
 // ============================================================================
@@ -3550,6 +3670,35 @@ mod tests {
         assert_eq!(<Favorites as SonosProperty>::SCOPE, Scope::System);
         assert_eq!(
             <Favorites as SonosProperty>::SERVICE,
+            Service::ContentDirectory
+        );
+    }
+
+    #[test]
+    fn playlists_read_browse_sq() {
+        // Basement Playbar, Browse SQ:, 2026-12-09 (artwork shortened), plus an
+        // item to skip.
+        let objects = DidlObject::parse_list(
+            r#"<DIDL-Lite><container id="SQ:0" parentID="SQ:" restricted="true"><dc:title>ClaudeValidation</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#0</res><upnp:class>object.container.playlistContainer</upnp:class><upnp:albumArtURI>/getaa?s=1&amp;u=first</upnp:albumArtURI><upnp:albumArtURI>/getaa?s=1&amp;u=second</upnp:albumArtURI></container><item id="SQ:0/1" parentID="SQ:0"><dc:title>A track</dc:title></item><container id="SQ:1" parentID="SQ:" restricted="true"><dc:title>SDK Integration Test</dc:title><res protocolInfo="file:*:audio/mpegurl:*">file:///jffs/settings/savedqueues.rsq#1</res></container></DIDL-Lite>"#,
+        )
+        .unwrap();
+
+        let playlists = Playlists::from_didl(&objects);
+
+        let mut validation = Playlist::new("SQ:0", "ClaudeValidation");
+        validation.uri = Some("file:///jffs/settings/savedqueues.rsq#0".into());
+        validation.album_art_uri = Some("/getaa?s=1&u=first".into());
+        let mut integration = Playlist::new("SQ:1", "SDK Integration Test");
+        integration.uri = Some("file:///jffs/settings/savedqueues.rsq#1".into());
+        assert_eq!(playlists, Playlists::new(vec![validation, integration]));
+    }
+
+    #[test]
+    fn playlists_are_household_wide() {
+        assert_eq!(Playlists::KEY, "playlists");
+        assert_eq!(<Playlists as SonosProperty>::SCOPE, Scope::System);
+        assert_eq!(
+            <Playlists as SonosProperty>::SERVICE,
             Service::ContentDirectory
         );
     }

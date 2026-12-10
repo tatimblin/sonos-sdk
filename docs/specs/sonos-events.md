@@ -1207,12 +1207,13 @@ so it polls as `None`. Only home-theater speakers serve HTControl; on any other 
 SUBSCRIBE (503) and the poll (HTTP 500) fail and keep retrying, which is why sonos-sdk gives
 such a speaker no HTControl handle to watch.
 
-`ContentDirectory` polls with two requests: `GetSystemUpdateID`, and a one-object `Browse` of
-`FV:2` whose `UpdateID` it reports as `ContainerUpdateIDs` `FV:2,<n>`, the form a NOTIFY uses.
-No action returns `FavoritesUpdateID` or `SavedQueuesUpdateID`, so they poll as `None`. The
-`FV:2` number is the speaker's own version of the container, not the household counter
-(speakers in one household answered 3 and 4 with `FavoritesUpdateID` at 4), but it moves on
-every favorites edit, so sonos-state falls back to it and a watched favorites list keeps
+`ContentDirectory` polls with three requests: `GetSystemUpdateID`, and a one-object `Browse`
+of `FV:2` and of `SQ:` whose `UpdateID`s it reports as `ContainerUpdateIDs`
+`FV:2,<n>,SQ:,<m>`, the form a NOTIFY uses. No action returns `FavoritesUpdateID` or
+`SavedQueuesUpdateID`, so they poll as `None`. Each number is the speaker's own version of
+the container, not the household counter (speakers in one household answered 3 and 4 for
+`FV:2` with `FavoritesUpdateID` at 4, and 2 and 3 for `SQ:`), but it moves on every edit of
+that list, so sonos-state falls back to it and a watched favorites or playlists list keeps
 refreshing under polling.
 
 `AudioIn` polls with one `GetLineInLevel` request. No action returns `LineInConnected`, so it

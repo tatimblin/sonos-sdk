@@ -24,9 +24,9 @@ use crate::property::{
     Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
     HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
     MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    PlayMode, PlaybackState, Playlists, Position, QueuePosition, RoomName, SleepTimer,
+    SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
+    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -140,6 +140,7 @@ pub enum PropertyChange {
     Favorites(Favorites),
     LineInConnected(LineInConnected),
     LineInLevel(LineInLevel),
+    Playlists(Playlists),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -211,6 +212,7 @@ impl PropertyChange {
             PropertyChange::Favorites(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::LineInConnected(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::LineInLevel(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::Playlists(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -300,6 +302,7 @@ impl PropertyChange {
             PropertyChange::Favorites(_) => Favorites::KEY,
             PropertyChange::LineInConnected(_) => LineInConnected::KEY,
             PropertyChange::LineInLevel(_) => LineInLevel::KEY,
+            PropertyChange::Playlists(_) => Playlists::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -354,6 +357,7 @@ impl PropertyChange {
             PropertyChange::Favorites(_) => Favorites::SCOPE,
             PropertyChange::LineInConnected(_) => LineInConnected::SCOPE,
             PropertyChange::LineInLevel(_) => LineInLevel::SCOPE,
+            PropertyChange::Playlists(_) => Playlists::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -408,6 +412,7 @@ impl PropertyChange {
             PropertyChange::Favorites(_) => Favorites::SERVICE,
             PropertyChange::LineInConnected(_) => LineInConnected::SERVICE,
             PropertyChange::LineInLevel(_) => LineInLevel::SERVICE,
+            PropertyChange::Playlists(_) => Playlists::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,

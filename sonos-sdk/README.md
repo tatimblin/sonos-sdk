@@ -258,6 +258,7 @@ These belong to the whole household and hang off `SonosSystem`:
 |----------|------|-------------|
 | `alarms()` | `Alarms` | Every alarm: `.iter()` over `Alarm { id, start_time, duration, recurrence, enabled, room, program_uri, volume, .. }`. Refetched whenever an alarm is created, changed or deleted. Read-only |
 | `favorites()` | `Favorites` | Every Sonos favorite: `.iter()` over `Favorite { id, title, uri, metadata, album_art_uri, description, kind }`. Read again whenever a favorite is added, changed or removed. Read-only |
+| `playlists()` | `Playlists` | Every Sonos playlist: `.iter()` over `Playlist { id, title, uri, album_art_uri }` (no track count). Read again whenever a playlist is saved, edited or deleted. Read-only |
 
 ### Group Properties (GroupRenderingControl)
 

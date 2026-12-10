@@ -44,10 +44,10 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 15. `optical_connected` (`TOSLinkConnected`, get and watch) and `ir_repeater` (`IRRepeaterState`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model is a soundbar or the Amp (`serves_ht_control` in `sonos-sdk/src/speaker.rs`), so no speaker is subscribed to a service it refuses. `LEDFeedbackState` (not evented: a change sends no NOTIFY) and `RemoteConfigured` (not evented) are not modelled
 16. Read-only: no `SetIRRepeaterState` or LED-feedback setter yet
 17. `Service::ContentDirectory` (per-network), `ContentDirectoryEvent`/`ContentDirectoryState` (`SystemUpdateID`, `ContainerUpdateIDs`, `FavoritesUpdateID`, `SavedQueuesUpdateID`) and two operations, `Browse` and `GetSystemUpdateID`. `browse_children(client, ip, object_id)` pages `Browse` 100 at a time until `TotalMatches`, and `DidlObject::parse_list` reads the DIDL-Lite of any container (queue, favorites, playlists). `CreateObject`, `DestroyObject`, `UpdateObject` and the music-library actions are not added. Satellites do not serve ContentDirectory
-18. Polls `GetSystemUpdateID` and a one-object `Browse` of `FV:2`, reported as `ContainerUpdateIDs` `FV:2,<UpdateID>`. No action returns `FavoritesUpdateID` or the other household versions; under polling a watched `Favorites` is read again when that container version moves
-19. `Favorites` (system-scoped, like `Alarms`): events never carry the list; a moved `FavoritesUpdateID` counter reads it again with `Browse` of `FV:2` (`Trigger::Counter`). The queue (`Q:0`) and Sonos playlists (`SQ:`) are not modelled yet; the other variables reach consumers only as diagnostics
-20. `SonosSystem::favorites()`, a handle on the speaker with the lowest id, like `alarms()`
-21. Read-only: no adding, renaming or removing favorites
+18. Polls `GetSystemUpdateID` and a one-object `Browse` of `FV:2` and of `SQ:`, reported as `ContainerUpdateIDs` `FV:2,<UpdateID>,SQ:,<UpdateID>`. No action returns `FavoritesUpdateID`, `SavedQueuesUpdateID` or the other household versions; under polling a watched `Favorites` or `Playlists` is read again when its container version moves
+19. `Favorites` and `Playlists` (system-scoped, like `Alarms`): events never carry the lists; a moved `FavoritesUpdateID` counter reads favorites again with `Browse` of `FV:2`, a moved `SavedQueuesUpdateID` counter reads Sonos playlists again with `Browse` of `SQ:` (`Trigger::Counter`). The queue (`Q:0`) is not modelled yet; the other variables reach consumers only as diagnostics
+20. `SonosSystem::favorites()` and `SonosSystem::playlists()`, handles on the speaker with the lowest id, like `alarms()`. A `Playlist` has no track count: `Browse` of `SQ:` does not give one
+21. Read-only: no adding, renaming or removing favorites or playlists
 22. `Service::AudioIn` (per-speaker), `AudioInEvent`/`AudioInState` (`LineInConnected`, `LeftLineInLevel`, `RightLineInLevel`) and one operation, `GetLineInLevel`. `GetAudioInputAttributes`, `SetAudioInputAttributes`, `SetLineInLevel`, `SelectAudio` and `Start`/`StopTransmissionToGroup` are not added. Only speakers with a line-in jack serve AudioIn; others answer SUBSCRIBE with 503 and actions with HTTP 500
 23. Polls `GetLineInLevel`. No action returns `LineInConnected`, so `LineInConnected` has no fetch and polls as `None`
 24. `line_in_connected` (`LineInConnected`, get and watch) and `line_in_level` (`LeftLineInLevel`/`RightLineInLevel`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model has a line-in (`serves_audio_in` in `sonos-sdk/src/speaker.rs`: Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300). `AudioInputName` and `Icon` reach consumers only as diagnostics. `Playing` is in the service description but no speaker has been seen to send it, so it is not modelled
@@ -137,7 +137,8 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [x] Bonded sets: `bonded_set` (stereo pair, home theater; read-only). Read from ZoneGroupTopology, which carries the same `HTSatChanMapSet`/`ChannelMapSet` as DeviceProperties for every member at once
 - [ ] Queue — high user value for playlist management
 - [x] ContentDirectory plumbing: `Browse` (paged) and a DIDL-Lite reader shared by every container, plus household Sonos favorites on `SonosSystem::favorites()` (read-only)
-- [ ] ContentDirectory: Sonos playlists (`SQ:`, `SavedQueuesUpdateID`) and the queue (`Q:0`), on the same `browse_children` and `DidlObject`
+- [x] ContentDirectory: household Sonos playlists (`SQ:`, `SavedQueuesUpdateID`) on `SonosSystem::playlists()` (read-only)
+- [ ] ContentDirectory: the queue (`Q:0`), on the same `browse_children` and `DidlObject`
 - [ ] ContentDirectory: music-library browsing and search
 - [x] AlarmClock: household alarm list on `SonosSystem::alarms()` (read-only)
 - [ ] AlarmClock writes: create, change and delete alarms

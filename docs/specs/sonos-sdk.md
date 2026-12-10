@@ -48,7 +48,8 @@ and owns the coordination behind it.
   never surfaced here.
 - **Persistence beyond a discovery cache.** The only thing written to disk is the device list
   (§4.6); property values live for the life of the `SonosSystem`.
-- **Content browsing.** The household's Sonos favorites are readable (`favorites()`), but
+- **Content browsing.** The household's Sonos favorites and Sonos playlists are readable
+  (`favorites()`, `playlists()`), but
   there is no music-library or music-service browsing or search.
 
 ### 1.4 Success Criteria
@@ -193,7 +194,8 @@ It derives nothing — it is not `Clone`, not `Debug`, not `Default`. `new()` re
 reached through a method on the system, not a field, because the system's speaker set can
 change. `alarms()` returns `Option<AlarmsHandle>`, a `PropertyHandle<Alarms>` built on the
 speaker with the lowest id (`None` with no speakers); `favorites()` returns
-`Option<FavoritesHandle>` on the same speaker (the private `household_context()`). Every
+`Option<FavoritesHandle>` and `playlists()` `Option<PlaylistsHandle>` on the same speaker
+(the private `household_context()`). Every
 speaker serves the same household copy, and sonos-state stores it once (`Scope::System`), so `get()` is the same whichever speaker
 the handle picked; picking the same one each call keeps repeated `watch()`es on one
 subscription. Read-only for now.
@@ -1066,9 +1068,9 @@ the last manual `fetch()`. They carry only a counter for the sleep timer, never 
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
 service's events, or which moved counter, make which property stale; `Position` is stale after a
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
-`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter, or under polling its `FV:2` container version, moves), and asks for every watched coordinator-owned property when a speaker
+`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter, or under polling its `FV:2` container version, moves, `Playlists` likewise after `SavedQueuesUpdateID` or the `SQ:` container version), and asks for every watched coordinator-owned property when a speaker
 becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
-`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms` and `Favorites` (`REFRESHED_ON_WATCH`,
+`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms`, `Favorites` and `Playlists` (`REFRESHED_ON_WATCH`,
 `refresh::refreshes`), because events never carry their value and the event that last moved it
 may have arrived before anyone watched.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
@@ -1200,6 +1202,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `LineInConnected`, `LineInLevel` | A line-in speaker's cable and input level (AudioIn) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `Favorites`, `Favorite`, `FavoriteKind` | The household's Sonos favorites (`SonosSystem::favorites()`): title, what plays, artwork, service. `PropertyHandle<Favorites>::fetch` pages `Browse` of `FV:2`, so it is not `Fetchable` |
+| `Playlists`, `Playlist` | The household's Sonos playlists (`SonosSystem::playlists()`): id (`SQ:N`), title, URI, artwork; no track count. `PropertyHandle<Playlists>::fetch` pages `Browse` of `SQ:`, so it is not `Fetchable` |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |
