@@ -16,7 +16,8 @@ pub(crate) fn convert_api_event_data(
         content_directory::ContentDirectoryEvent, device_properties::DevicePropertiesEvent,
         group_management::GroupManagementEvent,
         group_rendering_control::GroupRenderingControlEvent, ht_control::HTControlEvent,
-        rendering_control::RenderingControlEvent, zone_group_topology::ZoneGroupTopologyEvent,
+        queue::QueueEvent, rendering_control::RenderingControlEvent,
+        zone_group_topology::ZoneGroupTopologyEvent,
     };
 
     let mismatch = |_| format!("Failed to downcast {service:?} event");
@@ -79,6 +80,12 @@ pub(crate) fn convert_api_event_data(
         sonos_api::Service::AudioIn => EventData::AudioIn(
             api_event_data
                 .downcast::<AudioInEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
+        sonos_api::Service::Queue => EventData::Queue(
+            api_event_data
+                .downcast::<QueueEvent>()
                 .map_err(mismatch)?
                 .into_state(),
         ),
@@ -178,5 +185,20 @@ mod tests {
         assert_eq!(state.line_in_connected, Some(true));
         assert_eq!(state.left_line_in_level, Some(2));
         assert_eq!(state.right_line_in_level, Some(3));
+    }
+
+    #[test]
+    fn queue_notify_becomes_its_state() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LastChange>&lt;Event xmlns=&quot;urn:schemas-sonos-com:metadata-1-0/Queue/&quot;&gt;&lt;QueueID val=&quot;0&quot;&gt;&lt;UpdateID val=&quot;2&quot;/&gt;&lt;/QueueID&gt;&lt;/Event&gt;</LastChange></e:property></e:propertyset>"#;
+        let parsed = EventProcessor::new()
+            .process_upnp_event(Service::Queue, body)
+            .unwrap();
+
+        let data = convert_api_event_data(Service::Queue, parsed).unwrap();
+
+        let EventData::Queue(state) = data else {
+            panic!("expected Queue, got {data:?}");
+        };
+        assert_eq!(state.update_id, Some(2));
     }
 }

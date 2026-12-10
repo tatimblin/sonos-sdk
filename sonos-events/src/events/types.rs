@@ -18,6 +18,7 @@ pub(crate) use sonos_api::services::device_properties::state::DevicePropertiesSt
 pub(crate) use sonos_api::services::group_management::state::GroupManagementState;
 pub(crate) use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
 pub(crate) use sonos_api::services::ht_control::state::HTControlState;
+pub(crate) use sonos_api::services::queue::state::QueueState;
 pub(crate) use sonos_api::services::rendering_control::state::RenderingControlState;
 pub(crate) use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
 
@@ -142,6 +143,7 @@ pub enum EventSource {
 ///         EventData::HTControl(_) => "HTControl",
 ///         EventData::ContentDirectory(_) => "ContentDirectory",
 ///         EventData::AudioIn(_) => "AudioIn",
+///         EventData::Queue(_) => "Queue",
 ///     }
 /// }
 /// ```
@@ -178,4 +180,7 @@ pub enum EventData {
 
     /// AudioIn service state (speakers with a line-in jack only)
     AudioIn(AudioInState),
+
+    /// Queue service state (the queue's version number; never the tracks)
+    Queue(QueueState),
 }

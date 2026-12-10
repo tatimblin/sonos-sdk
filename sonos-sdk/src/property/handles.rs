@@ -1061,6 +1061,37 @@ impl<P: SonosProperty> PropertyHandle<P> {
     }
 }
 
+impl PropertyHandle<Queue> {
+    /// Fetch the group's queue + update cache (sync)
+    ///
+    /// `Browse` of `Q:0` on the group coordinator, 100 tracks per request
+    /// until it has them all, so not [`Fetchable`]. A 229-track queue takes
+    /// three requests.
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<Queue, SdkError> {
+        let (target_id, target_ip) = self.context.state_manager.resolve_subscription_target(
+            &self.context.speaker_id,
+            self.context.speaker_ip,
+            Queue::SERVICE,
+        );
+        // Stamped before the requests — see `Fetchable::fetch`.
+        let observed_at = Instant::now();
+        let children = content_directory::browse_children(
+            &self.context.api_client,
+            &target_ip.to_string(),
+            Queue::CONTAINER,
+        )?;
+        let value = Queue::from_didl(&children.objects, children.update_id);
+
+        self.context.state_manager.set_property_stamped(
+            &target_id,
+            value.clone(),
+            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
+        );
+        Ok(value)
+    }
+}
+
 /// The `(channel, volume)` writes for `value`, higher target first.
 ///
 /// Every [`Balance::from_position`] value has one side at 100. Writing that
@@ -1119,7 +1150,7 @@ use sonos_state::{
     Favorites, GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
     HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
     MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackState, Playlists, Position, QueuePosition, RoomName, SleepTimer,
+    PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName, SleepTimer,
     SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
     SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
@@ -1857,6 +1888,9 @@ pub type NextTrackHandle = PropertyHandle<NextTrack>;
 
 /// Handle for the group's track number and track count
 pub type QueuePositionHandle = PropertyHandle<QueuePosition>;
+
+/// Handle for the group's queue
+pub type QueueHandle = PropertyHandle<Queue>;
 
 /// Handle for the household's alarms, from [`crate::SonosSystem::alarms`]
 pub type AlarmsHandle = PropertyHandle<Alarms>;

@@ -35,6 +35,7 @@
 ///         Service::HTControl => "HTControl",
 ///         Service::ContentDirectory => "ContentDirectory",
 ///         Service::AudioIn => "AudioIn",
+///         Service::Queue => "Queue",
 ///     }
 /// }
 /// ```
@@ -78,6 +79,11 @@ pub enum Service {
     /// Amp, Port, Play:5, Five, Era 100/300) serve it; others refuse its
     /// SUBSCRIBE with 503
     AudioIn,
+
+    /// Queue service - The versions of the speaker's queues. Only its events
+    /// are used: `ContentDirectory` `Browse` of `Q:0` reads the queue itself.
+    /// A group plays its coordinator's queue. Satellites do not serve it
+    Queue,
 }
 
 /// Contains the endpoint and service URI information for a UPnP service
@@ -121,6 +127,7 @@ impl Service {
             Service::HTControl => "HTControl",
             Service::ContentDirectory => "ContentDirectory",
             Service::AudioIn => "AudioIn",
+            Service::Queue => "Queue",
         }
     }
 
@@ -180,6 +187,11 @@ impl Service {
                 service_uri: "urn:schemas-upnp-org:service:AudioIn:1",
                 event_endpoint: "AudioIn/Event",
             },
+            Service::Queue => ServiceInfo {
+                endpoint: "MediaRenderer/Queue/Control",
+                service_uri: "urn:schemas-sonos-com:service:Queue:1",
+                event_endpoint: "MediaRenderer/Queue/Event",
+            },
         }
     }
 
@@ -200,6 +212,7 @@ impl Service {
             Service::HTControl => ServiceScope::PerSpeaker,
             Service::ContentDirectory => ServiceScope::PerNetwork,
             Service::AudioIn => ServiceScope::PerSpeaker,
+            Service::Queue => ServiceScope::PerCoordinator,
         }
     }
 }
@@ -226,5 +239,6 @@ mod scope_tests {
         assert_eq!(Service::HTControl.scope(), ServiceScope::PerSpeaker);
         assert_eq!(Service::ContentDirectory.scope(), ServiceScope::PerNetwork);
         assert_eq!(Service::AudioIn.scope(), ServiceScope::PerSpeaker);
+        assert_eq!(Service::Queue.scope(), ServiceScope::PerCoordinator);
     }
 }

@@ -267,6 +267,25 @@ if speaker.media_source.fetch()?.source() == Some(PlaybackSource::Queue) {
 }
 ```
 
+`queue` is the queue itself, every track in play order. It is the group
+coordinator's too: a group plays its coordinator's queue, whichever member you
+ask.
+
+```rust
+let queue = speaker.queue.fetch()?;
+for item in queue.iter() {
+    println!("{:>3}. {}", item.position, item.display());
+}
+```
+
+Events say only that the queue changed, so `watch()` reads it when it starts
+and again after every track added, removed or moved. Each change carries the
+whole queue, which can run to hundreds of tracks. Album art is usually a path
+on the speaker: `item.album_art_url(ip)` makes it a URL. The queue is
+read-only from this handle; `speaker.add_uri_to_queue()` and the
+`remove_*_from_queue()` methods edit it, and `queue.update_id()` is the
+version `remove_track_from_queue()` asks for.
+
 Watch for track changes:
 
 ```rust

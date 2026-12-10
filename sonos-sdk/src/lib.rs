@@ -70,6 +70,8 @@
 //! - `media_source` - What the group plays from (queue, TV, line-in, Spotify Connect...) and its name
 //! - `next_track` - The track that plays after the current one (event-only, no fetch)
 //! - `queue_position` - The current track's number and the track count ("3 of 224")
+//! - `queue` - The group's queue, every track in play order (read again after
+//!   every edit)
 //! - `group_membership` - Group id and whether this speaker coordinates it
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //! - `room_name` - Room name, following a rename in the Sonos app
@@ -159,10 +161,10 @@ pub use sonos_state::{
     GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected,
     LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,
-    PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer,
-    SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble,
-    ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
+    PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
+    SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions,
+    TransportStatus, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

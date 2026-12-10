@@ -374,6 +374,7 @@ pub enum EventData {
     HTControl(HTControlState),
     ContentDirectory(ContentDirectoryState),
     AudioIn(AudioInState),
+    Queue(QueueState),
 }
 ```
 
@@ -1219,6 +1220,10 @@ refreshing under polling.
 `AudioIn` polls with one `GetLineInLevel` request. No action returns `LineInConnected`, so it
 polls as `None`. Only speakers with a line-in jack serve AudioIn; the others fail the same way
 as for HTControl, and sonos-sdk gives them no AudioIn handle.
+`Queue` polls with one request, a one-object ContentDirectory `Browse` of `Q:0`: its `UpdateID`
+is the same queue version a Queue NOTIFY carries in `QueueID` 0's `UpdateID`, so a watched
+queue is read again when it moves whether events or polls deliver it. Satellites serve neither
+service, but Queue is per-coordinator and a satellite is never one.
 
 One `match` rather than a trait object per service because the service set is the
 `Service` enum. It is `#[non_exhaustive]`, so a missing arm is not a compile error: it falls

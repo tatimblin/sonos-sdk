@@ -26,7 +26,8 @@ impl EventProcessor {
     /// `RenderingControlEvent`, `GroupRenderingControlEvent`,
     /// `ZoneGroupTopologyEvent`, `GroupManagementEvent`,
     /// `DevicePropertiesEvent`, `AlarmClockEvent`, `HTControlEvent`,
-    /// `ContentDirectoryEvent` or `AudioInEvent`. Downcast on `service`.
+    /// `ContentDirectoryEvent`, `AudioInEvent` or `QueueEvent`. Downcast on
+    /// `service`.
     pub fn process_upnp_event(
         &self,
         service: Service,
@@ -80,6 +81,10 @@ impl EventProcessor {
             }
             Service::AudioIn => {
                 let event = crate::services::audio_in::AudioInEvent::from_xml(event_xml)?;
+                Ok(Box::new(event))
+            }
+            Service::Queue => {
+                let event = crate::services::queue::QueueEvent::from_xml(event_xml)?;
                 Ok(Box::new(event))
             }
         }

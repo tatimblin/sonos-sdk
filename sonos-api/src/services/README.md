@@ -37,6 +37,7 @@ Sonos devices expose multiple UPnP services, each handling a specific domain:
 | [`ht_control`](ht_control/) | Home-theater TV input and IR remote (soundbars, Amp) | GetIRRepeaterState | Optical cable connected, IR repeater mode |
 | [`content_directory`](content_directory/) | Queue, Sonos favorites and Sonos playlists | Browse, GetSystemUpdateID | Versions of the favorites, playlists and changed containers (the lists themselves are not evented) |
 | [`audio_in`](audio_in/) | Analog line-in (Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300) | GetLineInLevel | Line-in cable connected, line-in level |
+| [`queue`](queue/) | The queue's version (read it with `content_directory` `Browse` of `Q:0`) | none | Queue version per queue (the tracks are not evented) |
 
 ### Service Mapping
 
@@ -54,6 +55,7 @@ pub enum Service {
     HTControl,             // urn:schemas-upnp-org:service:HTControl:1
     ContentDirectory,      // urn:schemas-upnp-org:service:ContentDirectory:1
     AudioIn,               // urn:schemas-upnp-org:service:AudioIn:1
+    Queue,                 // urn:schemas-sonos-com:service:Queue:1
 }
 ```
 
@@ -62,7 +64,7 @@ pub enum Service {
 which tells subscribers how many subscriptions the service warrants. `RenderingControl`,
 `DeviceProperties`, `HTControl` and `AudioIn` are per-speaker, `ZoneGroupTopology`, `AlarmClock`
 and `ContentDirectory` are per-network,
-and the remaining three are per-coordinator.
+and the remaining four (including `Queue`) are per-coordinator.
 
 ## Directory Structure
 
