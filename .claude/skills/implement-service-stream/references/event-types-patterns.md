@@ -92,18 +92,23 @@ field for a newly modelled event variable is not a breaking change. Other crates
 pub struct AVTransportState {
     pub transport_state: Option<String>,      // PLAYING, PAUSED_PLAYBACK, STOPPED
     pub transport_status: Option<String>,     // OK, ERROR_OCCURRED
-    pub speed: Option<String>,                // Playback speed
     pub current_track_uri: Option<String>,    // URI of current track
     pub track_duration: Option<String>,       // HH:MM:SS format
-    pub rel_time: Option<String>,             // Current position HH:MM:SS
-    pub abs_time: Option<String>,             // Absolute time
-    pub rel_count: Option<u32>,               // Relative track number
-    pub abs_count: Option<u32>,               // Absolute track number
-    pub play_mode: Option<String>,            // NORMAL, REPEAT_ALL, SHUFFLE
     pub track_metadata: Option<String>,       // DIDL-Lite XML
-    pub next_track_uri: Option<String>,
-    pub next_track_metadata: Option<String>,
-    pub queue_length: Option<u32>,
+    pub rel_time: Option<String>,             // Playhead HH:MM:SS (poll only)
+    pub rel_count: Option<u32>,               // 1-based track number, 0 = none
+    pub play_mode: Option<String>,            // NORMAL, REPEAT_ALL, SHUFFLE
+    pub crossfade_mode: Option<String>,       // "0" off, "1" on
+    pub next_track_uri: Option<String>,       // Event-only; a poll leaves None
+    pub next_track_metadata: Option<String>,  // Event-only
+    pub queue_length: Option<u32>,            // NumberOfTracks
+    pub sleep_timer_generation: Option<u32>,
+    pub current_transport_actions: Option<String>,
+    pub current_valid_play_modes: Option<String>, // Event-only
+    pub av_transport_uri: Option<String>,
+    pub av_transport_uri_metadata: Option<String>,
+    pub alarm_running: Option<bool>,          // Event-only
+    pub snooze_running: Option<bool>,         // Event-only
 }
 ```
 
