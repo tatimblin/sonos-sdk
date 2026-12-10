@@ -896,6 +896,19 @@ impl PropertyHandle<RoomName> {
     }
 }
 
+impl PropertyHandle<SoftwareVersion> {
+    /// Fetch the firmware version from the zone group topology + update cache (sync)
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<SoftwareVersion, SdkError> {
+        fetch_with_context(&self.context)?.ok_or_else(|| {
+            SdkError::FetchFailed(format!(
+                "Speaker {} has no software version in topology response",
+                self.context.speaker_id.as_str()
+            ))
+        })
+    }
+}
+
 impl PropertyHandle<Balance> {
     /// Fetch the left and right channel volumes + update cache (sync)
     ///
@@ -993,8 +1006,8 @@ use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MediaSource, MusicSurroundLevel, Mute,
     NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer,
-    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, Treble, ValidPlayModes, Volume,
+    SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1467,6 +1480,26 @@ impl FetchableWithContext for RoomName {
     }
 }
 
+impl FetchableWithContext for SoftwareVersion {
+    type Operation = GetZoneGroupStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        get_zone_group_state()
+    }
+
+    fn from_response_with_context(
+        response: GetZoneGroupStateResponse,
+        speaker_id: &SpeakerId,
+    ) -> Option<Self> {
+        parse_zone_groups(&response, speaker_id)?
+            .iter()
+            .flat_map(|group| &group.members)
+            .find(|member| member.uuid == speaker_id.as_str())
+            .filter(|member| !member.software_version.is_empty())
+            .map(|member| SoftwareVersion::new(&member.software_version))
+    }
+}
+
 // ============================================================================
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
@@ -1520,6 +1553,9 @@ pub type BatteryHandle = PropertyHandle<Battery>;
 
 /// Handle for the room name, which follows a rename in the Sonos app
 pub type RoomNameHandle = PropertyHandle<RoomName>;
+
+/// Handle for the firmware version, which changes after a firmware update
+pub type SoftwareVersionHandle = PropertyHandle<SoftwareVersion>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;
@@ -2904,6 +2940,36 @@ mod tests {
         assert_eq!(name("RINCON_ROAM"), Some(RoomName::new("Office / Roam")));
         assert_eq!(name("RINCON_MAIN"), Some(RoomName::new("Basement")));
         assert_eq!(name("RINCON_SAT"), None);
+    }
+
+    #[test]
+    fn test_software_version_fetch_picks_this_speakers_version() {
+        let response = GetZoneGroupStateResponse {
+            zone_group_state: r#"<ZoneGroupState><ZoneGroups>
+                <ZoneGroup Coordinator="RINCON_MAIN" ID="RINCON_MAIN:1">
+                    <ZoneGroupMember UUID="RINCON_MAIN" Location="http://192.168.1.10:1400/xml/device_description.xml" ZoneName="Basement" SoftwareVersion="86.2-70230">
+                        <Satellite UUID="RINCON_SAT" Location="http://192.168.1.12:1400/xml/device_description.xml" ZoneName="Basement" SoftwareVersion="92.0-71170" Invisible="1"/>
+                    </ZoneGroupMember>
+                    <ZoneGroupMember UUID="RINCON_ROAM" Location="http://192.168.1.11:1400/xml/device_description.xml" ZoneName="Office / Roam" SoftwareVersion="92.0-71170"/>
+                    <ZoneGroupMember UUID="RINCON_OLD" Location="http://192.168.1.13:1400/xml/device_description.xml" ZoneName="Den"/>
+                </ZoneGroup>
+            </ZoneGroups></ZoneGroupState>"#
+                .to_string(),
+        };
+        let version = |id: &str| {
+            SoftwareVersion::from_response_with_context(response.clone(), &SpeakerId::new(id))
+        };
+
+        assert_eq!(
+            version("RINCON_ROAM"),
+            Some(SoftwareVersion::new("92.0-71170"))
+        );
+        assert_eq!(
+            version("RINCON_MAIN"),
+            Some(SoftwareVersion::new("86.2-70230"))
+        );
+        assert_eq!(version("RINCON_SAT"), None);
+        assert_eq!(version("RINCON_OLD"), None);
     }
 
     #[test]

@@ -20,8 +20,8 @@ use crate::property::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MediaSource, MusicSurroundLevel, Mute,
     NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer,
-    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, Treble, ValidPlayModes, Volume,
+    SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -33,6 +33,7 @@ use sonos_api::services::rendering_control::HomeTheaterState;
 /// - GroupMembership for each speaker in the topology
 /// - Battery for each speaker that reports one
 /// - RoomName for each speaker
+/// - SoftwareVersion for each speaker
 ///
 /// `#[non_exhaustive]` because each newly exposed topology attribute adds a
 /// field. Only [`decode_topology_event`] builds one outside this crate.
@@ -57,10 +58,14 @@ pub struct TopologyChanges {
     /// Room name (`ZoneName`) of each member. Satellites are absent: they
     /// carry their main speaker's name.
     pub room_names: Vec<(SpeakerId, RoomName)>,
+    /// Firmware version (`SoftwareVersion`) of each member that reports one.
+    /// Satellites are absent.
+    pub software_versions: Vec<(SpeakerId, SoftwareVersion)>,
 }
 
 impl TopologyChanges {
-    /// Keep the per-member attributes (battery, room name, ...) only of the members
+    /// Keep the per-member attributes (battery, room name, software version,
+    /// ...) only of the members
     /// `keep` accepts. Structure (groups, memberships, boot_seqs, IPs, home
     /// theaters) is untouched.
     ///
@@ -69,6 +74,7 @@ impl TopologyChanges {
     pub(crate) fn retain_member_values(&mut self, keep: impl Fn(&SpeakerId) -> bool) {
         self.batteries.retain(|(id, _)| keep(id));
         self.room_names.retain(|(id, _)| keep(id));
+        self.software_versions.retain(|(id, _)| keep(id));
     }
 }
 
@@ -109,6 +115,7 @@ pub enum PropertyChange {
     GroupMembership(GroupMembership),
     Battery(Battery),
     RoomName(RoomName),
+    SoftwareVersion(SoftwareVersion),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -162,6 +169,7 @@ impl PropertyChange {
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::SoftwareVersion(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -236,6 +244,7 @@ impl PropertyChange {
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
+            PropertyChange::SoftwareVersion(_) => SoftwareVersion::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -275,6 +284,7 @@ impl PropertyChange {
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
+            PropertyChange::SoftwareVersion(_) => SoftwareVersion::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -314,6 +324,7 @@ impl PropertyChange {
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
+            PropertyChange::SoftwareVersion(_) => SoftwareVersion::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -603,6 +614,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     let mut home_theaters = Vec::new();
     let mut batteries = Vec::new();
     let mut room_names = Vec::new();
+    let mut software_versions = Vec::new();
 
     for zone_group in &event.zone_groups {
         let group_id = GroupId::new(&zone_group.id);
@@ -631,6 +643,12 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
                 batteries.push((speaker_id.clone(), battery));
             }
             room_names.push((speaker_id.clone(), RoomName::new(&member.zone_name)));
+            if !member.software_version.is_empty() {
+                software_versions.push((
+                    speaker_id.clone(),
+                    SoftwareVersion::new(&member.software_version),
+                ));
+            }
 
             if let Some(ip) = extract_ip_from_location(&member.location) {
                 speaker_ips.push((speaker_id, ip));
@@ -667,6 +685,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         home_theaters,
         batteries,
         room_names,
+        software_versions,
     }
 }
 
@@ -1566,6 +1585,42 @@ mod tests {
                     RoomName::new("Office / Roam")
                 ),
                 (SpeakerId::new("RINCON_MAIN"), RoomName::new("Basement")),
+            ]
+        );
+    }
+
+    /// Each member reports its own firmware version. A satellite gets none,
+    /// and neither does a member whose `SoftwareVersion` is missing.
+    #[test]
+    fn test_decode_topology_software_versions_for_members_only() {
+        use sonos_api::services::zone_group_topology::events::SatelliteInfo;
+
+        let mut basement = make_member("RINCON_MAIN", "Basement");
+        basement.software_version = "86.2-70230".to_string();
+        basement.satellites = vec![SatelliteInfo::new("RINCON_SAT", "", "Basement")];
+        let mut roam = make_member("RINCON_ROAM", "Office / Roam");
+        roam.software_version = "92.0-71170".to_string();
+        let mut unknown = make_member("RINCON_OLD", "Den");
+        unknown.software_version = String::new();
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_ROAM",
+            "RINCON_ROAM:1",
+            vec![roam, basement, unknown],
+        )]);
+
+        let result = decode_topology_event(&event);
+
+        assert_eq!(
+            result.software_versions,
+            vec![
+                (
+                    SpeakerId::new("RINCON_ROAM"),
+                    SoftwareVersion::new("92.0-71170")
+                ),
+                (
+                    SpeakerId::new("RINCON_MAIN"),
+                    SoftwareVersion::new("86.2-70230")
+                ),
             ]
         );
     }

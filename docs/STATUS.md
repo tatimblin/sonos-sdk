@@ -24,7 +24,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 **Footnotes:**
 
 1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as is AVTransport's `ValidPlayModes`
-2. `GroupMembership`, `Battery` and `RoomName` on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
+2. `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
 3. GroupManagement is action-only (`AddMember`, `RemoveMember`, `ReportTrackBufferingResult`, `SetSourceAreaIds` — no Get operations); poller returns stable empty state so polling never emits spurious change events
 4. The GroupManagement UPnP operations are unexposed in the SDK. The ergonomic group-lifecycle API is implemented over AVTransport instead: `Group::add_speaker` (`x-rincon:` via `SetAVTransportURI`), `Group::remove_speaker` and `Group::dissolve` (`BecomeCoordinatorOfStandaloneGroup`) in `sonos-sdk/src/group.rs`
 5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and one operation, `GetZoneAttributes`. `GetLEDState`, `GetButtonLockState` and the setters are not added yet

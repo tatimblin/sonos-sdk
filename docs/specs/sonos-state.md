@@ -537,17 +537,18 @@ describes every speaker at once rather than the one that sent it.
 (`src/decoder.rs:38`) carrying groups, per-speaker `GroupMembership`, `boot_seq` values, each battery speaker's
 `Battery` (parsed from the member's `MoreInfo`, present only when it has `BattPct`), each
 member's `RoomName` (its `ZoneName`; satellites carry their main speaker's and are skipped),
+each member's `SoftwareVersion` (satellites and members with no `SoftwareVersion` are skipped),
 current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and each
 main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`).
 
-Before applying, `handle_event` drops the per-member attributes (`Battery`, `RoomName`; later
-the software version) that this view gives for any *other* speaker whose own
+Before applying, `handle_event` drops the per-member attributes (`Battery`, `RoomName`,
+`SoftwareVersion`) that this view gives for any *other* speaker whose own
 ZoneGroupTopology subscription is live and has delivered (`view_speaks_for`, via
 `TopologyChanges::retain_member_values`).
 
 **Why a member's own view wins**: every speaker's subscription delivers that speaker's own view
 of the whole household, and the SDK holds one per speaker with a ZoneGroupTopology property
-watched (`GroupMembership`, `Battery`, `RoomName`), because the service is not per-coordinator. The views
+watched (`GroupMembership`, `Battery`, `RoomName`, `SoftwareVersion`), because the service is not per-coordinator. The views
 disagree: for 26 minutes a Roam's own view gave its battery as 99% while every other speaker's
 gave 100%. Applying every view to every speaker made the value depend on which NOTIFY came
 last. The member's own view is the authority on its own attributes, so it wins when the SDK has
@@ -556,14 +557,15 @@ and stays last-wins. A field added to `TopologyChanges` for a per-member attribu
 filtered in `retain_member_values`.
 
 `apply_topology_changes()` (`src/event_worker.rs:272`) then, under one write lock:
-`clear_groups()`, re-add every group, `set` each `GroupMembership`, `Battery` and `RoomName` while
+`clear_groups()`, re-add every group, `set` each `GroupMembership`, `Battery`, `RoomName` and
+`SoftwareVersion` while
 recording which actually changed, update `boot_seq`, apply IP changes, and replace `home_theaters`. It
 releases the store lock before touching `ip_to_speaker` and before emitting, so the two
 `RwLock`s are never held at once in that order.
 
 **Why replace instead of diff**: a topology event is a full snapshot. Rebuilding is
 straightforwardly correct; diffing would risk stale groups surviving a regrouping. The cost of
-correctness is bounded — `GroupMembership`, `Battery` and `RoomName` emissions are still gated on real change
+correctness is bounded — `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` emissions are still gated on real change
 (`src/event_worker.rs:373`), so rebuilding does not spam the consumer.
 
 **Why an empty snapshot is ignored** (`src/event_worker.rs:294`): "replace" is only correct

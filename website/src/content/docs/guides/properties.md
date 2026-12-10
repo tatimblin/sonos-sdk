@@ -28,11 +28,12 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
 | `room_name` | `RoomName` | `.as_str() -> &str` — follows a rename, see below |
+| `software_version` | `SoftwareVersion` | `.as_str() -> &str` — e.g. `"92.0-71170"`, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
 `Display` (except `PlayMode`, `TransportActions` and `ValidPlayModes`, which display as their UPnP
-strings, and `RoomName`, which displays as the name), so format them
+strings, and `RoomName` and `SoftwareVersion`, which display as their text), so format them
 with `{:?}` or unwrap them with the accessor above.
 
 The device reports only that a sleep timer was set, changed or cancelled, not
@@ -58,6 +59,11 @@ rename. `system.speaker(name)` and `group.speaker(name)` match the current room
 name, which the SDK reads when the system starts and keeps current through a
 `room_name` watch or fetch or any other topology watch, and otherwise the
 discovery name.
+
+`software_version` is the firmware build the speaker runs, such as
+`92.0-71170`. It is the internal build number, not the version the Sonos app
+shows. The SDK reads it when the system starts, so `get()` has a value without
+a watch, and a watch follows a firmware update.
 
 ## Group properties
 

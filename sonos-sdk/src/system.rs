@@ -838,11 +838,12 @@ impl SonosSystem {
     // ========================================================================
 
     /// Apply a topology `ensure_topology` polled at `observed`: speaker IPs,
-    /// groups, home theaters and each member's room name.
+    /// groups, home theaters and each member's room name and software version.
     ///
-    /// The room names are stored as a fetch, so [`Self::speaker`] follows a
-    /// rename from the first lookup, without waiting for a watch, and any
-    /// later NOTIFY outranks them.
+    /// The room names and software versions are stored as a fetch, so
+    /// [`Self::speaker`] follows a rename from the first lookup and `get()`
+    /// has a value without waiting for a watch, and any later NOTIFY outranks
+    /// them.
     fn apply_polled_topology(&self, topology_state: &ZoneGroupTopologyState, observed: Instant) {
         let topology_changes = sonos_state::decode_topology_event(topology_state);
 
@@ -864,6 +865,10 @@ impl SonosSystem {
         for (speaker_id, name) in topology_changes.room_names {
             self.state_manager
                 .set_property_stamped(&speaker_id, name, stamp);
+        }
+        for (speaker_id, version) in topology_changes.software_versions {
+            self.state_manager
+                .set_property_stamped(&speaker_id, version, stamp);
         }
     }
 
@@ -1700,6 +1705,43 @@ mod tests {
         .unwrap();
 
         assert_eq!(system.speaker("Den").unwrap().id.as_str(), "RINCON_111");
+    }
+
+    /// The topology polled at startup fills `software_version.get()` with no
+    /// watch or fetch.
+    #[test]
+    fn test_startup_topology_seeds_the_software_version() {
+        use sonos_api::services::zone_group_topology::{ZoneGroupInfo, ZoneGroupMemberInfo};
+
+        let device = Device {
+            id: "RINCON_111".to_string(),
+            name: "Kitchen".to_string(),
+            room_name: "Kitchen".to_string(),
+            ip_address: "192.168.1.100".to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let mut member = ZoneGroupMemberInfo::new(
+            "RINCON_111",
+            "http://192.168.1.100:1400/xml/device_description.xml",
+            "Kitchen",
+        );
+        member.software_version = "92.0-71170".to_string();
+        let polled = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111",
+            "RINCON_111:1",
+            vec![member],
+        )]);
+        let system = SonosSystem::from_devices_offline_with_topology(vec![device], |system| {
+            system.apply_polled_topology(&polled, Instant::now());
+        })
+        .unwrap();
+
+        let kitchen = system.speaker("Kitchen").unwrap();
+        assert_eq!(
+            kitchen.software_version.get(),
+            Some(sonos_state::SoftwareVersion::new("92.0-71170"))
+        );
     }
 
     /// Two visible speakers reporting one room name (see `build_speakers`)

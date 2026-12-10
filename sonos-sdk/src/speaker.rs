@@ -79,9 +79,9 @@ use crate::property::{
     CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle,
     MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle, OutputFixedHandle,
     PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle,
-    SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
-    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
-    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
+    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
+    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -247,6 +247,10 @@ pub struct Speaker {
     /// Room name as the Sonos app shows it now. Unlike [`Self::name`], a
     /// watch follows a rename.
     pub room_name: RoomNameHandle,
+    /// Firmware version the speaker runs (e.g. `"92.0-71170"`), the internal
+    /// build number rather than the version the Sonos app shows. A watch
+    /// follows a firmware update.
+    pub software_version: SoftwareVersionHandle,
 
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
@@ -304,6 +308,7 @@ impl Speaker {
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
             room_name: PropertyHandle::new(Arc::clone(&context)),
+            software_version: PropertyHandle::new(Arc::clone(&context)),
             // Internal
             context,
         }

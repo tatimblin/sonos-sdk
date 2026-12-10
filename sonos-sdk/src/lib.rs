@@ -69,6 +69,7 @@
 //! - `group_membership` - Group id and whether this speaker coordinates it
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //! - `room_name` - Room name, following a rename in the Sonos app
+//! - `software_version` - Firmware version, following a firmware update
 //!
 //! ## Architecture
 //!
@@ -131,9 +132,9 @@ pub use sonos_state::{
     AudioDelay, Balance, Bass, Battery, ChangeEvent, ChangeIterator, ChangeSource, ChargingState,
     CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness,
     MediaSource, MusicSurroundLevel, Mute, NightMode, OutputFixed, PlaybackSource, PlaybackState,
-    PropertyChange, RawVariable, RoomName, SatelliteRole, SleepTimer, SpeakerId, SpeechEnhancement,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume, WriteOutcome, WriteStamp,
+    PropertyChange, RawVariable, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId,
+    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, Treble, ValidPlayModes, Volume, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

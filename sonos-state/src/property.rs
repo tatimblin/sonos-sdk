@@ -1578,6 +1578,46 @@ impl std::fmt::Display for RoomName {
     }
 }
 
+/// The firmware version the speaker runs, e.g. `"92.0-71170"`
+///
+/// Read from the speaker's `SoftwareVersion` attribute in the
+/// ZoneGroupTopology state, so it changes after a firmware update. This is
+/// the internal build number, not the version the Sonos app shows (such as
+/// "17.7"). Satellites (surrounds, subs) are not tracked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareVersion(pub String);
+
+impl Property for SoftwareVersion {
+    const KEY: &'static str = "software_version";
+}
+
+impl SonosProperty for SoftwareVersion {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::ZoneGroupTopology;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::SoftwareVersion(
+            self.clone(),
+        ))
+    }
+}
+
+impl SoftwareVersion {
+    pub fn new(version: impl Into<String>) -> Self {
+        Self(version.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SoftwareVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.

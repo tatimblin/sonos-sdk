@@ -159,8 +159,8 @@ re-exports, so the module layout is free to change without breaking callers.
 `Fetchable` and `GroupFetchable` are deliberately **not** re-exported at the crate root: they
 are the extension points for adding a property to this crate, not part of a consumer's
 vocabulary. They are reachable as `sonos_sdk::property::Fetchable`. `FetchableWithContext` is
-crate-private: its implementors, `GroupMembership`, `Battery` and `RoomName`, each get a concrete
-`fetch()`, so no caller outside the crate can use the trait.
+crate-private: its implementors, `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion`,
+each get a concrete `fetch()`, so no caller outside the crate can use the trait.
 
 ### 2.3 Key Types
 
@@ -226,6 +226,7 @@ pub struct Speaker {
     pub group_membership: GroupMembershipHandle,
     pub battery: BatteryHandle,               // Roam/Move only; fetch() -> Result<Option<Battery>>
     pub room_name: RoomNameHandle,            // ZoneName; follows a rename, unlike `name`
+    pub software_version: SoftwareVersionHandle, // e.g. "92.0-71170"; follows a firmware update
 
     context: Arc<SpeakerContext>,
 }
@@ -293,9 +294,9 @@ implementation of each verb regardless of property.
 | `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
 | `fetch(&self) -> Result<P, SdkError>` | One SOAP round trip — requires `P: Fetchable` |
 
-`GroupMembership`, `Battery` and `RoomName` get a concrete `fetch()` rather than a generic
-one, because Rust forbids two generic impl blocks defining the same method and those
-properties are `FetchableWithContext` rather than `Fetchable`. All three read
+`GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` get a concrete `fetch()` rather
+than a generic one, because Rust forbids two generic impl blocks defining the same method and
+those properties are `FetchableWithContext` rather than `Fetchable`. All four read
 `GetZoneGroupState` and pick this speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
 is a speaker with no battery.
 
@@ -471,9 +472,10 @@ construct(devices, offline = false, seed = noop)      src/system.rs
 
 3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
    the known speaker IPs until one answers, applies the IP updates it reports, and calls
-   `StateManager::initialize(topology)`. It also stores each member's `RoomName`, stamped as a
-   fetch, so `speaker(name)` follows a rename from the first lookup even when the discovery
-   cache is stale. Doing this *before* any subscription exists means group
+   `StateManager::initialize(topology)`. It also stores each member's `RoomName` and
+   `SoftwareVersion`, stamped as a fetch, so `speaker(name)` follows a rename from the first
+   lookup even when the discovery cache is stale, and `software_version.get()` has a value with
+   no watch. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
@@ -1104,6 +1106,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
+| `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
