@@ -725,7 +725,11 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
             artist,
             album,
             album_art_uri,
-            uri: event.current_track_uri.clone(),
+            // Nothing loaded sends `""`; read it as no URI, as a fetch does.
+            uri: event
+                .current_track_uri
+                .clone()
+                .filter(|uri| !uri.is_empty()),
             duration_ms: track_duration_ms(event.track_duration.as_deref()),
         };
         changes.push(PropertyChange::CurrentTrack(track));
@@ -1210,6 +1214,218 @@ fn character_reference_len(tail: &str) -> Option<usize> {
 
     // "&#" or "&#x", then the digits and the ';'.
     Some(tail.len() - digits.len() + end + 1)
+}
+
+/// A poll and a NOTIFY of the same state must decode alike: otherwise a
+/// speaker that falls back to polling reports other values, and each switch
+/// between the two emits changes that nothing caused. Each fixture is a
+/// speaker's first AVTransport NOTIFY and what its poll's actions answered
+/// moments later, live on 2026-12-09 (ids and titles anonymized).
+#[cfg(test)]
+mod av_transport_parity {
+    use super::*;
+    use crate::property::Property;
+    use sonos_api::services::av_transport::state::from_responses;
+    use sonos_api::services::av_transport::{
+        AVTransportEvent, GetCrossfadeModeResponse, GetCurrentTransportActionsResponse,
+        GetMediaInfoResponse, GetPositionInfoResponse, GetRemainingSleepTimerDurationResponse,
+        GetTransportInfoResponse, GetTransportSettingsResponse,
+    };
+
+    /// Carried by both: each must decode the same from either.
+    const SHARED: &[&str] = &[
+        PlaybackState::KEY,
+        TransportStatus::KEY,
+        CurrentTrack::KEY,
+        PlayMode::KEY,
+        CrossfadeMode::KEY,
+        SleepTimer::KEY,
+        TransportActions::KEY,
+        MediaSource::KEY,
+        QueuePosition::KEY,
+    ];
+    /// No action returns these, so a poll leaves the evented value standing.
+    const EVENT_ONLY: &[&str] = &[
+        AlarmRunning::KEY,
+        SnoozeRunning::KEY,
+        ValidPlayModes::KEY,
+        NextTrack::KEY,
+    ];
+    /// No NOTIFY carries `RelTime`; the refresh worker fetches it instead.
+    const POLL_ONLY: &[&str] = &[Position::KEY];
+
+    /// The parts of a poll's answers that differ between the fixtures.
+    struct Polled {
+        transport_state: &'static str,
+        track: u32,
+        track_duration: &'static str,
+        track_uri: &'static str,
+        /// `GetPositionInfo`'s `TrackMetaData`; `None` when it answered the
+        /// NOTIFY's `CurrentTrackMetaData`.
+        track_metadata: Option<&'static str>,
+        nr_tracks: u32,
+        transport_actions: &'static str,
+    }
+
+    fn evented(notify: &str) -> AVTransportState {
+        AVTransportEvent::from_xml(notify).unwrap().into_state()
+    }
+
+    /// `GetMediaInfo` answered the NOTIFY's `AVTransportURI` and its metadata
+    /// in every fixture, so those are taken from `event`.
+    fn polled(event: &AVTransportState, p: Polled) -> AVTransportState {
+        let event_metadata = |field: &Option<String>| field.clone().unwrap_or_default();
+        from_responses(
+            GetTransportInfoResponse {
+                current_transport_state: p.transport_state.to_string(),
+                current_transport_status: "OK".to_string(),
+                current_speed: "1".to_string(),
+            },
+            Some(GetPositionInfoResponse {
+                track: p.track,
+                track_duration: p.track_duration.to_string(),
+                track_meta_data: p
+                    .track_metadata
+                    .map_or_else(|| event_metadata(&event.track_metadata), str::to_string),
+                track_uri: p.track_uri.to_string(),
+                rel_time: "0:00:00".to_string(),
+                abs_time: "NOT_IMPLEMENTED".to_string(),
+                rel_count: i32::MAX,
+                abs_count: i32::MAX,
+            }),
+            Some(GetTransportSettingsResponse {
+                play_mode: "NORMAL".to_string(),
+                rec_quality_mode: "NOT_IMPLEMENTED".to_string(),
+            }),
+            Some(GetCrossfadeModeResponse {
+                crossfade_mode: "0".to_string(),
+            }),
+            Some(GetMediaInfoResponse {
+                nr_tracks: p.nr_tracks,
+                media_duration: "NOT_IMPLEMENTED".to_string(),
+                current_uri: event_metadata(&event.av_transport_uri),
+                current_uri_meta_data: event_metadata(&event.av_transport_uri_metadata),
+                next_uri: String::new(),
+                next_uri_meta_data: String::new(),
+                play_medium: "NETWORK".to_string(),
+                record_medium: "NOT_IMPLEMENTED".to_string(),
+                write_status: "NOT_IMPLEMENTED".to_string(),
+            }),
+            Some(GetRemainingSleepTimerDurationResponse {
+                remaining_sleep_timer_duration: String::new(),
+                current_sleep_timer_generation: 0,
+            }),
+            Some(GetCurrentTransportActionsResponse {
+                actions: p.transport_actions.to_string(),
+            }),
+        )
+    }
+
+    /// `(name, evented, polled)` for each speaker.
+    fn fixtures() -> Vec<(&'static str, AVTransportState, AVTransportState)> {
+        // Bedroom playing a Spotify Connect podcast: `TrackURI` names the
+        // source and `Track` is 0, where the NOTIFY names the episode and
+        // says track 1 of 1.
+        let playing = evented(include_str!(
+            "fixtures/av_transport/spotify_connect_playing.xml"
+        ));
+        let playing_poll = polled(
+            &playing,
+            Polled {
+                transport_state: "PLAYING",
+                track: 0,
+                track_duration: "0:26:09",
+                track_uri:
+                    "x-sonos-vli:RINCON_001122AABB0301400:2,spotify:00000000000000000000000000000001",
+                track_metadata: None,
+                nr_tracks: 1,
+                transport_actions: "Set, Stop, Pause, Play, X_DLNA_SeekTime, X_DLNA_SeekTrackNr",
+            },
+        );
+        // The Roam paused on Spotify Connect: the NOTIFY's title is a single
+        // space, and `GetPositionInfo` has no metadata or duration at all.
+        let paused = evented(include_str!(
+            "fixtures/av_transport/spotify_connect_paused.xml"
+        ));
+        let paused_poll = polled(
+            &paused,
+            Polled {
+                transport_state: "PAUSED_PLAYBACK",
+                track: 1,
+                track_duration: "NOT_IMPLEMENTED",
+                track_uri:
+                    "x-sonos-vli:RINCON_001122AABB0601400:2,spotify:00000000000000000000000000000002",
+                track_metadata: Some("NOT_IMPLEMENTED"),
+                nr_tracks: 1,
+                transport_actions: "Set, Stop, Play",
+            },
+        );
+        // Basement with nothing loaded.
+        let empty = evented(include_str!("fixtures/av_transport/nothing_loaded.xml"));
+        let empty_poll = polled(
+            &empty,
+            Polled {
+                transport_state: "STOPPED",
+                track: 0,
+                track_duration: "0:00:00",
+                track_uri: "",
+                track_metadata: None,
+                nr_tracks: 0,
+                transport_actions: "Set",
+            },
+        );
+        vec![
+            ("spotify connect playing", playing, playing_poll),
+            ("spotify connect paused", paused, paused_poll),
+            ("nothing loaded", empty, empty_poll),
+        ]
+    }
+
+    fn with_key<'a>(changes: &'a [PropertyChange], key: &str) -> Vec<&'a PropertyChange> {
+        changes.iter().filter(|c| c.key() == key).collect()
+    }
+
+    #[test]
+    fn test_polled_and_evented_av_transport_decode_alike() {
+        for (name, evented, polled) in fixtures() {
+            let evented = decode_av_transport(&evented);
+            let polled = decode_av_transport(&polled);
+            for key in SHARED {
+                let from_event = with_key(&evented, key);
+                assert!(!from_event.is_empty(), "{name}: the NOTIFY gave no {key}");
+                assert_eq!(from_event, with_key(&polled, key), "{name}: {key}");
+            }
+            for change in &evented {
+                let key = change.key();
+                assert!(
+                    SHARED.contains(&key) || EVENT_ONLY.contains(&key),
+                    "{name}: {key} from a NOTIFY is neither shared nor event-only"
+                );
+            }
+            for change in &polled {
+                let key = change.key();
+                assert!(
+                    SHARED.contains(&key) || POLL_ONLY.contains(&key),
+                    "{name}: {key} from a poll is neither shared nor poll-only"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_nothing_loaded_decodes_no_track_uri() {
+        // `CurrentTrackURI` is `""`; a fetch of `CurrentTrack` reads that as
+        // no URI, so the NOTIFY must too.
+        let changes = decode_av_transport(&evented(include_str!(
+            "fixtures/av_transport/nothing_loaded.xml"
+        )));
+        let Some(PropertyChange::CurrentTrack(track)) =
+            with_key(&changes, CurrentTrack::KEY).first().copied()
+        else {
+            panic!("no CurrentTrack");
+        };
+        assert_eq!(track.uri, None);
+    }
 }
 
 #[cfg(test)]

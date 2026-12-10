@@ -363,7 +363,11 @@ to the other never passes through `0`/`0` (a silent speaker), even if the second
 the first RenderingControl NOTIFY after `watch()` carries it.
 
 `QueuePosition` gets a concrete `fetch()` for the same reason: the track number is
-`GetPositionInfo`'s `Track` and the count `GetMediaInfo`'s `NrTracks`. Both calls go to the
+`GetPositionInfo`'s `Track` and the count `GetMediaInfo`'s `NrTracks`. The number is read
+as a NOTIFY gives it (`current_track_number`): Spotify Connect answers `Track` `0` for its one
+track, where the NOTIFY says `1`. `CurrentTrack`'s fetch likewise takes its URI from the
+metadata's `<res>` (`current_track_uri`), since `TrackURI` names the Spotify Connect source
+rather than the track. Both calls go to the
 group coordinator, like a `Fetchable` AVTransport fetch. It has no `watch_or_fetch()`; it is in
 the refresh table, so a regrouped speaker fetches it again, and every AVTransport NOTIFY
 carries it.

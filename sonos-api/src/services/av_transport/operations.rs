@@ -163,6 +163,40 @@ define_operation_with_response! {
 
 impl Validate for GetPositionInfoOperationRequest {}
 
+/// `GetPositionInfo` and a NOTIFY disagree while Spotify Connect or AirPlay
+/// plays (an `x-sonos-vli:` source). These read the response the way a NOTIFY
+/// reports the same state, so a poll or a fetch matches an event.
+impl GetPositionInfoResponse {
+    /// The current track's URI, as a NOTIFY's `CurrentTrackURI` gives it.
+    ///
+    /// While Spotify Connect plays, `TrackURI` names the source
+    /// (`x-sonos-vli:...`) where the NOTIFY names the track
+    /// (`x-sonos-spotify:spotify:episode:...`). The track metadata's `<res>`
+    /// names the track in both, so this is that `<res>` when the metadata has
+    /// one, and `TrackURI` otherwise.
+    pub fn current_track_uri(&self) -> String {
+        crate::services::content_directory::DidlObject::parse_list(&self.track_meta_data)
+            .ok()
+            .and_then(|objects| objects.into_iter().next())
+            .and_then(|track| track.uri)
+            .unwrap_or_else(|| self.track_uri.clone())
+    }
+
+    /// The current track's 1-based number, as a NOTIFY's `CurrentTrack` gives
+    /// it; `nr_tracks` is `GetMediaInfo`'s `NrTracks`.
+    ///
+    /// While Spotify Connect plays, `Track` is `0` although the media has one
+    /// track and the NOTIFY says `1`. A transport with tracks is on one of
+    /// them, so `0` reads as `1` there. With no tracks it stays `0`.
+    pub fn current_track_number(&self, nr_tracks: u32) -> u32 {
+        if self.track == 0 && nr_tracks > 0 {
+            1
+        } else {
+            self.track
+        }
+    }
+}
+
 // =============================================================================
 // TRANSPORT INFO AND SETTINGS
 // =============================================================================
@@ -909,6 +943,48 @@ mod tests {
     fn test_get_position_info_builder() {
         let op = get_position_info_operation().build().unwrap();
         assert_eq!(op.action(), "GetPositionInfo");
+    }
+
+    /// Bedroom playing a Spotify Connect podcast, as `GetPositionInfo`
+    /// answered on 2026-12-09.
+    fn spotify_connect_position() -> GetPositionInfoResponse {
+        GetPositionInfoResponse {
+            track: 0,
+            track_duration: "0:26:09".to_string(),
+            track_meta_data: r#"<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1"><res duration="0:26:09">x-sonos-spotify:spotify:episode:4FSn?sid=12&amp;flags=0&amp;sn=2</res><dc:title>Episode</dc:title></item></DIDL-Lite>"#.to_string(),
+            track_uri: "x-sonos-vli:RINCON_001122AABB0301400:2,spotify:2931".to_string(),
+            rel_time: "0:00:00".to_string(),
+            abs_time: "NOT_IMPLEMENTED".to_string(),
+            rel_count: 2147483647,
+            abs_count: 2147483647,
+        }
+    }
+
+    #[test]
+    fn test_current_track_uri_names_the_track_not_the_source() {
+        assert_eq!(
+            spotify_connect_position().current_track_uri(),
+            "x-sonos-spotify:spotify:episode:4FSn?sid=12&flags=0&sn=2"
+        );
+    }
+
+    #[test]
+    fn test_current_track_uri_without_metadata_is_the_track_uri() {
+        for metadata in ["", "NOT_IMPLEMENTED"] {
+            let mut position = spotify_connect_position();
+            position.track_meta_data = metadata.to_string();
+            assert_eq!(position.current_track_uri(), position.track_uri);
+        }
+    }
+
+    #[test]
+    fn test_current_track_number_is_one_while_the_media_has_tracks() {
+        let position = spotify_connect_position();
+        assert_eq!(position.current_track_number(1), 1);
+        assert_eq!(position.current_track_number(0), 0);
+        let mut queue = position;
+        queue.track = 3;
+        assert_eq!(queue.current_track_number(224), 3);
     }
 
     #[test]
