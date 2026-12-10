@@ -217,6 +217,7 @@ pub struct Speaker {
     pub play_mode: PlayModeHandle,
     pub crossfade_mode: CrossfadeModeHandle,
     pub sleep_timer: SleepTimerHandle,        // fetched when its generation moves (§4.7)
+    pub transport_actions: TransportActionsHandle, // coordinator's; replaces get_current_transport_actions()
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -1070,7 +1071,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer |
+| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
@@ -1636,6 +1637,11 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 `test-support` it removed `from_discovered_devices` (use `from_devices_offline`), made
 `state_manager_weak` and `from_devices_offline_with_topology` private to this crate's tests, and
 narrowed the `sonos_discovery` re-export to `Device`.
+
+0.15 removed `Speaker::get_current_transport_actions()` and the
+`GetCurrentTransportActionsResponse` re-export. Use `speaker.transport_actions.fetch()`, which
+returns a parsed `TransportActions` and asks the group coordinator: the old method asked the
+speaker itself, and a group member answers `"Stop, Play"` whatever its group can do.
 
 ### 13.3 Version
 

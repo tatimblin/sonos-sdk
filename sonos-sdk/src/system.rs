@@ -480,7 +480,7 @@ impl SonosSystem {
 
     /// Create a test SonosSystem with speakers AND group topology.
     ///
-    /// Each speaker gets a standalone group (coordinator = self, members = [self]).
+    /// Each speaker gets a standalone group (coordinator = self, members = `[self]`).
     /// This makes `system.groups()` and `system.group("name")` work in tests.
     ///
     /// # Example

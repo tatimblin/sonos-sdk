@@ -206,6 +206,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `playback_state` | `PlaybackState` | Playing/Paused/Stopped/Transitioning |
 | `position` | `Position` | Current position and duration, in milliseconds |
 | `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) |
+| `transport_actions` | `TransportActions` | Actions the source allows: `can_play()`, `can_pause()`, `can_next()`, `can_previous()`, `can_seek_time()`... |
 
 ### Grouping (ZoneGroupTopology)
 | Property | Type | Description |

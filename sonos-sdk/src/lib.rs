@@ -62,6 +62,7 @@
 //! - `play_mode` - Repeat / shuffle mode
 //! - `crossfade_mode` - Crossfade between tracks
 //! - `sleep_timer` - Sleep timer state (fetched when an event says it changed)
+//! - `transport_actions` - Which transport actions (play, pause, next...) the source allows
 //! - `group_membership` - Group id and whether this speaker coordinates it
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //!
@@ -104,10 +105,9 @@ pub use property::{
 // Re-export response types for action methods
 pub use sonos_api::services::av_transport::{
     AddURIToQueueResponse, BecomeCoordinatorOfStandaloneGroupResponse, CreateSavedQueueResponse,
-    GetCrossfadeModeResponse, GetCurrentTransportActionsResponse, GetDeviceCapabilitiesResponse,
-    GetMediaInfoResponse, GetRemainingSleepTimerDurationResponse,
-    GetRunningAlarmPropertiesResponse, GetTransportSettingsResponse,
-    RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
+    GetCrossfadeModeResponse, GetDeviceCapabilitiesResponse, GetMediaInfoResponse,
+    GetRemainingSleepTimerDurationResponse, GetRunningAlarmPropertiesResponse,
+    GetTransportSettingsResponse, RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
 };
 pub use sonos_api::services::group_rendering_control::SetRelativeGroupVolumeResponse;
 pub use sonos_api::services::rendering_control::SetRelativeVolumeResponse;
@@ -129,7 +129,8 @@ pub use sonos_state::{
     CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness,
     MusicSurroundLevel, Mute, NightMode, PlaybackSource, PlaybackState, PropertyChange,
     RawVariable, SatelliteRole, SleepTimer, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, Treble, Volume, WriteOutcome, WriteStamp,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, Volume, WriteOutcome,
+    WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

@@ -21,12 +21,13 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `play_mode` | `PlayMode` | `Normal`, `RepeatAll`, `RepeatOne`, `ShuffleNoRepeat`, `Shuffle`, `ShuffleRepeatOne`; plus `.is_shuffle()`, `.is_repeat()` |
 | `crossfade_mode` | `CrossfadeMode(bool)` | `.is_enabled() -> bool` |
 | `sleep_timer` | `SleepTimer` | `.remaining_ms: Option<u64>`, `.is_active()` — a snapshot, see below |
+| `transport_actions` | `TransportActions` | `.can_play()`, `.can_pause()`, `.can_stop()`, `.can_next()`, `.can_previous()`, `.can_seek_time()`, `.can_seek_track()`, `.can_set()`; `.contains(&str)` for any other action |
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
-`Display` (except `PlayMode`, which displays as its UPnP string), so format them
+`Display` (except `PlayMode` and `TransportActions`, which display as their UPnP strings), so format them
 with `{:?}` or unwrap them with the accessor above.
 
 The device reports only that a sleep timer was set, changed or cancelled, not
