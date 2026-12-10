@@ -354,7 +354,8 @@ pages `Browse` of `Q:0` 100 tracks at a time (live: 229 tracks took three reques
 0.75 s), on the group coordinator, since a member's own `Q:0` is not the group's. It is in
 both refresh tables: a new watch reads it, a regrouped speaker reads it again, and a moved
 Queue `UpdateID` on the coordinator reads it again. It has no `watch_or_fetch()` and no
-`set()`; the AVTransport queue operations edit the queue.
+`set()`. The AVTransport queue methods on `Speaker` edit the queue of the speaker they are
+called on, so they edit the group's queue only on the coordinator.
 
 `GroupVolumeChangeable`, `ValidPlayModes`, `NextTrack` and `MicEnabled` have no `fetch()` at all
 (explained at `src/property/handles.rs`): no action returns them, so the value only ever arrives

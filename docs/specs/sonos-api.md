@@ -170,7 +170,7 @@ src/
 ```
 
 Every service directory has the same four-file shape: `mod.rs`, `operations.rs`, `events.rs`,
-`state.rs`. There are exactly ten of them. `content_directory` adds a fifth, `didl.rs`.
+`state.rs`. There are exactly eleven of them. `content_directory` adds a fifth, `didl.rs`.
 
 | Module | Responsibility | Visibility |
 |--------|---------------|------------|
@@ -1385,7 +1385,6 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 | HTControl | Sonos-specific service for a home-theater speaker's optical input and IR remote; only soundbars and the Amp serve it |
 | ContentDirectory | UPnP media-server service; on Sonos it serves the queue (`Q:0`), Sonos favorites (`FV:2`) and Sonos playlists (`SQ:`) as containers read with `Browse` |
 | AudioIn | Sonos-specific service for a speaker's analog line-in; only speakers with a line-in jack serve it |
-| Queue | Sonos-specific service whose events carry each queue's version (`UpdateID`); the group coordinator's `Q:0` is the queue the group plays |
 | Queue | Sonos-specific service whose events carry each queue's version (`UpdateID`); the group coordinator's `Q:0` is the queue the group plays |
 
 ### B. References

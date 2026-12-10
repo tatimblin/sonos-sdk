@@ -53,11 +53,11 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 23. Polls `GetLineInLevel`. No action returns `LineInConnected`, so `LineInConnected` has no fetch and polls as `None`
 24. `line_in_connected` (`LineInConnected`, get and watch) and `line_in_level` (`LeftLineInLevel`/`RightLineInLevel`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model has a line-in (`serves_audio_in` in `sonos-sdk/src/speaker.rs`: Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300). `AudioInputName` and `Icon` reach consumers only as diagnostics. `Playing` is in the service description but no speaker has been seen to send it, so it is not modelled
 25. Read-only: no `SetLineInLevel` or input-name setter yet
-26. `Service::Queue` (per-coordinator: a group plays its coordinator's queue), `QueueEvent`/`QueueState` (the `UpdateID` of `QueueID` 0, the queue the transport plays) and no operations: ContentDirectory `Browse` of `Q:0` reads the tracks, and the AVTransport queue operations edit them. `Curated`, `QueueOwnerID` and `QueueID` 1 reach consumers only as diagnostics. Satellites do not serve Queue
+26. `Service::Queue` (per-coordinator: a group plays its coordinator's queue), `QueueEvent`/`QueueState` (the `UpdateID` of `QueueID` 0, the queue the transport plays) and no operations: ContentDirectory `Browse` of `Q:0` reads the tracks, and the AVTransport queue operations, sent to the coordinator, edit them. `Curated`, `QueueOwnerID` and `QueueID` 1 reach consumers only as diagnostics. Satellites do not serve Queue
 27. Polls a one-object ContentDirectory `Browse` of `Q:0`, whose `UpdateID` is the one Queue events carry
 28. `Queue` and `QueueItem` (coordinator-owned, in `COORDINATOR_OWNED`): events never carry the tracks; a moved Queue `UpdateID` on the coordinator reads them again with `Browse` of `Q:0` (`Trigger::Counter`). A member's own `Q:0` is not the group's (live: 0 tracks, or a stale copy), so its Queue events are held like any per-coordinator event
 29. `speaker.queue` (get, fetch, watch); `fetch()` pages `Browse` of `Q:0` on the coordinator, so it is not `Fetchable`. A new watch reads the queue (`REFRESHED_ON_WATCH`)
-30. Queue edits are `Speaker` methods over AVTransport (`add_uri_to_queue`, `remove_track_from_queue`, `remove_all_tracks_from_queue`, ...); the Queue service's own actions are not added
+30. Queue edits are `Speaker` methods over AVTransport (`add_uri_to_queue`, `remove_track_from_queue`, `remove_all_tracks_from_queue`, ...). They run on the speaker they are called on, so they edit the group's queue only when called on the coordinator; a track's object ID is `Q:0/<position>`. The Queue service's own actions are not added
 
 ### Unstarted Services
 
