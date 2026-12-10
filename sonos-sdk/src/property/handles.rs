@@ -946,8 +946,9 @@ fn balance_write_order(value: Balance) -> [(&'static str, u8); 2] {
 
 use sonos_api::services::{
     av_transport::{
-        self, GetCrossfadeModeOperation, GetCrossfadeModeResponse, GetPositionInfoOperation,
-        GetPositionInfoResponse, GetRemainingSleepTimerDurationOperation,
+        self, GetCrossfadeModeOperation, GetCrossfadeModeResponse,
+        GetCurrentTransportActionsOperation, GetCurrentTransportActionsResponse,
+        GetPositionInfoOperation, GetPositionInfoResponse, GetRemainingSleepTimerDurationOperation,
         GetRemainingSleepTimerDurationResponse, GetTransportInfoOperation,
         GetTransportInfoResponse, GetTransportSettingsOperation, GetTransportSettingsResponse,
     },
@@ -970,7 +971,7 @@ use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
     PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, Treble, Volume,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, Volume,
 };
 
 // ============================================================================
@@ -1163,6 +1164,20 @@ impl Fetchable for SleepTimer {
 
     fn from_response(response: GetRemainingSleepTimerDurationResponse) -> Self {
         SleepTimer::from_duration_str(&response.remaining_sleep_timer_duration)
+    }
+}
+
+impl Fetchable for TransportActions {
+    type Operation = GetCurrentTransportActionsOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        av_transport::get_current_transport_actions_operation()
+            .build()
+            .map_err(|e| build_error("GetCurrentTransportActions", e))
+    }
+
+    fn from_response(response: GetCurrentTransportActionsResponse) -> Self {
+        TransportActions::from_upnp(&response.actions)
     }
 }
 
@@ -1438,6 +1453,9 @@ pub type CrossfadeModeHandle = PropertyHandle<CrossfadeMode>;
 
 /// Handle for sleep timer state (fetched whenever an event says it changed)
 pub type SleepTimerHandle = PropertyHandle<SleepTimer>;
+
+/// Handle for the transport actions the current source allows
+pub type TransportActionsHandle = PropertyHandle<TransportActions>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;
@@ -2437,6 +2455,16 @@ mod tests {
         assert_fetchable::<PlayMode>();
         assert_fetchable::<CrossfadeMode>();
         assert_fetchable::<SleepTimer>();
+        assert_fetchable::<TransportActions>();
+    }
+
+    #[test]
+    fn test_transport_actions_from_response() {
+        let response = GetCurrentTransportActionsResponse {
+            actions: "Set, Stop, Pause, Play, Next".to_string(),
+        };
+        let actions = TransportActions::from_response(response);
+        assert!(actions.can_pause() && actions.can_next() && !actions.can_previous());
     }
 
     #[test]

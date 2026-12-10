@@ -29,6 +29,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `PlayMode` | `play_mode` | AVTransport | `speaker.play_mode` | yes (`GetTransportSettings`) | yes |
 | `CrossfadeMode` | `crossfade_mode` | AVTransport | `speaker.crossfade_mode` | yes (`GetCrossfadeMode`) | yes |
 | `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | yes (fetched when `SleepTimerGeneration` moves) |
+| `TransportActions` | `transport_actions` | AVTransport | `speaker.transport_actions` | yes (`GetCurrentTransportActions`) | yes |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |

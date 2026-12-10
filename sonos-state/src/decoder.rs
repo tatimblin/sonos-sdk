@@ -20,7 +20,7 @@ use crate::property::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
     PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, Treble, Volume,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -96,6 +96,7 @@ pub enum PropertyChange {
     PlayMode(PlayMode),
     CrossfadeMode(CrossfadeMode),
     SleepTimer(SleepTimer),
+    TransportActions(TransportActions),
     GroupMembership(GroupMembership),
     Battery(Battery),
     GroupVolume(GroupVolume),
@@ -144,6 +145,7 @@ impl PropertyChange {
             PropertyChange::PlayMode(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::CrossfadeMode(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SleepTimer(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::TransportActions(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
@@ -213,6 +215,7 @@ impl PropertyChange {
             PropertyChange::PlayMode(_) => PlayMode::KEY,
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::KEY,
             PropertyChange::SleepTimer(_) => SleepTimer::KEY,
+            PropertyChange::TransportActions(_) => TransportActions::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
@@ -247,6 +250,7 @@ impl PropertyChange {
             PropertyChange::PlayMode(_) => PlayMode::SCOPE,
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::SCOPE,
             PropertyChange::SleepTimer(_) => SleepTimer::SCOPE,
+            PropertyChange::TransportActions(_) => TransportActions::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
@@ -281,6 +285,7 @@ impl PropertyChange {
             PropertyChange::PlayMode(_) => PlayMode::SERVICE,
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::SERVICE,
             PropertyChange::SleepTimer(_) => SleepTimer::SERVICE,
+            PropertyChange::TransportActions(_) => TransportActions::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
@@ -496,6 +501,13 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
     // generation moves (`REFRESH_TRIGGERS`).
     if event.sleep_timer_generation == Some(0) {
         changes.push(PropertyChange::SleepTimer(SleepTimer::off()));
+    }
+
+    // TransportActions: only present when it changed, so every one counts.
+    if let Some(actions) = &event.current_transport_actions {
+        changes.push(PropertyChange::TransportActions(
+            TransportActions::from_upnp(actions),
+        ));
     }
 
     changes
@@ -1222,6 +1234,22 @@ mod tests {
             matches!(
                 changes.as_slice(),
                 [PropertyChange::CrossfadeMode(CrossfadeMode(true))]
+            ),
+            "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_transport_actions() {
+        let mut event = AVTransportState::default();
+        event.current_transport_actions = Some("Set, Stop, Play".to_string());
+
+        let changes = decode_av_transport(&event);
+        assert!(
+            matches!(
+                changes.as_slice(),
+                [PropertyChange::TransportActions(actions)]
+                    if actions.can_play() && !actions.can_pause()
             ),
             "got {changes:?}"
         );
