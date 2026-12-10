@@ -78,14 +78,6 @@ impl GroupChangeResult {
 pub struct Group {
     /// Unique group identifier
     pub id: GroupId,
-    /// The coordinator's speaker ID when this handle was made.
-    ///
-    /// A snapshot: Sonos keeps a group's id when coordination moves to another
-    /// member, so this can name a former coordinator. [`Self::coordinator`],
-    /// [`Self::is_coordinator`] and every action resolve the coordinator the
-    /// store names for [`Self::id`] now, and fall back to this one only when
-    /// the store does not know the group.
-    pub coordinator_id: SpeakerId,
     /// The members when this handle was made, for when the store does not
     /// know the group. Read the members now with [`Self::member_ids`].
     fallback_member_ids: Vec<SpeakerId>,
@@ -126,7 +118,7 @@ impl Group {
         let coordinator_ip = state_manager.get_speaker_ip(&info.coordinator_id)?;
         let group_context = GroupContext::new(
             info.id.clone(),
-            info.coordinator_id.clone(),
+            info.coordinator_id,
             coordinator_ip,
             Arc::clone(&state_manager),
             api_client.clone(),
@@ -134,7 +126,6 @@ impl Group {
 
         Some(Self {
             id: info.id,
-            coordinator_id: info.coordinator_id,
             fallback_member_ids: info.member_ids,
             volume: GroupPropertyHandle::new(Arc::clone(&group_context)),
             mute: GroupPropertyHandle::new(Arc::clone(&group_context)),
@@ -146,10 +137,30 @@ impl Group {
         })
     }
 
+    /// The ID of the group's coordinator now
+    ///
+    /// Sonos keeps a group's id when coordination moves to another member, so
+    /// this reads the coordinator the store names for [`Self::id`]. Falls back
+    /// to the coordinator when the handle was made only when the store does
+    /// not know the group.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// for member in group.members() {
+    ///     if member.id == group.coordinator_id() {
+    ///         println!("{} leads the group", member.name);
+    ///     }
+    /// }
+    /// ```
+    pub fn coordinator_id(&self) -> SpeakerId {
+        self.context.current_coordinator().0
+    }
+
     /// Get the coordinator speaker
     ///
-    /// Returns the Speaker handle for the group's coordinator now, which can
-    /// differ from [`Self::coordinator_id`] after coordination moved.
+    /// Returns the Speaker handle for the group's coordinator now (see
+    /// [`Self::coordinator_id`]).
     /// Returns `None` if the coordinator speaker is not found in state.
     ///
     /// # Example
@@ -162,7 +173,7 @@ impl Group {
     /// }
     /// ```
     pub fn coordinator(&self) -> Option<Speaker> {
-        let (coordinator_id, _) = self.context.current_coordinator();
+        let coordinator_id = self.coordinator_id();
         let info = self.state_manager.speaker_info(&coordinator_id)?;
         Some(Speaker::new(
             coordinator_id,
@@ -264,7 +275,7 @@ impl Group {
     /// }
     /// ```
     pub fn is_coordinator(&self, speaker_id: &SpeakerId) -> bool {
-        self.context.current_coordinator().0 == *speaker_id
+        self.coordinator_id() == *speaker_id
     }
 
     /// Get the number of members in this group now
@@ -319,7 +330,7 @@ impl Group {
     /// naming the group's coordinator now, to join the coordinator's audio stream. This is the standard Sonos grouping mechanism.
     /// After calling this, re-fetch groups via `system.groups()` to see updated membership.
     pub fn add_speaker(&self, speaker: &Speaker) -> Result<(), SdkError> {
-        let (coordinator_id, _) = self.context.current_coordinator();
+        let coordinator_id = self.coordinator_id();
         if speaker.id == coordinator_id {
             return Err(SdkError::InvalidOperation(
                 "Cannot add coordinator to its own group".to_string(),
@@ -460,7 +471,7 @@ mod tests {
         let group = Group::from_info(group_info, state_manager, api_client).unwrap();
 
         assert_eq!(group.id.as_str(), "RINCON_111:1");
-        assert_eq!(group.coordinator_id.as_str(), "RINCON_111");
+        assert_eq!(group.coordinator_id().as_str(), "RINCON_111");
         assert_eq!(group.member_ids().len(), 1);
     }
 
@@ -745,7 +756,7 @@ mod tests {
             speakers: vec![],
             groups: vec![GroupInfo::new(
                 group.id.clone(),
-                group.coordinator_id.clone(),
+                group.coordinator_id(),
                 group.member_ids(),
             )],
         });
@@ -794,9 +805,10 @@ mod tests {
     fn test_coordinator_follows_the_store_after_coordination_moves() {
         let (group, kitchen) = group_after_coordination_moved_to_kitchen();
 
+        assert_eq!(group.coordinator_id(), kitchen.id);
         assert_eq!(group.coordinator().unwrap().id, kitchen.id);
         assert!(group.is_coordinator(&kitchen.id));
-        assert!(!group.is_coordinator(&group.coordinator_id));
+        assert!(!group.is_coordinator(&SpeakerId::new("RINCON_111")));
     }
 
     #[test]

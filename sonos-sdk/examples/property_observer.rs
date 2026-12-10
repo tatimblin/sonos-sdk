@@ -414,7 +414,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Group-scoped events arrive keyed on the coordinator's speaker_id,
             // so the same payload also updates that group's row.
             for group in system.groups() {
-                if group.coordinator_id.as_str() == sid {
+                if group.coordinator_id().as_str() == sid {
                     let group_key = format!("group:{}|{}", group.id.as_str(), event.property_key());
                     if let Some(obs) = observations.get_mut(&group_key) {
                         obs.update(new_value.clone());

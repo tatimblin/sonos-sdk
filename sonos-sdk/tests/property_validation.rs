@@ -714,7 +714,7 @@ fn test_group_properties() -> Result<(), Box<dyn std::error::Error>> {
             // Group events arrive on the coordinator speaker
             let event = wait_for_property_event(
                 &iter,
-                &group.coordinator_id,
+                &group.coordinator_id(),
                 "group_volume",
                 event_timeout,
             );
@@ -729,7 +729,7 @@ fn test_group_properties() -> Result<(), Box<dyn std::error::Error>> {
             group.set_volume(original)?;
             let _ = wait_for_property_event(
                 &iter,
-                &group.coordinator_id,
+                &group.coordinator_id(),
                 "group_volume",
                 Duration::from_secs(2),
             );
@@ -751,8 +751,12 @@ fn test_group_properties() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("  Setting group mute: {} -> {}", original, !original);
             group.set_mute(!original)?;
 
-            let event =
-                wait_for_property_event(&iter, &group.coordinator_id, "group_mute", event_timeout);
+            let event = wait_for_property_event(
+                &iter,
+                &group.coordinator_id(),
+                "group_mute",
+                event_timeout,
+            );
 
             if event.is_some() {
                 eprintln!("  GroupMute event received");
@@ -764,7 +768,7 @@ fn test_group_properties() -> Result<(), Box<dyn std::error::Error>> {
             group.set_mute(original)?;
             let _ = wait_for_property_event(
                 &iter,
-                &group.coordinator_id,
+                &group.coordinator_id(),
                 "group_mute",
                 Duration::from_secs(2),
             );
