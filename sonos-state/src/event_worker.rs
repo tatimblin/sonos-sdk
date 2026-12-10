@@ -16,7 +16,7 @@ use sonos_events::{EnrichedEvent, EventData, EventSource};
 use sonos_api::services::content_directory::ContentDirectoryState;
 use sonos_api::{Service, ServiceScope};
 
-use crate::coordinator_watch::CoordinatorWatches;
+use crate::coordinator_watch::{CoordinatorWatches, GroupValues, NewlyTold};
 use crate::decoder::{decode_event, decode_topology_event, PropertyChange, TopologyChanges};
 use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
@@ -138,10 +138,14 @@ fn run_event_loop<I>(
                 return;
             }
             emit_diagnostics(&event, &mut last_raw, watched, fanout, ip_to_speaker);
+            let topology = matches!(event.event_data, EventData::ZoneGroupTopology(_));
+            let group_values = topology.then(|| coordinator_watches.group_values(store));
             let stale = handle_event(&event, store, watched, fanout, ip_to_speaker, deliveries);
-            if matches!(event.event_data, EventData::ZoneGroupTopology(_)) {
+            if let Some(group_values) = group_values {
                 // After the store has the new groups, and with no lock held.
-                coordinator_watches.retarget(store);
+                let newly_told = coordinator_watches.retarget(store);
+                let stamp = WriteStamp::observed_at(ChangeSource::Event, event.observed_at);
+                tell_moved_group_watches(store, fanout, &group_values, newly_told, stamp);
             }
             if let Some(refresh) = refresh.get() {
                 for (speaker_id, key) in stale {
@@ -166,6 +170,41 @@ fn run_event_loop<I>(
                      dropped and this is a bug that needs fixing"
                 );
             }
+        }
+    }
+}
+
+/// Tell each group watch that moved to its group's new coordinator the
+/// group's values that differ from what it was told before the topology
+/// change, on the pair it holds now.
+///
+/// A topology change that moves coordination within a group keeps the group
+/// id, and writes values such as the group's name. It emits them on the new
+/// coordinator's pair before the watch moves there, so they reach nobody.
+/// A value the group no longer has is told when one arrives, by the new
+/// coordinator's subscription.
+fn tell_moved_group_watches(
+    store: &RwLock<StateStore>,
+    fanout: &EventFanout,
+    told_before: &GroupValues,
+    newly_told: Vec<NewlyTold>,
+    stamp: WriteStamp,
+) {
+    for NewlyTold {
+        told,
+        group_id,
+        key,
+    } in newly_told
+    {
+        let Some(now) = store.read().group_change(&group_id, key) else {
+            continue;
+        };
+        if told_before.get(&(group_id, key)) != Some(&now) {
+            tracing::debug!(
+                "{key} of a group now coordinated by {} told on its new pair",
+                told.as_str()
+            );
+            fanout.send(ChangeEvent::new(told, now, stamp));
         }
     }
 }
@@ -4030,6 +4069,27 @@ mod tests {
         );
     }
 
+    /// A speaker's own values, such as its volume, are still its own in a
+    /// group: joining neither tells its watchers the coordinator's nor drops
+    /// its copy.
+    #[test]
+    fn test_a_speaker_joining_a_group_keeps_its_own_values() {
+        let group = Regrouping::new();
+        let stamp = WriteStamp::now(ChangeSource::Event);
+        group.store.write().set(&group.roam, Volume(20), stamp);
+        group.store.write().set(&group.basement, Volume(10), stamp);
+        retain_direct_watch(&group.watched, &group.basement, Volume::KEY);
+        let events = group.fanout.subscribe().1;
+
+        group.run(topology(true));
+
+        assert_eq!(told(&events), vec![]);
+        assert_eq!(
+            group.store.read().get_resolved::<Volume>(&group.basement),
+            Some(Volume(10))
+        );
+    }
+
     /// Every topology NOTIFY repeats the whole household, so one that changes
     /// no coordinator tells nobody anything.
     #[test]
@@ -4551,17 +4611,99 @@ mod tests {
         /// A watch of the Roam's group's `GroupVolume` through the same
         /// event manager, taken while the Roam coordinates it.
         fn watch_roam_group_volume(&self, group: &Regrouping) -> crate::CoordinatorWatch {
+            self.watch_roam_group(
+                group,
+                crate::property::GroupVolume::KEY,
+                Service::GroupRenderingControl,
+            )
+        }
+
+        /// A watch of the Roam's group's `key`, taken while the Roam
+        /// coordinates it.
+        fn watch_roam_group(
+            &self,
+            group: &Regrouping,
+            key: &'static str,
+            service: Service,
+        ) -> crate::CoordinatorWatch {
             self.watches
                 .acquire_group(
                     &group.store,
                     &group.watched,
                     &GroupId::new("RINCON_ROAM:1"),
                     (&group.roam, ROAM_IP.parse().unwrap()),
-                    crate::property::GroupVolume::KEY,
-                    Service::GroupRenderingControl,
+                    key,
+                    service,
                 )
                 .unwrap()
         }
+
+        fn watch_roam_group_name(&self, group: &Regrouping) -> crate::CoordinatorWatch {
+            self.watch_roam_group(group, GroupName::KEY, Service::ZoneGroupTopology)
+        }
+    }
+
+    /// Delegating coordination keeps the group id but renames the group
+    /// after its new coordinator. The name is written, and emitted on the
+    /// new coordinator, before the watch moves to that pair, so its watcher
+    /// used to be told nothing while `get()` read the new name.
+    #[test]
+    fn test_a_group_watch_is_told_its_groups_new_name_when_coordination_moves() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let manager = group.watch_basement();
+        let _name = manager.watch_roam_group_name(&group);
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(led_by_basement(), &manager);
+
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.basement.clone(),
+                PropertyChange::GroupName(GroupName::new("RINCON_BASEMENT + 1"))
+            )]
+        );
+    }
+
+    /// Two watches of one group move to the same pair; its watchers are told
+    /// the new name once.
+    #[test]
+    fn test_two_watches_of_a_groups_name_are_told_once_when_coordination_moves() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let manager = group.watch_basement();
+        let _name = manager.watch_roam_group_name(&group);
+        let _again = manager.watch_roam_group_name(&group);
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(led_by_basement(), &manager);
+
+        assert_eq!(told(&events).len(), 1);
+    }
+
+    /// The group's volume is kept when only its coordinator changes, and its
+    /// watcher has already been told it: moving tells it nothing again.
+    #[test]
+    fn test_a_group_watch_is_not_told_an_unchanged_value_when_coordination_moves() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let manager = group.watch_basement();
+        let _volume = manager.watch_roam_group_volume(&group);
+        group.deliver(group_volume_from(ROAM_IP, 30), &manager);
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(led_by_basement(), &manager);
+
+        assert_eq!(told(&events), vec![]);
+        assert_eq!(
+            group
+                .store
+                .read()
+                .get_group::<crate::property::GroupVolume>(&GroupId::new("RINCON_ROAM:1")),
+            Some(crate::property::GroupVolume(30)),
+            "the value is still there to be told"
+        );
     }
 
     /// A group keeps its id when coordination moves to another member. Its

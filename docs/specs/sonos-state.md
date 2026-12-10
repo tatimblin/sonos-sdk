@@ -329,8 +329,12 @@ drops the value so the next one recorded counts as moved again.
 pub(crate) struct PropertyBag {
     values: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
     stamps: HashMap<TypeId, WriteStamp>,
+    keyed: HashMap<&'static str, Keyed>, // type_id, to_change, coordinator_owned
 }
 ```
+
+`keyed` lets the event worker read a stored value back by property key as a `PropertyChange`
+(`resolved_coordinator_owned`, `group_change`) without naming its type.
 
 **Purpose**: heterogeneous storage keyed by `TypeId::of::<P>()`, so adding a property type
 requires no change to the store. The parallel `stamps` map records when each value was
@@ -709,7 +713,7 @@ changes. `apply_topology_changes` compares each listed speaker's `resolve_coordi
 and after the rebuild, and for every speaker that flipped it calls
 `StateStore::forget_coordinator_values` and forgets the counters of every `REFRESH_TRIGGERS`
 row members read from their coordinator. The speaker's own copy of every coordinator-owned
-value (the `PropertyBag` records which of its types `reads_coordinator`) is dropped, its write stamps
+value (the `PropertyBag` records, per key, whether its type `reads_coordinator`) is dropped, its write stamps
 are kept so an older write cannot bring a value back, and no `ChangeEvent` is emitted for the
 drop. Without this a speaker that left a group read its own copy again, which still held what
 it had when it joined, because the gate dropped its own events in between.
@@ -861,6 +865,21 @@ subscription. Sonos gives a re-formed group a new id, so in practice it stays in
 coordinator its `Group` snapshot named, so after a delegation its subscription stayed on a
 member whose events the gate drops, and the group's events, emitted on the new coordinator,
 were not watched.
+
+**Telling a moved group watch.** The topology event that moves coordination is also the one
+that writes the group's new values, such as `GroupName` (named after the new coordinator), and
+`apply_topology_changes` emits them on the new coordinator's pair before `retarget` makes that
+pair watched, so they reached nobody while `get()` read them. So before `handle_event`,
+`run_event_loop` takes `CoordinatorWatches::group_values`: each group watch's stored value for
+its key (`StateStore::group_change`, read through the `PropertyBag`'s per-key converter). That is
+what its watchers were last told, since a group's values are emitted on its watch's pair as they
+change. `retarget` returns the pairs that group watches made watched by moving (`NewlyTold`;
+a pair something else already watched was told by the topology event itself, and two watches of
+one group report it once). `tell_moved_group_watches` then emits, on each, the group's value
+now where it differs from that snapshot. A value the group keeps across the move (its volume,
+when only the coordinator changed) is not told again; a value the group no longer has (its bag
+is dropped when its members change) is told when the new coordinator's subscription sends it.
+`StateManager::initialize` discards what `retarget` returns: adding a group keeps its values.
 
 The returned `WatchHandle` holds the guard and *reads through* `get_property()` on each access
 rather than capturing a value — see [sonos-sdk.md](sonos-sdk.md) §4.3. Reads therefore go through

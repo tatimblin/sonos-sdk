@@ -1029,7 +1029,9 @@ Group handles (`GroupPropertyHandle`) follow their group id the same way: `watch
 `StateManager::acquire_group_watch()`, whose `CoordinatorWatch` leases the subscription of
 the group's coordinator now and holds that coordinator's `(id, key)` pair, where group
 `ChangeEvent`s are emitted. When coordination moves to another member under the same group id
-(a delegation, or the coordinator leaving a group that carries on), the state layer moves both.
+(a delegation, or the coordinator leaving a group that carries on), the state layer moves both,
+and tells the watch, on its new pair, each group value that changed in that move (the group's
+name, which follows its coordinator).
 `fetch()`, `set()` and `is_watched()` also ask the store for the group's coordinator now,
 falling back to the one the handle was made with when the store does not know the group. So
 do `Group`'s `coordinator()`, `is_coordinator()`, lifecycle and volume methods (see the

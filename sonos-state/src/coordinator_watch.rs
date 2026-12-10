@@ -41,7 +41,10 @@
 //! coordination is delegated, or when the coordinator leaves a group that
 //! carries on. A group's values are emitted on its coordinator, so this watch
 //! holds the coordinator's `(id, key)` in the watched set and moves it with
-//! the lease. Its topology lease is on the coordinator too. A watch whose
+//! the lease. The topology event that moves it emits the group's new values
+//! before the pair is watched, so [`CoordinatorWatches::retarget`] returns
+//! the pairs it made watched, for the event worker to tell what changed.
+//! Its topology lease is on the coordinator too. A watch whose
 //! group id is gone has nothing to follow, since nothing writes that group's
 //! values any more. It lets go of everything it holds: its coordinator's
 //! `(id, key)`, which that speaker's new group would otherwise emit
@@ -50,6 +53,7 @@
 //! inert until it is dropped, or until a topology event names the group id
 //! again and it takes them back.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock, Weak};
@@ -58,8 +62,11 @@ use parking_lot::{Mutex, RwLock};
 use sonos_api::Service;
 use sonos_events::{EventManagerError, SonosEventManager, WatchGuard};
 
+use crate::decoder::PropertyChange;
 use crate::model::{GroupId, SpeakerId};
-use crate::state::{release_direct_watch, retain_direct_watch, StateStore, WatchCounts};
+use crate::state::{
+    is_pair_watched, release_direct_watch, retain_direct_watch, StateStore, WatchCounts,
+};
 
 /// The watched-set key the topology leases register under. No property
 /// has it, so the pair it marks emits nothing.
@@ -199,12 +206,35 @@ impl CoordinatorWatches {
         Ok(CoordinatorWatch(routed))
     }
 
+    /// What each group watch's group stores for its key now. Taken before a
+    /// topology change, it is what those watchers were last told: a group's
+    /// values are emitted as they change, on the pair its watches hold.
+    pub(crate) fn group_values(&self, store: &RwLock<StateStore>) -> GroupValues {
+        let watches = self.watches.lock();
+        let store = store.read();
+        watches
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter_map(|routed| {
+                let Anchor::Group(group_id) = &routed.anchor else {
+                    return None;
+                };
+                let value = store.group_change(group_id, routed.key)?;
+                Some(((group_id.clone(), routed.key), value))
+            })
+            .collect()
+    }
+
     /// Move every watch whose speaker's or group's coordinator is no longer
     /// the one it holds a lease on, and every topology lease whose speaker's
     /// IP changed. Called after the topology changes, with no lock held.
-    pub(crate) fn retarget(&self, store: &RwLock<StateStore>) {
+    ///
+    /// Returns the pairs that group watches made watched by moving: anything
+    /// the topology change emitted on them reached nobody.
+    pub(crate) fn retarget(&self, store: &RwLock<StateStore>) -> Vec<NewlyTold> {
+        let mut newly_told = Vec::new();
         let Ok(manager) = self.manager() else {
-            return;
+            return newly_told;
         };
         let mut watches = self.watches.lock();
         watches.retain(|watch| watch.strong_count() > 0);
@@ -234,9 +264,29 @@ impl CoordinatorWatches {
             let (target_id, target_ip) = at.target;
             let target = (target_key(routed.service), routed.service);
             routed.move_lease(&routed.target, &manager, target_id, target_ip, target);
-            routed.move_told();
+            if let (Some(told), Anchor::Group(group_id)) = (routed.move_told(), &routed.anchor) {
+                newly_told.push(NewlyTold {
+                    told,
+                    group_id: group_id.clone(),
+                    key: routed.key,
+                });
+            }
         }
+        newly_told
     }
+}
+
+/// What [`CoordinatorWatches::group_values`] returns: each watched group's
+/// stored value per key, absent where it has none.
+pub(crate) type GroupValues = HashMap<(GroupId, &'static str), PropertyChange>;
+
+/// A pair a group watch made watched when it moved to its group's new
+/// coordinator.
+pub(crate) struct NewlyTold {
+    /// The new coordinator, on which the group's values are emitted.
+    pub(crate) told: SpeakerId,
+    pub(crate) group_id: GroupId,
+    pub(crate) key: &'static str,
 }
 
 /// What a watch follows.
@@ -389,19 +439,20 @@ impl Routed {
 
     /// Hold the pair the watchers are told about now, then release the one
     /// held before. Only a group watch's pair moves: with its coordinator.
-    fn move_told(&self) {
+    /// Returns the new pair's speaker if nothing watched that pair before.
+    fn move_told(&self) -> Option<SpeakerId> {
         let target = self.target.lock();
-        let Some(target) = target.as_ref() else {
-            return;
-        };
-        let now = self.anchor.told(&target.id);
+        let now = self.anchor.told(&target.as_ref()?.id);
         let mut told = self.told.lock();
-        if told.as_ref() != Some(now) {
-            retain_direct_watch(&self.watched, now, self.key);
-            if let Some(old) = told.replace(now.clone()) {
-                release_direct_watch(&self.watched, &old, self.key);
-            }
+        if told.as_ref() == Some(now) {
+            return None;
         }
+        let was_watched = is_pair_watched(&self.watched.read(), now, self.key);
+        retain_direct_watch(&self.watched, now, self.key);
+        if let Some(old) = told.replace(now.clone()) {
+            release_direct_watch(&self.watched, &old, self.key);
+        }
+        (!was_watched).then(|| now.clone())
     }
 
     /// Stop holding any pair in the watched set.
