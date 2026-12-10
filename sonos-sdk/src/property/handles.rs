@@ -979,6 +979,7 @@ fn balance_write_order(value: Balance) -> [(&'static str, u8); 2] {
 // ============================================================================
 
 use sonos_api::services::{
+    alarm_clock::{self, ListAlarmsOperation, ListAlarmsResponse},
     av_transport::{
         self, GetCrossfadeModeOperation, GetCrossfadeModeResponse,
         GetCurrentTransportActionsOperation, GetCurrentTransportActionsResponse,
@@ -1007,7 +1008,7 @@ use sonos_api::services::{
     },
 };
 use sonos_state::{
-    AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
+    Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
     MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
     PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
@@ -1275,6 +1276,20 @@ impl Fetchable for ButtonLock {
 
     fn from_response(response: GetButtonLockStateResponse) -> Self {
         ButtonLock::new(response.current_button_lock_state)
+    }
+}
+
+impl Fetchable for Alarms {
+    type Operation = ListAlarmsOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        alarm_clock::list_alarms_operation()
+            .build()
+            .map_err(|e| build_error("ListAlarms", e))
+    }
+
+    fn from_response(response: ListAlarmsResponse) -> Self {
+        Alarms::from_list_xml(&response.current_alarm_list)
     }
 }
 
@@ -1639,6 +1654,9 @@ pub type ValidPlayModesHandle = PropertyHandle<ValidPlayModes>;
 
 /// Handle for the track that plays after the current one (event-only, no fetch)
 pub type NextTrackHandle = PropertyHandle<NextTrack>;
+
+/// Handle for the household's alarms, from [`crate::SonosSystem::alarms`]
+pub type AlarmsHandle = PropertyHandle<Alarms>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;

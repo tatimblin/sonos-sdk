@@ -226,6 +226,14 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `status_light` | `StatusLight` (bool) | Status light on. Not evented: a watch fetches it after every DeviceProperties event |
 | `button_lock` | `ButtonLock` (bool) | Physical buttons locked. Not evented: a watch fetches it after every DeviceProperties event |
 
+### Household Properties (AlarmClock)
+
+These belong to the whole household and hang off `SonosSystem`:
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `alarms()` | `Alarms` | Every alarm: `.iter()` over `Alarm { id, start_time, duration, recurrence, enabled, room, program_uri, volume, .. }`. Refetched whenever an alarm is created, changed or deleted. Read-only |
+
 ### Group Properties (GroupRenderingControl)
 
 These live on `Group`, not `Speaker`, and follow the same get/fetch/watch pattern:

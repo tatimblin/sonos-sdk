@@ -12,8 +12,8 @@ pub(crate) fn convert_api_event_data(
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
 ) -> Result<EventData, String> {
     use sonos_api::services::{
-        av_transport::AVTransportEvent, device_properties::DevicePropertiesEvent,
-        group_management::GroupManagementEvent,
+        alarm_clock::AlarmClockEvent, av_transport::AVTransportEvent,
+        device_properties::DevicePropertiesEvent, group_management::GroupManagementEvent,
         group_rendering_control::GroupRenderingControlEvent,
         rendering_control::RenderingControlEvent, zone_group_topology::ZoneGroupTopologyEvent,
     };
@@ -57,6 +57,12 @@ pub(crate) fn convert_api_event_data(
                 .map_err(mismatch)?
                 .into_state(),
         ),
+        sonos_api::Service::AlarmClock => EventData::AlarmClock(
+            api_event_data
+                .downcast::<AlarmClockEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an `EventData` variant and an arm above; until then
         // its NOTIFYs are logged at `warn` and dropped.
@@ -84,5 +90,23 @@ mod tests {
         };
         assert_eq!(state.zone_name.as_deref(), Some("Basement"));
         assert_eq!(state.invisible, Some(false));
+    }
+
+    #[test]
+    fn alarm_clock_notify_becomes_its_state() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><AlarmListVersion>RINCON_5CAAFDAE58BD01400:3</AlarmListVersion></e:property></e:propertyset>"#;
+        let parsed = EventProcessor::new()
+            .process_upnp_event(Service::AlarmClock, body)
+            .unwrap();
+
+        let data = convert_api_event_data(Service::AlarmClock, parsed).unwrap();
+
+        let EventData::AlarmClock(state) = data else {
+            panic!("expected AlarmClock, got {data:?}");
+        };
+        assert_eq!(
+            state.alarm_list_version.as_deref(),
+            Some("RINCON_5CAAFDAE58BD01400:3")
+        );
     }
 }

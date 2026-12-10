@@ -20,6 +20,7 @@
 //! let rc_subscription = rendering_control::subscribe(&client, "192.168.1.100", "http://callback")?;
 //! ```
 
+pub mod alarm_clock;
 pub mod av_transport;
 pub mod device_properties;
 pub(crate) mod events;

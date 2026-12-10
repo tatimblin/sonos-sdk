@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::registration::RegistrationId;
 
 // The sonos-api state types EventData wraps
+pub(crate) use sonos_api::services::alarm_clock::state::AlarmClockState;
 pub(crate) use sonos_api::services::av_transport::state::AVTransportState;
 pub(crate) use sonos_api::services::device_properties::state::DevicePropertiesState;
 pub(crate) use sonos_api::services::group_management::state::GroupManagementState;
@@ -134,6 +135,7 @@ pub enum EventSource {
 ///         EventData::GroupManagement(_) => "GroupManagement",
 ///         EventData::GroupRenderingControl(_) => "GroupRenderingControl",
 ///         EventData::DeviceProperties(_) => "DeviceProperties",
+///         EventData::AlarmClock(_) => "AlarmClock",
 ///     }
 /// }
 /// ```
@@ -157,4 +159,7 @@ pub enum EventData {
 
     /// DeviceProperties service state
     DeviceProperties(DevicePropertiesState),
+
+    /// AlarmClock service state
+    AlarmClock(AlarmClockState),
 }

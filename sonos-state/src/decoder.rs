@@ -18,7 +18,7 @@ use std::net::IpAddr;
 use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
-    AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
+    Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
     MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
     PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
@@ -122,6 +122,7 @@ pub enum PropertyChange {
     SoftwareVersion(SoftwareVersion),
     StatusLight(StatusLight),
     ButtonLock(ButtonLock),
+    Alarms(Alarms),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -180,6 +181,9 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::StatusLight(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::ButtonLock(v) => store.set(speaker_id, *v, stamp),
+            // System-scoped: the store keeps one household copy, whichever
+            // speaker reported it.
+            PropertyChange::Alarms(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -259,6 +263,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::KEY,
             PropertyChange::StatusLight(_) => StatusLight::KEY,
             PropertyChange::ButtonLock(_) => ButtonLock::KEY,
+            PropertyChange::Alarms(_) => Alarms::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -303,6 +308,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SCOPE,
             PropertyChange::StatusLight(_) => StatusLight::SCOPE,
             PropertyChange::ButtonLock(_) => ButtonLock::SCOPE,
+            PropertyChange::Alarms(_) => Alarms::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -347,6 +353,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SERVICE,
             PropertyChange::StatusLight(_) => StatusLight::SERVICE,
             PropertyChange::ButtonLock(_) => ButtonLock::SERVICE,
+            PropertyChange::Alarms(_) => Alarms::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -367,6 +374,9 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // ZoneGroupTopology events. Neither has properties to decode.
         EventData::ZoneGroupTopology(_) | EventData::GroupManagement(_) => vec![],
         EventData::DeviceProperties(dp) => decode_device_properties(dp),
+        // The alarm list is not evented: its version moving makes a watched
+        // list stale, and the event worker asks for it to be fetched.
+        EventData::AlarmClock(_) => vec![],
         // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
         // a new service here. Give it an arm above; until then its events decode to
         // nothing.

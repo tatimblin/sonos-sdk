@@ -21,8 +21,8 @@ use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
-    ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position,
-    Property, Scope, SleepTimer, StatusLight, TransportActions,
+    Alarms, ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState,
+    Position, Property, Scope, SleepTimer, StatusLight, TransportActions,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -494,6 +494,11 @@ const REFRESH_TRIGGERS: &[RefreshTrigger] = &[
         when: Trigger::Notify(Service::DeviceProperties),
         reads_coordinator: reads_coordinator::<ButtonLock>,
     },
+    RefreshTrigger {
+        key: Alarms::KEY,
+        when: Trigger::Counter(alarm_list_version),
+        reads_coordinator: reads_coordinator::<Alarms>,
+    },
 ];
 
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
@@ -512,6 +517,24 @@ fn position_jumped(change: &PropertyChange) -> bool {
 fn sleep_timer_generation(data: &EventData) -> Option<u32> {
     match data {
         EventData::AVTransport(state) => state.sleep_timer_generation,
+        _ => None,
+    }
+}
+
+/// Events carry only `AlarmListVersion`, `<speaker that made the last
+/// edit>:<counter>`, never the list. The counter is household-wide and rises on
+/// every alarm created, changed or deleted; `0` means the list was never
+/// edited, so there are no alarms and nothing to fetch.
+fn alarm_list_version(data: &EventData) -> Option<u32> {
+    match data {
+        EventData::AlarmClock(state) => state
+            .alarm_list_version
+            .as_deref()?
+            .rsplit(':')
+            .next()?
+            .trim()
+            .parse()
+            .ok(),
         _ => None,
     }
 }
@@ -2970,6 +2993,51 @@ mod tests {
         assert_eq!(targets(Some(4)), fetch, "the timer was changed");
         assert_eq!(targets(Some(0)), vec![], "no timer: decoded, not fetched");
         assert_eq!(targets(Some(4)), fetch, "set again after a cancel");
+    }
+
+    /// An AlarmClock event carrying `version` as its `AlarmListVersion`.
+    fn alarm_clock_data(version: Option<&str>) -> EventData {
+        use sonos_api::services::alarm_clock::state::AlarmClockState;
+
+        let mut state = AlarmClockState::default();
+        state.alarm_list_version = version.map(str::to_string);
+        EventData::AlarmClock(state)
+    }
+
+    #[test]
+    fn test_alarms_fetched_when_the_alarm_list_version_moves() {
+        let (mut store, watched, speaker, _) = refresh_fixture();
+        retain_direct_watch(&watched, &speaker, Alarms::KEY);
+        let mut targets = |version| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &speaker,
+                Service::AlarmClock,
+                &alarm_clock_data(version),
+                &[],
+            )
+        };
+        let fetch = vec![(speaker.clone(), Alarms::KEY)];
+
+        assert_eq!(
+            targets(Some("RINCON_A01400:3")),
+            fetch,
+            "the first version seen"
+        );
+        assert_eq!(targets(Some("RINCON_A01400:3")), vec![], "a repeat");
+        assert_eq!(targets(None), vec![], "an event without the version");
+        assert_eq!(
+            targets(Some("RINCON_B01400:4")),
+            fetch,
+            "an edit from another speaker"
+        );
+        assert_eq!(
+            targets(Some("RINCON_B01400:")),
+            vec![],
+            "no counter to read"
+        );
     }
 
     #[test]

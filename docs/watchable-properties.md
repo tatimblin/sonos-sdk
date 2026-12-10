@@ -43,6 +43,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
+| `Alarms` | `alarms` | AlarmClock | `system.alarms()` | yes (`ListAlarms`) | yes (fetched when `AlarmListVersion` moves) |
 | `Topology` | `topology` | ZoneGroupTopology | `SonosSystem` | — | **no** |
 
 These rows are the exceptions worth knowing:
@@ -73,6 +74,11 @@ These rows are the exceptions worth knowing:
   each DeviceProperties event from that speaker, and once when the watch starts. A NOTIFY
   that only bumps the household's `SettingsReplicationState` is dropped first and fetches
   nothing. Under polling, the poll reads both values itself.
+- **`Alarms` belongs to the household.** It is the only system-scoped property: every speaker
+  reports the same list, so it hangs off `SonosSystem::alarms()` (a handle on the speaker with
+  the lowest id) and the store keeps one copy. AlarmClock events never carry the list, only
+  `AlarmListVersion`, whose counter every create, change or delete moves; the SDK then
+  fetches `ListAlarms`. A new watch fetches it too. Read-only for now.
 - **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
   member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
   fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`

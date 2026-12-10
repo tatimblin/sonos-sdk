@@ -431,6 +431,9 @@ pub(crate) struct StateStore {
     pub(crate) groups: HashMap<GroupId, GroupInfo>,
     /// Group properties
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
+    /// Household-wide properties ([`Scope::System`]): one copy, whichever
+    /// speaker reported it
+    system_props: PropertyBag,
     /// Speaker to group mapping for quick lookups
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
     /// Main speaker -> its bonded satellites (Invisible="1" in topology), in
@@ -454,6 +457,7 @@ impl StateStore {
             speaker_props: HashMap::new(),
             groups: HashMap::new(),
             group_props: HashMap::new(),
+            system_props: PropertyBag::new(),
             speaker_to_group: HashMap::new(),
             home_theaters: HashMap::new(),
             counters: HashMap::new(),
@@ -598,8 +602,12 @@ impl StateStore {
     /// Group-scoped properties (e.g. GroupVolume) come from a PerCoordinator service
     /// but are stored in `group_props`, not `speaker_props`, so they are not resolved
     /// through the coordinator's speaker_props.
+    ///
+    /// A system-scoped property reads the household copy, whatever the speaker.
     pub(crate) fn get_resolved<P: SonosProperty>(&self, speaker_id: &SpeakerId) -> Option<P> {
-        if reads_coordinator::<P>() {
+        if P::SCOPE == Scope::System {
+            self.system_props.get::<P>()
+        } else if reads_coordinator::<P>() {
             let coordinator_id = self.resolve_coordinator(speaker_id);
             self.speaker_props.get(&coordinator_id)?.get::<P>()
         } else {
@@ -660,6 +668,9 @@ impl StateStore {
         value: P,
         stamp: WriteStamp,
     ) -> WriteOutcome {
+        if P::SCOPE == Scope::System {
+            return self.system_props.set(value, stamp);
+        }
         let bag = self
             .speaker_props
             .entry(speaker_id.clone())
@@ -2599,6 +2610,24 @@ mod tests {
         // get_resolved on coordinator returns its own value
         let coord_resolved: Option<Volume> = store.get_resolved(&coordinator);
         assert_eq!(coord_resolved, Some(Volume::new(80)));
+    }
+
+    #[test]
+    fn test_system_property_reads_the_same_through_every_speaker() {
+        use crate::property::{Alarm, Alarms};
+
+        let manager = StateManager::new();
+        let kitchen = SpeakerId::new("RINCON_KITCHEN");
+        let office = SpeakerId::new("RINCON_OFFICE");
+        let alarms = Alarms::new(vec![Alarm::new(4, kitchen.clone())]);
+
+        manager.set_property(&kitchen, alarms.clone());
+
+        assert_eq!(
+            manager.get_property::<Alarms>(&office),
+            Some(alarms.clone())
+        );
+        assert_eq!(manager.get_property::<Alarms>(&kitchen), Some(alarms));
     }
 
     #[test]

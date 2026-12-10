@@ -49,7 +49,7 @@ service-specific and belongs here.
 
 ## Supported Services
 
-`Service` has six variants, each with its own module under `sonos_api::services`:
+`Service` has seven variants, each with its own module under `sonos_api::services`:
 
 | `Service` variant | Module | Scope | Covers |
 |-------------------|--------|-------|--------|
@@ -59,6 +59,7 @@ service-specific and belongs here.
 | `ZoneGroupTopology` | `zone_group_topology` | Per-network | Zone group state |
 | `GroupManagement` | `group_management` | Per-coordinator | Group membership, track buffering reports |
 | `DeviceProperties` | `device_properties` | Per-speaker | Zone attributes, status light, button lock; events for room name, bonding, battery text, microphone |
+| `AlarmClock` | `alarm_clock` | Per-network | The household's alarm list; events for its version |
 
 Each module also exposes `subscribe()` and `subscribe_with_timeout()` helpers for UPnP eventing,
 plus event types and parsers under its `events` submodule.

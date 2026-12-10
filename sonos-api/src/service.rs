@@ -31,6 +31,7 @@
 ///         Service::ZoneGroupTopology => "ZoneGroupTopology",
 ///         Service::GroupManagement => "GroupManagement",
 ///         Service::DeviceProperties => "DeviceProperties",
+///         Service::AlarmClock => "AlarmClock",
 ///     }
 /// }
 /// ```
@@ -55,6 +56,9 @@ pub enum Service {
     /// DeviceProperties service - One speaker's own settings and identity
     /// (room name, bonding, status light, button lock, microphone)
     DeviceProperties,
+
+    /// AlarmClock service - The household's alarms and clock settings
+    AlarmClock,
 }
 
 /// Contains the endpoint and service URI information for a UPnP service
@@ -94,6 +98,7 @@ impl Service {
             Service::ZoneGroupTopology => "ZoneGroupTopology",
             Service::GroupManagement => "GroupManagement",
             Service::DeviceProperties => "DeviceProperties",
+            Service::AlarmClock => "AlarmClock",
         }
     }
 
@@ -133,6 +138,11 @@ impl Service {
                 service_uri: "urn:schemas-upnp-org:service:DeviceProperties:1",
                 event_endpoint: "DeviceProperties/Event",
             },
+            Service::AlarmClock => ServiceInfo {
+                endpoint: "AlarmClock/Control",
+                service_uri: "urn:schemas-upnp-org:service:AlarmClock:1",
+                event_endpoint: "AlarmClock/Event",
+            },
         }
     }
 
@@ -149,6 +159,7 @@ impl Service {
             Service::ZoneGroupTopology => ServiceScope::PerNetwork,
             Service::GroupManagement => ServiceScope::PerCoordinator,
             Service::DeviceProperties => ServiceScope::PerSpeaker,
+            Service::AlarmClock => ServiceScope::PerNetwork,
         }
     }
 }
@@ -171,5 +182,6 @@ mod scope_tests {
             ServiceScope::PerCoordinator
         );
         assert_eq!(Service::DeviceProperties.scope(), ServiceScope::PerSpeaker);
+        assert_eq!(Service::AlarmClock.scope(), ServiceScope::PerNetwork);
     }
 }
