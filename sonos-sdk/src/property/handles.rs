@@ -2808,6 +2808,56 @@ mod tests {
             handle.watch(),
             Err(SdkError::InvalidOperation(message)) if message.contains("RINCON_TEST123:1")
         ));
+
+        let current = GroupContext::new(
+            GroupId::new("RINCON_TEST123:2"),
+            SpeakerId::new("RINCON_TEST123"),
+            "192.168.1.100".parse().unwrap(),
+            Arc::clone(&state_manager),
+            SonosClient::new(),
+        );
+        let current: GroupVolumeHandle = GroupPropertyHandle::new(current);
+        assert!(
+            current.watch().is_ok(),
+            "a group the loaded topology has is not gone"
+        );
+    }
+
+    /// A handle made before coordination moved acts on the coordinator the
+    /// store names now, not the one in its snapshot.
+    #[test]
+    fn test_group_handle_follows_the_store_coordinator() {
+        let state_manager = create_test_state_manager();
+        let old = SpeakerId::new("RINCON_TEST123");
+        let new = SpeakerId::new("RINCON_TEST456");
+        let new_ip: IpAddr = "192.168.1.101".parse().unwrap();
+        state_manager
+            .add_devices(vec![Device {
+                id: new.as_str().to_string(),
+                name: "Second Speaker".to_string(),
+                room_name: "Second Room".to_string(),
+                ip_address: new_ip.to_string(),
+                port: 1400,
+                model_name: "Sonos One".to_string(),
+            }])
+            .unwrap();
+        let context = create_test_group_context(Arc::clone(&state_manager));
+        state_manager.initialize(sonos_state::Topology {
+            speakers: vec![],
+            groups: vec![sonos_state::GroupInfo::new(
+                GroupId::new("RINCON_TEST123:1"),
+                new.clone(),
+                vec![new.clone(), old.clone()],
+            )],
+        });
+
+        assert_eq!(context.current_coordinator(), (new.clone(), new_ip));
+
+        let handle: GroupVolumeHandle = GroupPropertyHandle::new(context);
+        let _watch = handle.watch().unwrap();
+        assert!(state_manager.is_watched(&new, GroupVolume::KEY));
+        assert!(!state_manager.is_watched(&old, GroupVolume::KEY));
+        assert!(handle.is_watched());
     }
 
     #[test]
