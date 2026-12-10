@@ -662,6 +662,79 @@ impl PlaybackState {
     }
 }
 
+/// Whether the transport is healthy or the last playback attempt failed
+///
+/// Carried as `TransportStatus` in AVTransport `LastChange` events and read as
+/// `CurrentTransportStatus` by `GetTransportInfo`, the call that also gives
+/// [`PlaybackState`]. A healthy transport reports `OK`; UPnP defines
+/// `ERROR_OCCURRED` for a failure, and any other value is kept verbatim.
+///
+/// Like [`PlaybackState`] it is the group coordinator's: a member reads the
+/// coordinator's copy.
+///
+/// ```
+/// # use sonos_state::TransportStatus;
+/// assert_eq!(TransportStatus::from_upnp("OK"), TransportStatus::Ok);
+/// assert!(!TransportStatus::from_upnp("ERROR_OCCURRED").is_ok());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransportStatus {
+    /// `OK`
+    Ok,
+    /// `ERROR_OCCURRED`
+    ErrorOccurred,
+    /// A status this version doesn't recognise, kept verbatim.
+    Other(String),
+}
+
+impl Property for TransportStatus {
+    const KEY: &'static str = "transport_status";
+}
+
+impl SonosProperty for TransportStatus {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::TransportStatus(
+            self.clone(),
+        ))
+    }
+}
+
+impl TransportStatus {
+    /// Parse a UPnP `TransportStatus` value, case-insensitively. Used for both
+    /// events and `GetTransportInfo` responses.
+    pub fn from_upnp(status: &str) -> Self {
+        let status = status.trim();
+        if status.eq_ignore_ascii_case("OK") {
+            Self::Ok
+        } else if status.eq_ignore_ascii_case("ERROR_OCCURRED") {
+            Self::ErrorOccurred
+        } else {
+            Self::Other(status.to_string())
+        }
+    }
+
+    /// Whether the status is `OK`. Anything else, including a status this
+    /// version doesn't recognise, is not.
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok)
+    }
+}
+
+impl std::fmt::Display for TransportStatus {
+    /// The status as Sonos writes it
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ok => "OK",
+            Self::ErrorOccurred => "ERROR_OCCURRED",
+            Self::Other(status) => status,
+        })
+    }
+}
+
 /// Playback position and duration, as of the last time it was read
 ///
 /// Not evented in practice: Sonos AVTransport events do not carry `RelTime`,
@@ -3125,6 +3198,20 @@ mod tests {
                 assert_eq!(can(&actions), action == other, "{other} given {action}");
             }
         }
+    }
+
+    #[test]
+    fn test_transport_status_from_upnp() {
+        assert_eq!(TransportStatus::from_upnp("OK"), TransportStatus::Ok);
+        assert_eq!(
+            TransportStatus::from_upnp(" error_occurred "),
+            TransportStatus::ErrorOccurred
+        );
+        let other = TransportStatus::from_upnp("ERROR_NO_NETWORK");
+        assert_eq!(other, TransportStatus::Other("ERROR_NO_NETWORK".into()));
+        assert!(!other.is_ok());
+        assert_eq!(other.to_string(), "ERROR_NO_NETWORK");
+        assert_eq!(TransportStatus::ErrorOccurred.to_string(), "ERROR_OCCURRED");
     }
 
     #[test]

@@ -1101,7 +1101,7 @@ use sonos_state::{
     MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
     PlayMode, PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
     SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1142,6 +1142,20 @@ impl Fetchable for PlaybackState {
 
     fn from_response(response: GetTransportInfoResponse) -> Self {
         PlaybackState::from_transport_state(&response.current_transport_state)
+    }
+}
+
+impl Fetchable for TransportStatus {
+    type Operation = GetTransportInfoOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        av_transport::get_transport_info_operation()
+            .build()
+            .map_err(|e| build_error("GetTransportInfo", e))
+    }
+
+    fn from_response(response: GetTransportInfoResponse) -> Self {
+        TransportStatus::from_upnp(&response.current_transport_status)
     }
 }
 
@@ -1734,6 +1748,9 @@ pub type VolumeHandle = PropertyHandle<Volume>;
 
 /// Handle for playback state (Playing/Paused/Stopped)
 pub type PlaybackStateHandle = PropertyHandle<PlaybackState>;
+
+/// Handle for whether the transport is OK or the last playback attempt failed
+pub type TransportStatusHandle = PropertyHandle<TransportStatus>;
 
 /// Handle for mute state
 pub type MuteHandle = PropertyHandle<Mute>;
@@ -3034,6 +3051,7 @@ mod tests {
         assert_fetchable::<CrossfadeMode>();
         assert_fetchable::<SleepTimer>();
         assert_fetchable::<TransportActions>();
+        assert_fetchable::<TransportStatus>();
         assert_fetchable::<MediaSource>();
     }
 
@@ -3068,6 +3086,19 @@ mod tests {
         };
         let actions = TransportActions::from_response(response);
         assert!(actions.can_pause() && actions.can_next() && !actions.can_previous());
+    }
+
+    #[test]
+    fn test_transport_status_from_response() {
+        let response = GetTransportInfoResponse {
+            current_transport_state: "STOPPED".to_string(),
+            current_transport_status: "ERROR_OCCURRED".to_string(),
+            current_speed: "1".to_string(),
+        };
+        assert_eq!(
+            TransportStatus::from_response(response),
+            TransportStatus::ErrorOccurred
+        );
     }
 
     #[test]

@@ -229,6 +229,7 @@ pub struct Speaker {
     pub crossfade_mode: CrossfadeModeHandle,
     pub sleep_timer: SleepTimerHandle,        // fetched when its generation moves (§4.7)
     pub transport_actions: TransportActionsHandle, // coordinator's; replaces get_current_transport_actions()
+    pub transport_status: TransportStatusHandle, // coordinator's OK / ERROR_OCCURRED (GetTransportInfo)
     pub valid_play_modes: ValidPlayModesHandle, // coordinator's; event-only, no fetch()
     pub media_source: MediaSourceHandle,      // coordinator's transport URI and source name
     pub next_track: NextTrackHandle,          // coordinator's "up next"; event-only, no fetch()
@@ -1079,7 +1080,9 @@ skipped.
 
 `FETCHES` has a row for every key the state layer can ask for: the five above and the other
 coordinator-owned properties (`PlaybackState`, `CurrentTrack`, `PlayMode`, `CrossfadeMode`,
-`TransportActions`, `MediaSource`, `QueuePosition`). `QueuePosition` needs two calls
+`TransportActions`, `TransportStatus`, `MediaSource`, `QueuePosition`). `TransportStatus` and
+`PlaybackState` both come from `GetTransportInfo` but keep separate rows: the worker fetches
+only the watched keys, so a shared row would write a value nobody asked for. `QueuePosition` needs two calls
 (`GetPositionInfo` and `GetMediaInfo`), so it is not `Fetchable`: its row calls its concrete
 `PropertyHandle<QueuePosition>::fetch()`. Another value that events omit, or only hint at (a counter that changes with
 it), joins with one row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
@@ -1184,7 +1187,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition` | Transport state, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
+| `PlaybackState`, `TransportStatus`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition` | Transport state and errors, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |

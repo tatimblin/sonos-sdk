@@ -105,7 +105,7 @@ pub use property::{
     PlayMode, PlaybackSource, PlaybackState, Position, Property, QueuePosition, Recurrence,
     RoomName, SleepTimer, SoftwareVersion, SonosProperty, SpeechEnhancement, StatusLight,
     SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Topology, TransportActions,
-    Treble, ValidPlayModes, Volume, Weekday,
+    TransportStatus, Treble, ValidPlayModes, Volume, Weekday,
 };
 
 // Model types

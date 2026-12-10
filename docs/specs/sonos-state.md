@@ -418,6 +418,9 @@ Every built-in property implements `SonosProperty` (`src/property.rs`) and overr
 remaining time: the decoder turns generation `0` into `SleepTimer::off()`, and any other
 generation is a `Trigger::Counter` refresh (§3.1 step 9). A timer that runs out sends no event,
 so `remaining_ms` stays the last fetched snapshot until something reads or sets it again.
+`TransportStatus` is `Ok`, `ErrorOccurred`, or `Other(String)` for any other value of
+`TransportStatus` (events) and `CurrentTransportStatus` (`GetTransportInfo`); it is
+coordinator-owned like `PlaybackState` and in `COORDINATOR_OWNED`.
 `TransportActions` keeps every token of `CurrentTransportActions`, known or not, and its
 `can_*()` accessors match case-insensitively; the coordinator sends it only when it changes.
 `ValidPlayModes` does the same for `CurrentValidPlayModes` (`SHUFFLE`, `REPEAT`, `REPEATONE`,
@@ -662,7 +665,7 @@ left; now it reads `""`. Older held events describe it as a member and are not a
 
 Last, for each flipped speaker it asks for a fetch of every coordinator-owned property
 (`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`, `PlayMode`,
-`CrossfadeMode`, `TransportActions`, `SleepTimer`, `MediaSource`, `QueuePosition`) that is watched on the speaker or on a member
+`CrossfadeMode`, `TransportActions`, `TransportStatus`, `SleepTimer`, `MediaSource`, `QueuePosition`) that is watched on the speaker or on a member
 of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
 coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
 and an event may not come to fill it soon. The moved watch's new subscription (see below)

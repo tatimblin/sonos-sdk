@@ -143,6 +143,18 @@ if actions.can_next() {
 
 It is watchable too: the speaker sends a new list whenever it changes.
 
+## Check for playback errors
+
+`transport_status` is `Ok` while the transport is healthy and `ErrorOccurred`
+when the last playback attempt failed, for example a stream that would not
+load. Like `playback_state` it is the group coordinator's value:
+
+```rust
+if !speaker.transport_status.fetch()?.is_ok() {
+    println!("Playback failed");
+}
+```
+
 ## Query available play modes
 
 Not every source takes every play mode. The queue allows shuffle, repeat,

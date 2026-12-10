@@ -31,6 +31,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `CrossfadeMode` | `crossfade_mode` | AVTransport | `speaker.crossfade_mode` | yes (`GetCrossfadeMode`) | yes |
 | `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | yes (fetched when `SleepTimerGeneration` moves) |
 | `TransportActions` | `transport_actions` | AVTransport | `speaker.transport_actions` | yes (`GetCurrentTransportActions`) | yes |
+| `TransportStatus` | `transport_status` | AVTransport | `speaker.transport_status` | yes (`GetTransportInfo`) | yes |
 | `ValidPlayModes` | `valid_play_modes` | AVTransport | `speaker.valid_play_modes` | **no** | yes |
 | `MediaSource` | `media_source` | AVTransport | `speaker.media_source` | yes (`GetMediaInfo`) | yes |
 | `NextTrack` | `next_track` | AVTransport | `speaker.next_track` | **no** | yes |

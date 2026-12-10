@@ -26,7 +26,7 @@ use crate::property::{
     MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
     PlayMode, PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
     SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -125,6 +125,7 @@ pub enum PropertyChange {
     MediaSource(MediaSource),
     NextTrack(NextTrack),
     QueuePosition(QueuePosition),
+    TransportStatus(TransportStatus),
     GroupMembership(GroupMembership),
     BondedSet(BondedSet),
     Battery(Battery),
@@ -192,6 +193,7 @@ impl PropertyChange {
             PropertyChange::MediaSource(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::NextTrack(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::QueuePosition(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::TransportStatus(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::BondedSet(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
@@ -283,6 +285,7 @@ impl PropertyChange {
             PropertyChange::MediaSource(_) => MediaSource::KEY,
             PropertyChange::NextTrack(_) => NextTrack::KEY,
             PropertyChange::QueuePosition(_) => QueuePosition::KEY,
+            PropertyChange::TransportStatus(_) => TransportStatus::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::BondedSet(_) => BondedSet::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
@@ -336,6 +339,7 @@ impl PropertyChange {
             PropertyChange::MediaSource(_) => MediaSource::SCOPE,
             PropertyChange::NextTrack(_) => NextTrack::SCOPE,
             PropertyChange::QueuePosition(_) => QueuePosition::SCOPE,
+            PropertyChange::TransportStatus(_) => TransportStatus::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::BondedSet(_) => BondedSet::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
@@ -389,6 +393,7 @@ impl PropertyChange {
             PropertyChange::MediaSource(_) => MediaSource::SERVICE,
             PropertyChange::NextTrack(_) => NextTrack::SERVICE,
             PropertyChange::QueuePosition(_) => QueuePosition::SERVICE,
+            PropertyChange::TransportStatus(_) => TransportStatus::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::BondedSet(_) => BondedSet::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
@@ -568,6 +573,13 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
         changes.push(PropertyChange::PlaybackState(
             PlaybackState::from_transport_state(state),
         ));
+    }
+
+    // TransportStatus: OK, or why the last playback attempt failed.
+    if let Some(status) = &event.transport_status {
+        changes.push(PropertyChange::TransportStatus(TransportStatus::from_upnp(
+            status,
+        )));
     }
 
     // Position
@@ -1588,6 +1600,19 @@ mod tests {
                     if actions.can_play() && !actions.can_pause()
             ),
             "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_transport_status() {
+        let mut event = AVTransportState::default();
+        event.transport_status = Some("ERROR_OCCURRED".to_string());
+
+        assert_eq!(
+            decode_av_transport(&event),
+            vec![PropertyChange::TransportStatus(
+                TransportStatus::ErrorOccurred
+            )]
         );
     }
 
