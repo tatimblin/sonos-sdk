@@ -699,8 +699,8 @@ proptest! {
         unknown_name in speaker_name_strategy(),
         ip in ip_strategy(),
     ) {
-        // Ensure the unknown name is different from the actual speaker name
-        prop_assume!(speaker_name != unknown_name);
+        // Lookup ignores case, so "dD" finds a speaker named "DD"
+        prop_assume!(!speaker_name.eq_ignore_ascii_case(&unknown_name));
 
         let devices = vec![Device {
             id: speaker_id.clone(),

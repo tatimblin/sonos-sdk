@@ -880,10 +880,11 @@ mod tests {
         assert!(group.members().iter().any(|m| m.id == kitchen));
     }
 
-    /// Kitchen is on loopback, where nothing answers on port 1400: the
+    /// Kitchen is on loopback, where under the port lock nothing answers on 1400: the
     /// attempt fails at once, but it is made.
     #[test]
     fn test_dissolve_removes_a_member_that_joined_later() {
+        let _port = crate::speaker_port();
         let group = group_after_kitchen_joined("127.0.0.1");
 
         let result = group.dissolve();

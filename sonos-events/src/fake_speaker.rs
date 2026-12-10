@@ -82,7 +82,7 @@ pub(crate) struct FakeSpeaker {
 
 impl FakeSpeaker {
     /// `None` when port 1400 is taken, in which case the caller skips. Callers hold
-    /// `crate::SPEAKER_PORT_LOCK`.
+    /// [`crate::speaker_port`].
     pub(crate) fn bind(sids: &[&'static str], first_grant: u32, renew: RenewReply) -> Option<Self> {
         Self::bind_script(Script::new(sids, first_grant, renew))
     }
