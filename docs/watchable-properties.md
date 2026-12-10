@@ -30,6 +30,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `CrossfadeMode` | `crossfade_mode` | AVTransport | `speaker.crossfade_mode` | yes (`GetCrossfadeMode`) | yes |
 | `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | yes (fetched when `SleepTimerGeneration` moves) |
 | `TransportActions` | `transport_actions` | AVTransport | `speaker.transport_actions` | yes (`GetCurrentTransportActions`) | yes |
+| `ValidPlayModes` | `valid_play_modes` | AVTransport | `speaker.valid_play_modes` | **no** | yes |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
@@ -37,11 +38,16 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
 | `Topology` | `topology` | ZoneGroupTopology | `SonosSystem` | — | **no** |
 
-Three rows are the exceptions worth knowing:
+Four rows are the exceptions worth knowing:
 
 - **`GroupVolumeChangeable` has no `fetch()`.** GroupRenderingControl exposes no
   `GetGroupVolumeChangeable`, so the property implements none of the fetch traits. `get()`
   and `watch()` work; its value arrives only from an event. Polling leaves it `None`.
+- **`ValidPlayModes` has no `fetch()` either.** `CurrentValidPlayModes` is in AVTransport
+  `LastChange` but no action returns it, so the first NOTIFY after `watch()` carries it and
+  polling leaves it `None`. It is the coordinator's value. While it is watched and known,
+  `Speaker::set_play_mode` refuses a mode it leaves out (on Spotify Connect the list is
+  empty and the speaker would otherwise accept `SetPlayMode` and change nothing).
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
   or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero

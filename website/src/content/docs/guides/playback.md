@@ -79,6 +79,9 @@ let mode = speaker.play_mode.fetch()?;
 println!("Play mode: {mode}");
 ```
 
+Not every source takes every mode; see
+[Query available play modes](#query-available-play-modes).
+
 ## Crossfade
 
 ```rust
@@ -139,6 +142,28 @@ if actions.can_next() {
 ```
 
 It is watchable too: the speaker sends a new list whenever it changes.
+
+## Query available play modes
+
+Not every source takes every play mode. The queue allows shuffle, repeat,
+repeat one and crossfade; Spotify Connect allows none, and a speaker playing it
+accepts `set_play_mode` and changes nothing. `valid_play_modes` says which are
+allowed. No request returns it, so it has no `fetch()`: watch it, and the
+speaker's first event fills it. While it is watched, `set_play_mode` returns an
+error for a mode the source does not allow instead of sending it:
+
+```rust
+let modes = speaker.valid_play_modes.watch()?;
+// ...once the first event has arrived:
+if let Some(valid) = modes.value() {
+    println!("Allowed: {valid}"); // e.g. "SHUFFLE,REPEAT,REPEATONE,CROSSFADE"
+}
+match speaker.set_play_mode(PlayMode::Shuffle) {
+    Ok(()) => {}
+    Err(SdkError::InvalidOperation(why)) => println!("{why}"),
+    Err(e) => return Err(e.into()),
+}
+```
 
 ## Reactive playback state
 

@@ -403,7 +403,11 @@ remaining time: the decoder turns generation `0` into `SleepTimer::off()`, and a
 generation is a `Trigger::Counter` refresh (§3.1 step 9). A timer that runs out sends no event,
 so `remaining_ms` stays the last fetched snapshot until something reads or sets it again.
 `TransportActions` keeps every token of `CurrentTransportActions`, known or not, and its
-`can_*()` accessors match case-insensitively; the coordinator sends it only when it changes. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+`can_*()` accessors match case-insensitively; the coordinator sends it only when it changes.
+`ValidPlayModes` does the same for `CurrentValidPlayModes` (`SHUFFLE`, `REPEAT`, `REPEATONE`,
+`CROSSFADE`; empty on Spotify Connect), and `allows(PlayMode)` says whether a mode's shuffle and
+repeat are both allowed (`Normal` always is). No action returns it, so it is event-only; it is
+coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fetch. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track) and

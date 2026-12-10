@@ -767,6 +767,8 @@ pub struct AVTransportEvent {
 // - sleep_timer_generation(): 0 when no timer is set, else a counter moved on set/change
 // - current_transport_actions(): the raw comma list ("Set, Stop, Pause, Play, Next"),
 //   sent only when it changes
+// - current_valid_play_modes(): the raw comma list ("SHUFFLE,REPEAT,REPEATONE,CROSSFADE",
+//   "" for none). Event-only: no action returns it, so `poll` leaves it None
 ```
 
 **Memory considerations**: Events contain String fields for flexibility. For high-frequency event processing, consider reusing allocations.

@@ -21,5 +21,5 @@ pub use handles::{
     GroupVolumeHandle, LoudnessHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle,
     PlayModeHandle, PlaybackStateHandle, PositionHandle, SleepTimerHandle, SpeechEnhancementHandle,
     SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TrebleHandle, VolumeHandle,
+    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };

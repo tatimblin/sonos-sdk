@@ -218,6 +218,7 @@ pub struct Speaker {
     pub crossfade_mode: CrossfadeModeHandle,
     pub sleep_timer: SleepTimerHandle,        // fetched when its generation moves (§4.7)
     pub transport_actions: TransportActionsHandle, // coordinator's; replaces get_current_transport_actions()
+    pub valid_play_modes: ValidPlayModesHandle, // coordinator's; event-only, no fetch()
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -301,8 +302,15 @@ express. `set()` writes the channel with the higher target first, so moving from
 to the other never passes through `0`/`0` (a silent speaker), even if the second call fails. It is not in the refresh table, so it has no `watch_or_fetch()`;
 the first RenderingControl NOTIFY after `watch()` carries it.
 
-`GroupVolumeChangeable` has no `fetch()` at all (explained at `src/property/handles.rs`):
-the value only ever arrives on an event.
+`GroupVolumeChangeable` and `ValidPlayModes` have no `fetch()` at all (explained at
+`src/property/handles.rs`): no action returns them, so the value only ever arrives on an event.
+
+`Speaker::set_play_mode` checks `valid_play_modes` first, but only while it is watched: an
+unwatched value may be stale. A mode the known value leaves out fails with
+`SdkError::InvalidOperation` and nothing is sent; with no watched value the mode is sent as
+before. This turns the Spotify Connect case (empty list; the speaker accepts `SetPlayMode` and
+changes nothing) into an error. `set_crossfade_mode` has no such check: there the speaker
+itself answers UPnP error 712.
 
 **`SpeakerContext`** holds `speaker_id`, `speaker_ip`, `state_manager` and `api_client`;
 `SpeakerContext::new` returns `Arc<Self>` directly, because nothing ever wants an
@@ -1075,7 +1083,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions |
+| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |

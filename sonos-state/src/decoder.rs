@@ -20,7 +20,7 @@ use crate::property::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
     PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, Volume,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -97,6 +97,7 @@ pub enum PropertyChange {
     CrossfadeMode(CrossfadeMode),
     SleepTimer(SleepTimer),
     TransportActions(TransportActions),
+    ValidPlayModes(ValidPlayModes),
     GroupMembership(GroupMembership),
     Battery(Battery),
     GroupVolume(GroupVolume),
@@ -146,6 +147,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SleepTimer(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::TransportActions(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::ValidPlayModes(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
@@ -216,6 +218,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::KEY,
             PropertyChange::SleepTimer(_) => SleepTimer::KEY,
             PropertyChange::TransportActions(_) => TransportActions::KEY,
+            PropertyChange::ValidPlayModes(_) => ValidPlayModes::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
@@ -251,6 +254,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::SCOPE,
             PropertyChange::SleepTimer(_) => SleepTimer::SCOPE,
             PropertyChange::TransportActions(_) => TransportActions::SCOPE,
+            PropertyChange::ValidPlayModes(_) => ValidPlayModes::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
@@ -286,6 +290,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::SERVICE,
             PropertyChange::SleepTimer(_) => SleepTimer::SERVICE,
             PropertyChange::TransportActions(_) => TransportActions::SERVICE,
+            PropertyChange::ValidPlayModes(_) => ValidPlayModes::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
@@ -508,6 +513,13 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
         changes.push(PropertyChange::TransportActions(
             TransportActions::from_upnp(actions),
         ));
+    }
+
+    // ValidPlayModes: only present when it changed. An empty list is a value.
+    if let Some(modes) = &event.current_valid_play_modes {
+        changes.push(PropertyChange::ValidPlayModes(ValidPlayModes::from_upnp(
+            modes,
+        )));
     }
 
     changes
@@ -1250,6 +1262,21 @@ mod tests {
                 changes.as_slice(),
                 [PropertyChange::TransportActions(actions)]
                     if actions.can_play() && !actions.can_pause()
+            ),
+            "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_valid_play_modes() {
+        let mut event = AVTransportState::default();
+        event.current_valid_play_modes = Some(String::new());
+
+        let changes = decode_av_transport(&event);
+        assert!(
+            matches!(
+                changes.as_slice(),
+                [PropertyChange::ValidPlayModes(modes)] if modes.iter().next().is_none()
             ),
             "got {changes:?}"
         );

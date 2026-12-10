@@ -80,7 +80,7 @@ use crate::property::{
     MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
     PositionHandle, PropertyHandle, SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle,
     SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TrebleHandle, VolumeHandle,
+    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -193,6 +193,13 @@ pub struct Speaker {
     /// previous, seek...), for enabling transport buttons. Owned by the group
     /// coordinator; a member reads the coordinator's copy
     pub transport_actions: TransportActionsHandle,
+    /// Which play modes the current source allows (shuffle, repeat, repeat
+    /// one, crossfade). Owned by the group coordinator. No action returns it,
+    /// so it has no `fetch()`: `watch()` it and the subscription's first
+    /// NOTIFY fills it. While watched it also makes
+    /// [`set_play_mode`](Self::set_play_mode) refuse a mode the source
+    /// does not allow
+    pub valid_play_modes: ValidPlayModesHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -253,6 +260,7 @@ impl Speaker {
             crossfade_mode: PropertyHandle::new(Arc::clone(&context)),
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
             transport_actions: PropertyHandle::new(Arc::clone(&context)),
+            valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
@@ -488,13 +496,22 @@ impl Speaker {
     ///
     /// Updates the state cache to the new `PlayMode` on success.
     ///
+    /// Some sources take no play mode: on Spotify Connect the speaker answers
+    /// `SetPlayMode` with success and changes nothing. While
+    /// [`valid_play_modes`](Self::valid_play_modes) is watched and has a value,
+    /// a mode it does not allow fails with [`SdkError::InvalidOperation`] and
+    /// nothing is sent. Otherwise the mode is sent as is.
+    /// [`PlayMode::Normal`] is always allowed.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
+    /// let _modes = speaker.valid_play_modes.watch()?; // opt in to the check
     /// speaker.set_play_mode(PlayMode::Shuffle)?;
     /// speaker.set_play_mode(PlayMode::RepeatAll)?;
     /// ```
     pub fn set_play_mode(&self, mode: PlayMode) -> Result<(), SdkError> {
+        self.check_play_mode(mode)?;
         self.exec(av_transport::set_play_mode(mode.to_string()).build())?;
         self.context
             .state_manager
@@ -502,9 +519,27 @@ impl Speaker {
         Ok(())
     }
 
+    /// Refuse `mode` when the source is known not to allow it: the watched
+    /// [`valid_play_modes`](Self::valid_play_modes) value leaves it out. An
+    /// unwatched value may be stale, so it is not trusted.
+    fn check_play_mode(&self, mode: PlayMode) -> Result<(), SdkError> {
+        if !self.valid_play_modes.is_watched() {
+            return Ok(());
+        }
+        match self.valid_play_modes.get() {
+            Some(valid) if !valid.allows(mode) => Err(SdkError::InvalidOperation(format!(
+                "play mode {mode} is not available for the current source \
+                 (valid play modes: \"{valid}\")"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// Set crossfade mode
     ///
-    /// Updates the state cache to the new `CrossfadeMode` on success.
+    /// Updates the state cache to the new `CrossfadeMode` on success. A source
+    /// that takes no crossfade (see
+    /// [`ValidPlayModes::can_crossfade`](crate::ValidPlayModes::can_crossfade)) answers with UPnP error 712.
     pub fn set_crossfade_mode(&self, enabled: bool) -> Result<(), SdkError> {
         self.exec(av_transport::set_crossfade_mode(enabled).build())?;
         self.context
@@ -752,6 +787,7 @@ impl Speaker {
 mod tests {
     use super::*;
     use sonos_discovery::Device;
+    use sonos_state::{Property, ValidPlayModes};
 
     fn create_test_speaker() -> Speaker {
         let manager = StateManager::new();
@@ -775,6 +811,48 @@ mod tests {
             state_manager,
             api_client,
         )
+    }
+
+    /// A watched `valid_play_modes` refuses the modes it leaves out, before
+    /// anything is sent.
+    #[test]
+    fn test_set_play_mode_refuses_a_mode_the_source_does_not_allow() {
+        let speaker = create_test_speaker();
+        let manager = &speaker.context.state_manager;
+        manager.register_watch(&speaker.id, ValidPlayModes::KEY);
+        manager.set_property(&speaker.id, ValidPlayModes::from_upnp("REPEAT,CROSSFADE"));
+
+        let result = speaker.set_play_mode(PlayMode::Shuffle);
+        assert!(
+            matches!(&result, Err(SdkError::InvalidOperation(msg)) if msg.contains("SHUFFLE")),
+            "got {result:?}"
+        );
+        assert_eq!(speaker.play_mode.get(), None, "the cache is untouched");
+        assert!(speaker.check_play_mode(PlayMode::RepeatAll).is_ok());
+        assert!(speaker.check_play_mode(PlayMode::Normal).is_ok());
+    }
+
+    /// An unknown or unwatched `valid_play_modes` refuses nothing.
+    #[test]
+    fn test_play_mode_check_needs_a_watched_value() {
+        let speaker = create_test_speaker();
+        let manager = &speaker.context.state_manager;
+        assert!(
+            speaker.check_play_mode(PlayMode::Shuffle).is_ok(),
+            "unknown"
+        );
+
+        manager.set_property(&speaker.id, ValidPlayModes::from_upnp(""));
+        assert!(
+            speaker.check_play_mode(PlayMode::Shuffle).is_ok(),
+            "unwatched"
+        );
+
+        manager.register_watch(&speaker.id, ValidPlayModes::KEY);
+        assert!(
+            speaker.check_play_mode(PlayMode::Shuffle).is_err(),
+            "watched"
+        );
     }
 
     #[test]
