@@ -244,6 +244,11 @@ match client.execute_enhanced("192.168.1.100", operation) {
 }
 ```
 
+A speaker that does not accept a connection within 1.5 s, or whose host or network is
+unreachable, is remembered for 30 seconds: every call to it in that time, from any client in
+the process, returns `NetworkError` at once instead of waiting again. The first call after that
+tries the network, and any reply clears the mark.
+
 ## Integration with Other Crates
 
 This crate sits under `sonos-events` and `sonos-sdk` in the workspace and depends on no other workspace crate:

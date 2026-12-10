@@ -14,6 +14,10 @@ pub enum ApiError {
     /// This error occurs when there are network-level issues communicating
     /// with the device, such as connection timeouts, DNS resolution failures,
     /// or the device being unreachable.
+    ///
+    /// After a connect to a device times out or finds it unreachable, requests
+    /// to that device fail with this error at once, without network traffic,
+    /// for the next 30 seconds; the message then says the device is unreachable.
     #[error("Network error: {0}")]
     NetworkError(String),
 

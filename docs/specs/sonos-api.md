@@ -722,13 +722,32 @@ The agent (`SHARED_SOAP_CLIENT` in `src/soap/mod.rs`) is configured once:
 
 | Setting | Value | Why |
 |---------|-------|-----|
-| `timeout_connect` | 5 s | Fail fast on an unreachable speaker |
+| `timeout_connect` | 1.5 s (`CONNECT_TIMEOUT`) | Fail fast on an unreachable speaker. A live connect on a LAN takes a few ms; 1.5 s rather than 1 s leaves room for a portable speaker waking from sleep |
 | `timeout_recv_response` | 10 s | Slow speakers and networks |
 | `timeout_recv_body` | 10 s | Same, for the body |
 | `http_status_as_error(false)` | | Read fault bodies on HTTP 500 (above) |
 | `allow_non_standard_methods(true)` | | `SUBSCRIBE` and `UNSUBSCRIBE` are not standard HTTP methods |
 
-None of these are configurable; changing one means editing the initialiser.
+None of these are configurable; changing one means editing `SoapClient::new`.
+
+**Unreachable hosts are remembered** (`DeadHosts`, keyed by the URL's host). Without it each
+request to a speaker that is off or on another network paid the full connect timeout again,
+so a command touching several such speakers took tens of seconds.
+
+| Outcome of a request | Memo |
+|----------------------|------|
+| Connect timed out (`ureq::Timeout::Connect`), or `HostUnreachable`/`NetworkUnreachable` | Host recorded with the time |
+| Any response, whatever its status (including a SOAP fault) | Host cleared |
+| Refused connection, slow reply (receive timeout), other errors | Unchanged: the host answered, or the failure says nothing about reachability |
+
+For `DEAD_HOST_TTL` (30 s) after a host is recorded, `call`, `subscribe`, `renew` and
+`unsubscribe` to it return `SoapError::Network("{host} is unreachable: ...")` at once, with no
+network I/O; that is `ApiError::NetworkError` to callers, so `SdkError::is_network_error()`
+still holds. The first request after 30 s goes to the network again, so a long-lived process
+(`sonos-events`' retrying SUBSCRIBEs and polls) recovers on its own; requests in between fail
+fast instead of each waiting 1.5 s. The memo is per process, in memory only, and never
+persisted. The clock is a `fn() -> Instant` field, `Instant::now` in production, so tests drive
+the 30 s window without sleeping.
 
 **Control responses** go through `control_result(status, body, action)`:
 
@@ -740,7 +759,8 @@ None of these are configurable; changing one means editing the initialiser.
 | non-2xx | `<{action}Response>` envelope, no fault | `Network("HTTP {status}")` |
 | non-2xx | Anything else | `Network("HTTP {status}: {body}")` |
 
-Transport failures (refused connection, timeout, DNS) are `SoapError::Network`. An `Ok` from
+Transport failures (refused connection, timeout, DNS, a host in the unreachable memo) are
+`SoapError::Network`. An `Ok` from
 `call` is therefore a contract: the body is an envelope carrying `<{action}Response>` and no
 top-level `<Fault>`.
 
@@ -778,6 +798,8 @@ not a reason to abandon a working subscription.
 | `call` returns `String` | Return a parsed tree | Response shape belongs to the operation; the transport only answers "did the device refuse?" |
 | Global singleton | Per-client agents | Shares one pool across every client and thread |
 | Fixed timeouts | Caller-configurable | No caller has needed different values |
+| Memo unreachable hosts for 30 s | Retry every request | Each retry cost a full connect timeout. A speaker that wakes inside the window is skipped for at most 30 s |
+| Refused connections not memoised | Memoise every connect error | A refusal is immediate, so there is nothing to save, and the host is up |
 | Fall back to the requested timeout | Fail on a bad `TIMEOUT` header | Tolerates non-compliant firmware |
 
 ### 4.7 Feature: Browsing ContentDirectory containers
@@ -1280,7 +1302,8 @@ Logs through `tracing`, never above `debug`; every failure is also returned to t
 | `trace` | Each raw NOTIFY body handed to an event type's `from_xml` | `src/services/*/events.rs` |
 
 The `soap` module (§4.6) logs at `debug` each failed SOAP call (with URL and action) and each
-failed or completed GENA subscribe, renew and unsubscribe, and at `trace` every SOAP request and
+failed or completed GENA subscribe, renew and unsubscribe, and each host it records as
+unreachable, and at `trace` every SOAP request and
 response body, including rejected and error-status bodies. `RUST_LOG=sonos_api::soap=trace`
 selects it.
 
@@ -1354,7 +1377,7 @@ moves in lockstep with `sonos-sdk`. A per-crate `CHANGELOG.md` sits beside this 
 | Blocking I/O only | Cannot be used from an async runtime directly | `spawn_blocking()` wrapper, as `sonos-events` does | Consider an async variant |
 | No retry logic | Network failures require manual retry | Implement retry in the consumer | May add a retry policy |
 | Limited operation set | Not every UPnP operation is implemented; DeviceProperties has only `GetZoneAttributes` and the status-light and button-lock getters and setters, AlarmClock only `ListAlarms`, `CreateAlarm`, `UpdateAlarm` and `DestroyAlarm`, HTControl only the IR repeater and LED feedback getters and setters, ContentDirectory only `Browse` and `GetSystemUpdateID`, AudioIn only `GetLineInLevel` and `SetLineInLevel` | Add operations via the macros | Expand as needed |
-| No per-operation timeout | Every call uses the `soap` module's fixed 5s connect / 10s response / 10s body timeouts | None | Thread a timeout into the transport if a caller needs one |
+| No per-operation timeout | Every call uses the `soap` module's fixed 1.5 s connect / 10 s response / 10 s body timeouts | None | Thread a timeout into the transport if a caller needs one |
 | `ValidationLevel::None` does not skip validation | `build()` skips the check, but `build_payload()` validates at `Basic` anyway, so an invalid request still fails at execute time | None needed: the request would be rejected | Remove the level, or let `build_payload` honour it |
 
 ### 14.2 Technical Debt

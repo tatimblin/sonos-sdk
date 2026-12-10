@@ -1582,7 +1582,7 @@ both are catastrophic in a test process where the device IPs are synthetic:
 
 1. **Construction** — `ensure_topology()` (`src/system.rs`) SOAP-polls
    `zone_group_topology::state::poll` against every known speaker IP whenever
-   `group_count() == 0`. Each unreachable IP costs the SOAP client's 5s connect timeout (plus
+   `group_count() == 0`. Each unreachable IP costs the SOAP client's 1.5 s connect timeout once per 30 s (plus
    up to 10s each for the response and body when a host accepts but stalls), serially.
 2. **Lookup miss** — `speaker(name)` that misses calls `try_rediscover()` (`src/system.rs`),
    a 3s SSDP sweep rate-limited by `REDISCOVERY_COOLDOWN_SECS = 30`. Property tests
@@ -1657,7 +1657,7 @@ and `_assert_group_lifecycle_signatures` (`src/group.rs`), and `_assert_create_g
 #### Why
 
 These assertions are about **types, not behaviour**. Executing them is pure cost: each call
-opens a real TCP connection to a synthetic IP and waits out the SOAP client's 5s connect timeout,
+opens a real TCP connection to a synthetic IP and waits out the SOAP client's 1.5 s connect timeout,
 and the returned `Result` is discarded unexamined.
 
 Rust type-checks the body of a function even when nothing calls it, so a never-called `fn` fails

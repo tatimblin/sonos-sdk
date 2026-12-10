@@ -179,6 +179,7 @@ GetZoneGroupStateRequest {
 - Empty strings for required parameters will cause errors
 
 ### Network Considerations
-- Operations timeout after ~5 seconds by default
+- Connecting times out after 1.5 s; a reply may take up to 10 s
+- After a connect timeout or unreachable host, calls to that IP fail at once for 30 s
 - Ensure device IP is accessible from your machine
 - Some operations may take longer on busy networks

@@ -265,7 +265,8 @@ module is private; `SoapClient::get()` is `pub(crate)`.
 
 ```rust
 static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient {
-    agent: ureq::Agent::new_with_config(/* 5 s connect, 10 s response, 10 s body */),
+    agent: ureq::Agent::new_with_config(/* 1.5 s connect, 10 s response, 10 s body */),
+    dead_hosts: /* hosts whose connect failed, skipped for 30 s */,
 });
 ```
 
