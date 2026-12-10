@@ -84,7 +84,7 @@ impl TopologyChanges {
 /// `sonos-sdk`) and gains a variant every time a property is added. Without it,
 /// every consumer `match` would be exhaustive-by-default and adding a property
 /// would be a breaking change; consumers must include a `_ =>` arm.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum PropertyChange {
     Volume(Volume),

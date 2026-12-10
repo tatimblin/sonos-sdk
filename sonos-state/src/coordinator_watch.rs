@@ -14,6 +14,13 @@
 //! watched speaker now. After every topology change the state layer moves each
 //! one whose coordinator changed, taking the lease on the new target before it
 //! releases the old one, so a subscription both share stays open.
+//!
+//! Only a topology event says that a coordinator changed, so while any
+//! coordinator watch exists they share one lease on a `ZoneGroupTopology`
+//! subscription. Any speaker's view describes the whole household, so one is
+//! enough. It is held under [`TOPOLOGY_KEY`], which no property has, so it
+//! makes no `ChangeEvent` watched: a `GroupMembership` event is still emitted
+//! only for a speaker whose `group_membership` is watched.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -25,6 +32,10 @@ use sonos_events::{EventManagerError, SonosEventManager, WatchGuard};
 
 use crate::model::SpeakerId;
 use crate::state::{release_direct_watch, retain_direct_watch, StateStore, WatchCounts};
+
+/// The watched-set key the shared topology lease registers under. No property
+/// has it, so the pair it marks emits nothing.
+pub(crate) const TOPOLOGY_KEY: &str = "coordinator_watch_topology";
 
 /// Every live [`CoordinatorWatch`] of one `StateManager`, so a topology change
 /// can move them.
@@ -38,6 +49,9 @@ pub(crate) struct CoordinatorWatches {
     /// the target while holding it, so a watch acquired during a topology
     /// change is either resolved after the change or seen by its retarget.
     watches: Mutex<Vec<Weak<Routed>>>,
+    /// The topology lease every watch shares: weak, so it is released with
+    /// the last watch.
+    topology: Mutex<Weak<WatchGuard>>,
 }
 
 impl CoordinatorWatches {
@@ -66,6 +80,7 @@ impl CoordinatorWatches {
     ) -> Result<CoordinatorWatch, EventManagerError> {
         let manager = self.manager()?;
         let mut watches = self.watches.lock();
+        let topology = self.topology_lease(&manager, speaker_id, speaker_ip)?;
         let (id, ip) = store.read().coordinator_target(speaker_id, speaker_ip);
         let guard = manager.acquire_watch(&id, key, ip, service)?;
         // The speaker's own pair is what its watchers are told about. Held
@@ -83,10 +98,33 @@ impl CoordinatorWatches {
                 ip,
                 _guard: guard,
             }),
+            _topology: topology,
         });
         watches.retain(|watch| watch.strong_count() > 0);
         watches.push(Arc::downgrade(&routed));
         Ok(CoordinatorWatch(routed))
+    }
+
+    /// The topology lease the watches share, taken on `speaker_id`'s own
+    /// subscription if no watch holds one.
+    fn topology_lease(
+        &self,
+        manager: &SonosEventManager,
+        speaker_id: &SpeakerId,
+        speaker_ip: IpAddr,
+    ) -> Result<Arc<WatchGuard>, EventManagerError> {
+        let mut topology = self.topology.lock();
+        if let Some(lease) = topology.upgrade() {
+            return Ok(lease);
+        }
+        let lease = Arc::new(manager.acquire_watch(
+            speaker_id,
+            TOPOLOGY_KEY,
+            speaker_ip,
+            Service::ZoneGroupTopology,
+        )?);
+        *topology = Arc::downgrade(&lease);
+        Ok(lease)
     }
 
     /// Move every watch whose speaker's coordinator is no longer the one it
@@ -115,6 +153,8 @@ struct Routed {
     service: Service,
     watched: Arc<RwLock<WatchCounts>>,
     target: Mutex<Target>,
+    /// Keeps the topology subscription that tells this watch when to move.
+    _topology: Arc<WatchGuard>,
 }
 
 /// The speaker whose subscription a watch leases.
