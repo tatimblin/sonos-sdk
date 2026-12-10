@@ -22,6 +22,9 @@ description: Troubleshoot when speakers aren't found on the network.
 4. If SSDP finds nothing but a stale cache exists, the stale devices are used
 5. If there is no cache and SSDP finds nothing, `new()` returns
    `SdkError::DiscoveryFailed`
+6. It then asks the speakers for the group topology, three at a time, starting
+   with the speaker that answered last time (the cache remembers its IP) and
+   leaving Roam, Move and Sub models for last. The first answer is used
 
 Steps 3–5 require multicast UDP to work on your network.
 
