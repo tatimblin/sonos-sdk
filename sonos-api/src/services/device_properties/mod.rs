@@ -10,6 +10,10 @@
 //!
 //! let op = device_properties::get_zone_attributes().build()?;
 //! let zone = client.execute_enhanced("192.168.1.100", op)?;
+//!
+//! // Status light and button lock: On/Off on the wire, bool here
+//! let light = client.execute_enhanced("192.168.1.100", device_properties::get_led_state().build()?)?;
+//! client.execute_enhanced("192.168.1.100", device_properties::set_led_state(!light.current_led_state).build()?)?;
 //! ```
 //!
 //! # Event Subscriptions

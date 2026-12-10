@@ -220,6 +220,12 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `room_name` | `RoomName` | Room name as the Sonos app shows it; follows a rename, unlike the fixed `speaker.name` |
 | `software_version` | `SoftwareVersion` | Firmware build (e.g. `92.0-71170`); follows a firmware update |
 
+### Device settings (DeviceProperties)
+| Property | Type | Description |
+|----------|------|-------------|
+| `status_light` | `StatusLight` (bool) | Status light on. Not evented: a watch fetches it after every DeviceProperties event |
+| `button_lock` | `ButtonLock` (bool) | Physical buttons locked. Not evented: a watch fetches it after every DeviceProperties event |
+
 ### Group Properties (GroupRenderingControl)
 
 These live on `Group`, not `Speaker`, and follow the same get/fetch/watch pattern:

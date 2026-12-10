@@ -14,7 +14,7 @@ use crate::SonosClient;
 ///
 /// Status light and button lock are not evented at all: changing either sends
 /// a NOTIFY whose variables are all unchanged, so their values must be fetched
-/// with `GetLEDState` / `GetButtonLockState`.
+/// with `GetLEDState` / `GetButtonLockState`. Only `poll()` fills them.
 ///
 /// `#[non_exhaustive]`, so a new event variable is not a breaking change.
 /// Outside this crate, start from `DevicePropertiesState::default()` (every
@@ -78,19 +78,37 @@ pub struct DevicePropertiesState {
     /// settings change on any speaker sends a NOTIFY to every DeviceProperties
     /// subscriber that differs only here.
     pub settings_replication_state: Option<String>,
+
+    /// Whether the status light is on (`GetLEDState`). Not evented: only
+    /// `poll()` fills it, and a NOTIFY leaves it `None`.
+    pub led_state: Option<bool>,
+
+    /// Whether the physical buttons are locked (`GetButtonLockState`). Not
+    /// evented: only `poll()` fills it, and a NOTIFY leaves it `None`.
+    pub button_lock_state: Option<bool>,
 }
 
 /// Poll a speaker for its DeviceProperties state.
 ///
-/// One request, `GetZoneAttributes`, fills `zone_name`, `icon` and
-/// `configuration`. No action returns the other fields, so they poll as `None`.
+/// `GetZoneAttributes` fills `zone_name`, `icon` and `configuration`;
+/// `GetLEDState` and `GetButtonLockState` (optional: `None` on failure) fill
+/// `led_state` and `button_lock_state`. No action returns the other fields, so
+/// they poll as `None`.
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<DevicePropertiesState> {
     let zone = client.execute_enhanced(ip, super::get_zone_attributes_operation().build()?)?;
+    let led = crate::services::poll_optional(client, ip, super::get_led_state_operation().build());
+    let button_lock = crate::services::poll_optional(
+        client,
+        ip,
+        super::get_button_lock_state_operation().build(),
+    );
 
     Ok(DevicePropertiesState {
         zone_name: Some(zone.current_zone_name),
         icon: Some(zone.current_icon),
         configuration: Some(zone.current_configuration),
+        led_state: led.map(|r| r.current_led_state),
+        button_lock_state: button_lock.map(|r| r.current_button_lock_state),
         ..Default::default()
     })
 }

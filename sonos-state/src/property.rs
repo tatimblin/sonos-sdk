@@ -1770,6 +1770,68 @@ impl std::fmt::Display for SoftwareVersion {
     }
 }
 
+/// Whether the speaker's status light is on
+///
+/// Not evented: changing it sends a DeviceProperties NOTIFY in which no
+/// variable changed, so the SDK fetches it again (`GetLEDState`) after every
+/// DeviceProperties event while it is watched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusLight(pub bool);
+
+impl Property for StatusLight {
+    const KEY: &'static str = "status_light";
+}
+
+impl SonosProperty for StatusLight {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::DeviceProperties;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::StatusLight(*self))
+    }
+}
+
+impl StatusLight {
+    pub fn new(on: bool) -> Self {
+        Self(on)
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.0
+    }
+}
+
+/// Whether the speaker's physical buttons are locked
+///
+/// Not evented: changing it sends a DeviceProperties NOTIFY in which no
+/// variable changed, so the SDK fetches it again (`GetButtonLockState`) after
+/// every DeviceProperties event while it is watched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ButtonLock(pub bool);
+
+impl Property for ButtonLock {
+    const KEY: &'static str = "button_lock";
+}
+
+impl SonosProperty for ButtonLock {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::DeviceProperties;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::ButtonLock(*self))
+    }
+}
+
+impl ButtonLock {
+    pub fn new(locked: bool) -> Self {
+        Self(locked)
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.0
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.

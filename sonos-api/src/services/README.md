@@ -32,7 +32,7 @@ Sonos devices expose multiple UPnP services, each handling a specific domain:
 | [`group_rendering_control`](group_rendering_control/) | Group audio control | GroupVolume, GroupMute, SnapshotGroupVolume | Group volume and mute changes |
 | [`zone_group_topology`](zone_group_topology/) | Speaker grouping | GetZoneGroupState | Group membership changes |
 | [`group_management`](group_management/) | Group membership | AddMember, RemoveMember, ReportTrackBufferingResult | Group coordinator and member state |
-| [`device_properties`](device_properties/) | Per-speaker device settings | GetZoneAttributes | Room name, bonding, battery text, microphone |
+| [`device_properties`](device_properties/) | Per-speaker device settings | GetZoneAttributes, Get/SetLEDState, Get/SetButtonLockState | Room name, bonding, battery text, microphone |
 
 ### Service Mapping
 

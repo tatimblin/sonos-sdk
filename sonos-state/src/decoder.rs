@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 use sonos_api::services::av_transport::state::AVTransportState;
+use sonos_api::services::device_properties::state::DevicePropertiesState;
 use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
 use sonos_api::services::rendering_control::state::RenderingControlState;
 use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
@@ -17,11 +18,12 @@ use std::net::IpAddr;
 use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
-    AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
-    GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource,
-    MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode, PlaybackState, Position,
-    RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
+    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
+    MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
+    PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -118,6 +120,8 @@ pub enum PropertyChange {
     Battery(Battery),
     RoomName(RoomName),
     SoftwareVersion(SoftwareVersion),
+    StatusLight(StatusLight),
+    ButtonLock(ButtonLock),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -174,6 +178,8 @@ impl PropertyChange {
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::SoftwareVersion(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::StatusLight(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::ButtonLock(v) => store.set(speaker_id, *v, stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -251,6 +257,8 @@ impl PropertyChange {
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::KEY,
+            PropertyChange::StatusLight(_) => StatusLight::KEY,
+            PropertyChange::ButtonLock(_) => ButtonLock::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -293,6 +301,8 @@ impl PropertyChange {
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SCOPE,
+            PropertyChange::StatusLight(_) => StatusLight::SCOPE,
+            PropertyChange::ButtonLock(_) => ButtonLock::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -335,6 +345,8 @@ impl PropertyChange {
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SERVICE,
+            PropertyChange::StatusLight(_) => StatusLight::SERVICE,
+            PropertyChange::ButtonLock(_) => ButtonLock::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -354,9 +366,7 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // GroupManagement is action-only; group changes surface via
         // ZoneGroupTopology events. Neither has properties to decode.
         EventData::ZoneGroupTopology(_) | EventData::GroupManagement(_) => vec![],
-        // No DeviceProperties variable is a typed property yet; its NOTIFYs reach
-        // consumers as diagnostics.
-        EventData::DeviceProperties(_) => vec![],
+        EventData::DeviceProperties(dp) => decode_device_properties(dp),
         // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
         // a new service here. Give it an arm above; until then its events decode to
         // nothing.
@@ -617,6 +627,25 @@ fn decode_group_rendering_control(event: &GroupRenderingControlState) -> Vec<Pro
         changes.push(PropertyChange::GroupVolumeChangeable(
             GroupVolumeChangeable(changeable),
         ));
+    }
+
+    changes
+}
+
+/// Decode DeviceProperties event data
+///
+/// A NOTIFY carries neither the status light nor the button lock, so it
+/// decodes to nothing here; the event worker fetches them on every
+/// DeviceProperties event instead. Only a poll carries them.
+fn decode_device_properties(event: &DevicePropertiesState) -> Vec<PropertyChange> {
+    let mut changes = vec![];
+
+    if let Some(on) = event.led_state {
+        changes.push(PropertyChange::StatusLight(StatusLight(on)));
+    }
+
+    if let Some(locked) = event.button_lock_state {
+        changes.push(PropertyChange::ButtonLock(ButtonLock(locked)));
     }
 
     changes
@@ -1272,6 +1301,24 @@ mod tests {
             decode("0")[..],
             [PropertyChange::OutputFixed(OutputFixed(false))]
         ));
+    }
+
+    #[test]
+    fn test_decode_device_properties_poll_carries_light_and_lock() {
+        let mut polled = DevicePropertiesState::default();
+        polled.led_state = Some(true);
+        polled.button_lock_state = Some(false);
+        assert!(matches!(
+            decode_device_properties(&polled)[..],
+            [
+                PropertyChange::StatusLight(StatusLight(true)),
+                PropertyChange::ButtonLock(ButtonLock(false))
+            ]
+        ));
+
+        let mut notified = DevicePropertiesState::default();
+        notified.zone_name = Some("Basement".to_string());
+        assert!(decode_device_properties(&notified).is_empty());
     }
 
     #[test]

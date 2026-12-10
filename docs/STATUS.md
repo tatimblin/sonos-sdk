@@ -19,7 +19,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | GroupRenderingControl | Done | Done | Done | Done | Done | Partial [1] | Done |
 | ZoneGroupTopology | Done | Done | Done | Done | Partial [2] | Done | — |
 | GroupManagement | Done | Done | Done [3] | None | None | — | Deferred [4] |
-| DeviceProperties | Partial [5] | Done | Partial [6] | None [7] | None | None | None |
+| DeviceProperties | Partial [5] | Done | Partial [6] | Partial [7] | Partial [7] | Partial [7] | Partial [7] |
 
 **Footnotes:**
 
@@ -27,9 +27,9 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 2. `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
 3. GroupManagement is action-only (`AddMember`, `RemoveMember`, `ReportTrackBufferingResult`, `SetSourceAreaIds` — no Get operations); poller returns stable empty state so polling never emits spurious change events
 4. The GroupManagement UPnP operations are unexposed in the SDK. The ergonomic group-lifecycle API is implemented over AVTransport instead: `Group::add_speaker` (`x-rincon:` via `SetAVTransportURI`), `Group::remove_speaker` and `Group::dissolve` (`BecomeCoordinatorOfStandaloneGroup`) in `sonos-sdk/src/group.rs`
-5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and one operation, `GetZoneAttributes`. `GetLEDState`, `GetButtonLockState` and the setters are not added yet
-6. Polls `GetZoneAttributes` only (zone name, icon, configuration); the other modelled variables have no Get action and change only through NOTIFYs
-7. No typed property yet: events decode to nothing and reach consumers as diagnostics. sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`. Nothing in sonos-sdk subscribes DeviceProperties yet
+5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and five operations: `GetZoneAttributes`, `GetLEDState`/`SetLEDState` and `GetButtonLockState`/`SetButtonLockState`. Other DeviceProperties actions are not added
+6. Polls `GetZoneAttributes` (zone name, icon, configuration), `GetLEDState` and `GetButtonLockState`; the other modelled variables have no Get action and change only through NOTIFYs
+7. `StatusLight` and `ButtonLock` on Speaker (`status_light`, `button_lock`: get, fetch, watch, set). Neither is evented: a change sends a NOTIFY in which nothing changed, so each watched one is fetched again after every DeviceProperties event. The other variables reach consumers only as diagnostics. sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`
 
 ### Unstarted Services
 
@@ -112,7 +112,8 @@ Write operations exposed as ergonomic methods on Speaker and Group.
 Adding entirely new services end-to-end using the [4-layer pattern](adding-services.md).
 
 - [x] DeviceProperties plumbing: API service, events, polling, diagnostics (no typed properties)
-- [ ] DeviceProperties properties: status light, button lock, microphone, stereo pair
+- [x] DeviceProperties properties: status light, button lock
+- [ ] DeviceProperties properties: microphone, stereo pair
 - [ ] Queue — high user value for playlist management
 - [ ] ContentDirectory — browse media libraries
 - [ ] AlarmClock, MusicServices, AudioIn, HTControl, ConnectionManager, SystemProperties, VirtualLineIn

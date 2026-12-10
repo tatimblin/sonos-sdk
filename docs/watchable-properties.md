@@ -38,6 +38,8 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |
 | `SoftwareVersion` | `software_version` | ZoneGroupTopology | `speaker.software_version` | yes (`GetZoneGroupState`) | yes |
+| `StatusLight` | `status_light` | DeviceProperties | `speaker.status_light` | yes (`GetLEDState`) | yes (fetched after every DeviceProperties event) |
+| `ButtonLock` | `button_lock` | DeviceProperties | `speaker.button_lock` | yes (`GetButtonLockState`) | yes (fetched after every DeviceProperties event) |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
@@ -65,6 +67,12 @@ These rows are the exceptions worth knowing:
   generation makes the SDK fetch `GetRemainingSleepTimerDuration` from the coordinator.
   `remaining_ms` is a snapshot from that fetch; it does not count down in the cache, and a
   timer that runs out sends no event, so the last snapshot stays until the next fetch.
+- **`StatusLight` and `ButtonLock` are fetched on every DeviceProperties event.** Neither
+  is evented: setting either sends a DeviceProperties NOTIFY in which no variable changed.
+  So while one is watched, the SDK fetches it (`GetLEDState`, `GetButtonLockState`) after
+  each DeviceProperties event from that speaker, and once when the watch starts. A NOTIFY
+  that only bumps the household's `SettingsReplicationState` is dropped first and fetches
+  nothing. Under polling, the poll reads both values itself.
 - **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
   member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
   fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`

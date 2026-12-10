@@ -78,8 +78,8 @@ async fn poll_sonos(
         Service::GroupManagement => {
             return Ok(EventData::GroupManagement(GroupManagementState::default()));
         }
-        // One request (GetZoneAttributes): zone name, icon and configuration. The
-        // other variables have no Get action and poll as `None`.
+        // GetZoneAttributes (zone name, icon, configuration), plus GetLEDState and
+        // GetButtonLockState. The other variables have no Get action and poll as `None`.
         Service::DeviceProperties => {
             |client, ip| device_properties::state::poll(client, ip).map(EventData::DeviceProperties)
         }

@@ -229,6 +229,10 @@ pub struct Speaker {
     pub room_name: RoomNameHandle,            // ZoneName; follows a rename, unlike `name`
     pub software_version: SoftwareVersionHandle, // e.g. "92.0-71170"; follows a firmware update
 
+    // DeviceProperties
+    pub status_light: StatusLightHandle,      // not evented: fetched after every DP event (§4.7)
+    pub button_lock: ButtonLockHandle,        // not evented: fetched after every DP event (§4.7)
+
     context: Arc<SpeakerContext>,
 }
 ```
@@ -990,9 +994,9 @@ the last manual `fetch()`. They carry only a counter for the sleep timer, never 
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
 service's events, or which moved counter, make which property stale; `Position` is stale after a
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
-`SleepTimerGeneration`), and asks for every watched coordinator-owned property when a speaker
+`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event), and asks for every watched coordinator-owned property when a speaker
 becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
-`watch()` also asks for a refresh of `Position` and `SleepTimer` (`REFRESHED_ON_WATCH`,
+`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight` and `ButtonLock` (`REFRESHED_ON_WATCH`,
 `refresh::refreshes`), because events never carry their value and the event that last moved it
 may have arrived before anyone watched.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
@@ -1002,7 +1006,7 @@ coordinator twice), and runs the key's fetch from the `FETCHES` table, a normal
 `PropertyHandle<P>::fetch()` that writes through the store. A key with no row is logged and
 skipped.
 
-`FETCHES` has a row for every key the state layer can ask for: the two above and the other
+`FETCHES` has a row for every key the state layer can ask for: the four above and the other
 coordinator-owned properties (`PlaybackState`, `CurrentTrack`, `PlayMode`, `CrossfadeMode`,
 `TransportActions`, `MediaSource`). Another value that events omit, or only hint at (a counter that changes with
 it), joins with one row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
@@ -1113,6 +1117,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
+| `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |
