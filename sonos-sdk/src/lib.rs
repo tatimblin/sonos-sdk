@@ -66,6 +66,8 @@
 //! - `sleep_timer` - Sleep timer state (fetched when an event says it changed)
 //! - `transport_actions` - Which transport actions (play, pause, next...) the source allows
 //! - `transport_status` - Whether the transport is OK or the last playback attempt failed
+//! - `alarm_running` - Whether an alarm is playing on the group (event-only, no fetch)
+//! - `snooze_running` - Whether the running alarm is snoozed (event-only, no fetch)
 //! - `valid_play_modes` - Which play modes (shuffle, repeat, crossfade) the source allows
 //! - `media_source` - What the group plays from (queue, TV, line-in, Spotify Connect...) and its name
 //! - `next_track` - The track that plays after the current one (event-only, no fetch)
@@ -155,16 +157,17 @@ pub mod sonos_discovery {
 
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{
-    Alarm, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember, BondedSet,
-    ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
+    Alarm, AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember,
+    BondedSet, ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
     CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute,
     GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected,
     LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,
     PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
-    SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions,
-    TransportStatus, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
+    SatelliteRole, SleepTimer, SnoozeRunning, SoftwareVersion, SpeakerId, SpeechEnhancement,
+    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, TransportStatus, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome,
+    WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

@@ -16,15 +16,15 @@ pub use handles::{DiagnosticsHandle, WatchHandle, WatchMode};
 
 // Re-export type aliases for all property handles
 pub use handles::{
-    AlarmsHandle, AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, BondedSetHandle,
-    ButtonLockHandle, CrossfadeModeHandle, CurrentTrackHandle, FavoritesHandle,
+    AlarmRunningHandle, AlarmsHandle, AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle,
+    BondedSetHandle, ButtonLockHandle, CrossfadeModeHandle, CurrentTrackHandle, FavoritesHandle,
     GroupMembershipHandle, GroupMuteHandle, GroupVolumeChangeableHandle, GroupVolumeHandle,
     HeightChannelLevelHandle, IrRepeaterHandle, LineInConnectedHandle, LineInLevelHandle,
     LoudnessHandle, MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle,
     NextTrackHandle, NightModeHandle, OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle,
     PlaybackStateHandle, PlaylistsHandle, PositionHandle, QueueHandle, QueuePositionHandle,
-    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeechEnhancementHandle,
-    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TransportStatusHandle,
-    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    RoomNameHandle, SleepTimerHandle, SnoozeRunningHandle, SoftwareVersionHandle,
+    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
+    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
+    TransportStatusHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };

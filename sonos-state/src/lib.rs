@@ -97,16 +97,16 @@ pub use iter::ChangeIterator;
 
 // Properties
 pub use property::{
-    Alarm, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember, BondedSet,
-    ButtonLock, ChannelRole, ChargingState, CrossfadeMode, CurrentTrack, Favorite, FavoriteKind,
-    Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
-    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackSource, PlaybackState, Playlist, Playlists, Position, Property, Queue,
-    QueueItem, QueuePosition, Recurrence, RoomName, SleepTimer, SoftwareVersion, SonosProperty,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, Topology, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
-    Weekday,
+    Alarm, AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember,
+    BondedSet, ButtonLock, ChannelRole, ChargingState, CrossfadeMode, CurrentTrack, Favorite,
+    FavoriteKind, Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume,
+    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
+    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
+    OutputFixed, PlayMode, PlaybackSource, PlaybackState, Playlist, Playlists, Position, Property,
+    Queue, QueueItem, QueuePosition, Recurrence, RoomName, SleepTimer, SnoozeRunning,
+    SoftwareVersion, SonosProperty, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, Topology, TransportActions, TransportStatus,
+    Treble, ValidPlayModes, Volume, Weekday,
 };
 
 // Model types

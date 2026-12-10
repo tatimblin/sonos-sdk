@@ -28,7 +28,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 
 **Footnotes:**
 
-1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as are AVTransport's `ValidPlayModes` and `NextTrack` and DeviceProperties' `MicEnabled`
+1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as are AVTransport's `ValidPlayModes`, `NextTrack`, `AlarmRunning` and `SnoozeRunning` and DeviceProperties' `MicEnabled`
 2. `GroupMembership`, `Battery`, `RoomName`, `SoftwareVersion` and `BondedSet` (from `HTSatChanMapSet`/`ChannelMapSet`) on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
 3. GroupManagement is action-only (`AddMember`, `RemoveMember`, `ReportTrackBufferingResult`, `SetSourceAreaIds` — no Get operations); poller returns stable empty state so polling never emits spurious change events
 4. The GroupManagement UPnP operations are unexposed in the SDK. The ergonomic group-lifecycle API is implemented over AVTransport instead: `Group::add_speaker` (`x-rincon:` via `SetAVTransportURI`), `Group::remove_speaker` and `Group::dissolve` (`BecomeCoordinatorOfStandaloneGroup`) in `sonos-sdk/src/group.rs`
@@ -114,6 +114,7 @@ Services that are started but have gaps across layers.
 - [x] AVTransport events: `next_track` from `NextTrackURI` and `NextTrackMetaData` (event-only: no action returns them; `GetMediaInfo`'s `NextURI` is `NextAVTransportURI`). The poll no longer copies `NextURI` into `next_track_uri`
 - [x] AVTransport events: `current_track.duration_ms` from `CurrentTrackDuration` (evented; fetched and polled with `GetPositionInfo`'s `TrackDuration`; `None` for streams, Spotify Connect and nothing loaded). It used to be decoded and dropped, because events never carry `RelTime` and `Position` needs both
 - [x] AVTransport events: `queue_position` from `CurrentTrack` and `NumberOfTracks` (evented; fetched and polled with `GetPositionInfo`'s `Track` and `GetMediaInfo`'s `NrTracks`): the current track's number and the track count. The poll now reads the track number from `Track` instead of `RelCount` (always 2147483647)
+- [x] AVTransport events: `alarm_running` and `snooze_running` from `AlarmRunning` and `SnoozeRunning` (event-only: no action returns them; `GetRunningAlarmProperties` fails with UPnP error 800 when no alarm runs). Verified live only as `false`: the household has no alarm, and none was created to fire one
 
 ### Tier 3: Reliability Under Firewall
 

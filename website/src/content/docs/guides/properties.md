@@ -27,6 +27,8 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `valid_play_modes` | `ValidPlayModes` | `.can_shuffle()`, `.can_repeat()`, `.can_repeat_one()`, `.can_crossfade()`, `.allows(PlayMode)` — events only, no `fetch()` |
 | `next_track` | `NextTrack` | Same fields and methods as `CurrentTrack`; `.is_empty()` when there is no next track — events only, no `fetch()` |
 | `queue_position` | `QueuePosition` | `.track` (1-based, `0` for none), `.total` — the queue's while the group plays it |
+| `alarm_running` | `AlarmRunning(bool)` | `.is_running() -> bool` — an alarm is playing on the group; events only, no `fetch()` |
+| `snooze_running` | `SnoozeRunning(bool)` | `.is_running() -> bool` — the running alarm is snoozed; events only, no `fetch()` |
 | `media_source` | `MediaSource` | `.uri` (`""` when nothing is loaded), `.title: Option<String>` (station or service name); plus `.source() -> Option<PlaybackSource>`, `.is_empty()` |
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |

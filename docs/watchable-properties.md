@@ -37,6 +37,8 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `NextTrack` | `next_track` | AVTransport | `speaker.next_track` | **no** | yes |
 | `QueuePosition` | `queue_position` | AVTransport | `speaker.queue_position` | yes (`GetPositionInfo` + `GetMediaInfo`) | yes |
 | `Queue` | `queue` | Queue | `speaker.queue` | yes (`Browse` of `Q:0` on the coordinator, paged) | yes (read when the queue's `UpdateID` moves) |
+| `AlarmRunning` | `alarm_running` | AVTransport | `speaker.alarm_running` | **no** | yes |
+| `SnoozeRunning` | `snooze_running` | AVTransport | `speaker.snooze_running` | **no** | yes |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |
@@ -73,6 +75,11 @@ These rows are the exceptions worth knowing:
   empty here). The first NOTIFY after `watch()` fills it and polling leaves it `None`. It
   is the coordinator's value; on Spotify Connect and other sources with no next track it
   `is_empty()`.
+- **`AlarmRunning` and `SnoozeRunning` have no `fetch()` either.** Every AVTransport NOTIFY
+  carries both, but no action returns them: `GetRunningAlarmProperties` fails with UPnP error
+  800 when no alarm is running. The first NOTIFY after `watch()` fills them and polling leaves
+  them `None`. They are the coordinator's values. For the running alarm's id, call
+  `Speaker::get_running_alarm_properties()`.
 - **`MicEnabled` has no `fetch()` and no `set()`.** Every DeviceProperties NOTIFY carries
   `MicEnabled`, but no action returns or sets it: most models switch the microphone with a
   physical button. The first NOTIFY after `watch()` fills it and polling leaves it `None`.

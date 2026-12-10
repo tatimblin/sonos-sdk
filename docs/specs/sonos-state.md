@@ -438,6 +438,10 @@ coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fe
 because the store keeps one value per type, with an empty URI read as `None` (`is_empty()`: no next track). Every
 AVTransport NOTIFY carries it, no action returns it, and it is coordinator-owned but not in
 `COORDINATOR_OWNED`.
+`AlarmRunning` and `SnoozeRunning` are AVTransport's `AlarmRunning` and `SnoozeRunning`
+(`0`/`1`), two types because a later NOTIFY carries only the one that changed. Every NOTIFY
+carries both and no action returns them (`GetRunningAlarmProperties` fails with UPnP error 800
+when no alarm runs), so they are event-only, coordinator-owned and not in `COORDINATOR_OWNED`.
 `MicEnabled` is DeviceProperties' `MicEnabled` (`0`/`1`), per speaker and event-only: no action
 returns it. Only a speaker with a microphone sends it; on one without, the value stays absent,
 because the topology's `MicEnabled` attribute says `0` for every speaker and cannot tell

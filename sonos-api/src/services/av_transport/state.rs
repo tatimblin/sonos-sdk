@@ -126,6 +126,16 @@ pub struct AVTransportState {
     /// `GetMediaInfo`'s `CurrentURIMetaData`). Its `dc:title` names the
     /// source, such as a radio station or `"Spotify"`; often `""`.
     pub av_transport_uri_metadata: Option<String>,
+
+    /// Whether an alarm is playing on this group (`AlarmRunning`, `0`/`1`).
+    /// No action returns it (`GetRunningAlarmProperties` gives the alarm's
+    /// id, and fails with UPnP error 800 when none is running), so it comes
+    /// only from events and a poll leaves it `None`.
+    pub alarm_running: Option<bool>,
+
+    /// Whether the running alarm is snoozed (`SnoozeRunning`, `0`/`1`).
+    /// Event-only, like `alarm_running`.
+    pub snooze_running: Option<bool>,
 }
 
 /// Poll a speaker for complete AVTransport state.
@@ -204,6 +214,8 @@ fn from_responses(
         sleep_timer_generation: sleep_timer.map(|t| t.current_sleep_timer_generation),
         current_transport_actions: actions.map(|a| a.actions),
         current_valid_play_modes: None,
+        alarm_running: None,
+        snooze_running: None,
     }
 }
 

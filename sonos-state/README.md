@@ -127,6 +127,8 @@ Sonos-specific property types with UPnP service metadata:
 | `NextTrack` | Speaker | AVTransport | Metadata of the track that plays next (event-only) |
 | `QueuePosition` | Speaker | AVTransport | Current track number and track count |
 | `Queue` | Speaker | Queue | The group coordinator's queue, every track; read with `Browse` of `Q:0` when the queue's `UpdateID` moves |
+| `AlarmRunning` (bool) | Speaker | AVTransport | An alarm is playing on the group (event-only) |
+| `SnoozeRunning` (bool) | Speaker | AVTransport | The running alarm is snoozed (event-only) |
 | `GroupMembership` | Speaker | ZoneGroupTopology | Group ID and coordinator flag |
 | `Battery` | Speaker | ZoneGroupTopology | Level, charging state and temperature (Roam, Move only) |
 | `RoomName` | Speaker | ZoneGroupTopology | Room name (`ZoneName`), following a rename |

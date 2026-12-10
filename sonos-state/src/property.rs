@@ -735,6 +735,71 @@ impl std::fmt::Display for TransportStatus {
     }
 }
 
+/// Whether an alarm is playing on the group (`AlarmRunning`)
+///
+/// Every AVTransport `LastChange` NOTIFY carries it as `r:AlarmRunning`
+/// (`0`/`1`), so the subscription's first NOTIFY fills it. Event-only: no
+/// action returns it. `GetRunningAlarmProperties` gives the running alarm's id
+/// and fails with UPnP error 800 when none is running.
+///
+/// The group coordinator's, like [`PlaybackState`]: a member reads the
+/// coordinator's copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlarmRunning(pub bool);
+
+impl Property for AlarmRunning {
+    const KEY: &'static str = "alarm_running";
+}
+
+impl SonosProperty for AlarmRunning {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::AlarmRunning(*self))
+    }
+}
+
+impl AlarmRunning {
+    pub fn new(running: bool) -> Self {
+        Self(running)
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.0
+    }
+}
+
+/// Whether the running alarm is snoozed (`SnoozeRunning`)
+///
+/// Carried as `r:SnoozeRunning` (`0`/`1`) in every AVTransport `LastChange`
+/// NOTIFY. Event-only and the group coordinator's, like [`AlarmRunning`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnoozeRunning(pub bool);
+
+impl Property for SnoozeRunning {
+    const KEY: &'static str = "snooze_running";
+}
+
+impl SonosProperty for SnoozeRunning {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::SnoozeRunning(*self))
+    }
+}
+
+impl SnoozeRunning {
+    pub fn new(snoozed: bool) -> Self {
+        Self(snoozed)
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.0
+    }
+}
+
 /// Playback position and duration, as of the last time it was read
 ///
 /// Not evented in practice: Sonos AVTransport events do not carry `RelTime`,
