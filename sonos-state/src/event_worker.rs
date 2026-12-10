@@ -3496,4 +3496,62 @@ mod tests {
             NEW_BASEMENT_IP.parse::<IpAddr>().unwrap()
         );
     }
+
+    /// Live (Basement in the Roam's group, 2026-12-09): with only the
+    /// Basement watched, the Roam emitted its own `PlaybackState` events too,
+    /// because the lease on its subscription marked its pair watched.
+    #[test]
+    fn test_a_members_watch_does_not_watch_its_coordinator() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let basement = group.watch_basement();
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(roam_transport_state("PAUSED_PLAYBACK"), &basement);
+
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.basement.clone(),
+                PropertyChange::PlaybackState(PlaybackState::Paused)
+            )]
+        );
+        assert!(
+            basement
+                .registry
+                .is_live(ROAM_IP.parse().unwrap(), Service::AVTransport),
+            "the lease still keeps the Roam's subscription live"
+        );
+    }
+
+    /// Someone who watches the coordinator itself is still told.
+    #[test]
+    fn test_a_coordinator_watched_beside_its_member_is_told() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let basement = group.watch_basement();
+        let _roam = basement
+            .watches
+            .acquire(
+                &group.store,
+                &group.watched,
+                &group.roam,
+                ROAM_IP.parse().unwrap(),
+                PlaybackState::KEY,
+                Service::AVTransport,
+            )
+            .unwrap();
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(roam_transport_state("PAUSED_PLAYBACK"), &basement);
+
+        let paused = PropertyChange::PlaybackState(PlaybackState::Paused);
+        assert_eq!(
+            told(&events),
+            vec![
+                (group.roam.clone(), paused.clone()),
+                (group.basement.clone(), paused)
+            ]
+        );
+    }
 }

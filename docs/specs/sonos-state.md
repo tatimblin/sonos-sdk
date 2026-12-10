@@ -680,6 +680,14 @@ after a regroup (3.2). The pair is held directly, not through the guard, because
 subscription may be another speaker's and is torn down on its own schedule. Dropping the watch
 releases the hold and whichever lease it holds then.
 
+The guard on the coordinator registers under a private per-service key (`target_key()`, such
+as `coordinator_watch_av_transport`), not the property's key. No property has that key, so a
+member's watch does not mark the coordinator's own `(coordinator_id, key)` pair watched, and
+the coordinator emits a `ChangeEvent` only if something watches it. The key is mapped to the
+service in `key_to_service`, so `is_live` and `record_delivery` still count the coordinator's
+subscription as live while the lease is held. Before this, watching only a member made its
+coordinator emit `PlaybackState`, `CurrentTrack` and other events that nobody asked for.
+
 **Why the move lives here, not in the SDK.** The state layer is the one that sees a topology
 change: the event worker applies it, and knows the new coordinators the moment it has. Moving
 the leases there needs nothing new crossing the crate boundary and happens on the thread that
