@@ -62,20 +62,20 @@ impl SpeakerContext {
     /// the speaker ignores volume changes then.
     ///
     /// The [`OutputFixed`] value is trusted only while it is watched and this
-    /// speaker's RenderingControl subscription is delivering updates: every
-    /// NOTIFY and every poll carries it. A value left from an earlier
-    /// subscription may be stale, so then, as when it is unwatched or not yet
-    /// known, the write is sent as is.
+    /// speaker's RenderingControl subscription is live with its latest update
+    /// by NOTIFY: every NOTIFY carries it. A poll does not always (its
+    /// `GetOutputFixed` call is optional, and some satellites refuse it), so
+    /// while polling the stored value may be left from an earlier
+    /// subscription. Then, as when it is unwatched or not yet known, the
+    /// write is sent as is.
     pub(crate) fn check_volume_writable(&self) -> Result<(), SdkError> {
         let state = &self.state_manager;
-        if !state.is_watched(&self.speaker_id, OutputFixed::KEY) {
+        if !state.is_watched(&self.speaker_id, OutputFixed::KEY)
+            || !state.is_notified(self.current_ip(), Service::RenderingControl)
+        {
             return Ok(());
         }
-        let ip = self.current_ip();
-        let delivering = state.is_notified(ip, Service::RenderingControl)
-            || state.is_polling(ip, Service::RenderingControl);
-        let fixed = state.get_property::<OutputFixed>(&self.speaker_id) == Some(OutputFixed(true));
-        if delivering && fixed {
+        if state.get_property::<OutputFixed>(&self.speaker_id) == Some(OutputFixed(true)) {
             return Err(SdkError::InvalidOperation(
                 "volume cannot be changed while the line-out is fixed (output_fixed): \
                  the speaker ignores volume changes; set the volume on the amplifier it feeds"

@@ -1130,7 +1130,7 @@ mod tests {
     }
 
     /// Every Master volume write refuses, before anything is sent, while a
-    /// watched `output_fixed` delivered by the live subscription is `true`.
+    /// watched `output_fixed` delivered by the live subscription's NOTIFY is `true`.
     #[cfg(feature = "test-support")]
     #[test]
     fn test_volume_writes_refuse_while_the_line_out_is_fixed() {
@@ -1158,7 +1158,8 @@ mod tests {
     }
 
     /// The check refuses only on a value it can trust: watched, and from this
-    /// speaker's RenderingControl subscription while it delivers updates.
+    /// speaker's RenderingControl subscription while NOTIFYs deliver it. A
+    /// poll may not carry `OutputFixed`, so a polling subscription is not trusted.
     #[cfg(feature = "test-support")]
     #[test]
     fn test_volume_check_trusts_only_a_live_watched_value() {
@@ -1172,7 +1173,10 @@ mod tests {
         assert!(!refuses(), "watched, but no update yet: an old value");
 
         manager.record_test_delivery(ip, Service::RenderingControl, true);
-        assert!(refuses(), "polled: a poll carries OutputFixed");
+        assert!(
+            !refuses(),
+            "polled: the poll may not have carried OutputFixed"
+        );
 
         manager.record_test_delivery(ip, Service::RenderingControl, false);
         assert!(refuses(), "delivered by NOTIFY");

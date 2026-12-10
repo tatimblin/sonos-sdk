@@ -81,7 +81,8 @@ if speaker.output_fixed.fetch()?.is_fixed() {
 
 While `output_fixed` is watched, `set_volume`, `set_relative_volume` and
 `volume.set()` return an error for a fixed line-out instead of sending a change
-the speaker would ignore. Until the first event arrives, or without the watch,
+the speaker would ignore. Until the first event arrives, while the speaker is
+polled instead of sending events, or without the watch,
 the volume is sent as before:
 
 ```rust

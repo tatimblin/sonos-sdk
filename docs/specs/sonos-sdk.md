@@ -433,10 +433,12 @@ itself answers UPnP error 712.
 The Master volume writes (`Speaker::set_volume`, `set_relative_volume` and `volume.set()`)
 check `output_fixed` the same way, through `SpeakerContext::check_volume_writable`. A speaker
 whose line-out is fixed ignores volume changes, so while `output_fixed` is watched,
-this speaker's RenderingControl subscription has delivered an update (`is_notified` or
-`is_polling`: every NOTIFY and every poll carries `OutputFixed`) and the value is `true`, the
-write fails with `SdkError::InvalidOperation` and nothing is sent. Unwatched, or before the
-subscription's first update, the volume is sent as before. `balance.set()` writes the `LF`/`RF`
+this speaker's RenderingControl subscription is notified (`is_notified`: every NOTIFY carries
+`OutputFixed`) and the value is `true`, the write fails with `SdkError::InvalidOperation` and
+nothing is sent. A poll does not always carry `OutputFixed` (`GetOutputFixed` is an optional
+poll call, and the Basement One satellites refuse it with UPnP 803), so while the subscription
+polls, the stored value may be left from an earlier subscription and is not trusted.
+Unwatched, polling, or before the subscription's first NOTIFY, the volume is sent as before. `balance.set()` writes the `LF`/`RF`
 channel volumes and is not checked; `Group` volume writes are not checked either. No speaker
 in the test household supports fixed output (`GetSupportsOutputFixed` is 0 everywhere), so this
 is verified by unit tests only.
