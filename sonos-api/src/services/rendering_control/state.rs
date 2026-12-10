@@ -42,10 +42,11 @@ pub struct RenderingControlState {
     /// Current mute state for Master channel
     pub master_mute: Option<String>,
 
-    /// Current volume level (0-100) for Left Front channel
+    /// Left Front channel volume (0-100). Independent of Master: Sonos stores
+    /// the app's balance slider here, with 100 on both sides when centred.
     pub lf_volume: Option<String>,
 
-    /// Current volume level (0-100) for Right Front channel
+    /// Right Front channel volume (0-100). See `lf_volume`.
     pub rf_volume: Option<String>,
 
     /// Current mute state for Left Front channel
@@ -62,9 +63,6 @@ pub struct RenderingControlState {
 
     /// Current loudness setting
     pub loudness: Option<String>,
-
-    /// Balance setting (-100 to +100)
-    pub balance: Option<String>,
 
     /// Additional channel configurations (can be extended)
     pub other_channels: HashMap<String, String>,
@@ -118,8 +116,9 @@ pub struct HomeTheaterState {
 
 /// Poll a speaker for complete RenderingControl state.
 ///
-/// Calls GetVolume (required), GetMute, GetBass, GetTreble, GetLoudness
-/// (optional — fall back to None on failure).
+/// Calls GetVolume for Master (required), then GetMute, GetBass, GetTreble,
+/// GetLoudness and GetVolume for LF and RF (optional — fall back to None on
+/// failure).
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlState> {
     let volume = client.execute_enhanced(
         ip,
@@ -138,6 +137,14 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlSta
         ip,
         super::get_loudness_operation("Master".to_string()).build(),
     );
+    let channel_volume = |channel: &str| {
+        crate::services::poll_optional(
+            client,
+            ip,
+            super::get_volume_operation(channel.to_string()).build(),
+        )
+        .map(|v| v.current_volume.to_string())
+    };
 
     Ok(RenderingControlState {
         master_volume: Some(volume.current_volume.to_string()),
@@ -145,11 +152,10 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlSta
         bass: bass.map(|b| b.current_bass.to_string()),
         treble: treble.map(|t| t.current_treble.to_string()),
         loudness: loudness.map(|l| if l.current_loudness { "1" } else { "0" }.to_string()),
-        lf_volume: None,
-        rf_volume: None,
+        lf_volume: channel_volume("LF"),
+        rf_volume: channel_volume("RF"),
         lf_mute: None,
         rf_mute: None,
-        balance: None,
         other_channels: HashMap::new(),
         home_theater: HomeTheaterState::default(),
     })

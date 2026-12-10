@@ -244,6 +244,66 @@ impl Loudness {
     }
 }
 
+/// Left/right balance: the volume of the left (`LF`) and right (`RF`) channels,
+/// 0-100 each.
+///
+/// Sonos keeps the app's balance slider here, apart from the Master volume.
+/// Centred is 100 on both sides; moving the slider lowers the far side, so
+/// `left: 0, right: 100` plays only the right channel. A bonded satellite
+/// reports its Master volume on both sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Balance {
+    pub left: u8,
+    pub right: u8,
+}
+
+impl Property for Balance {
+    const KEY: &'static str = "balance";
+}
+
+impl SonosProperty for Balance {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::RenderingControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Balance(*self))
+    }
+}
+
+impl Balance {
+    /// Both channels at full volume.
+    pub const CENTER: Self = Self {
+        left: 100,
+        right: 100,
+    };
+
+    /// Each channel is clamped to 0-100.
+    pub fn new(left: u8, right: u8) -> Self {
+        Self {
+            left: left.min(100),
+            right: right.min(100),
+        }
+    }
+
+    /// The slider position from -100 (fully left) through 0 (centred) to 100
+    /// (fully right): one side at 100 and the other lowered by `position`.
+    pub fn from_position(position: i8) -> Self {
+        let offset = position.unsigned_abs().min(100);
+        if position < 0 {
+            Self::new(100, 100 - offset)
+        } else {
+            Self::new(100 - offset, 100)
+        }
+    }
+
+    /// The slider position, `right - left`: -100 fully left, 0 centred, 100
+    /// fully right.
+    pub fn position(&self) -> i8 {
+        // Clamped to 100, so the difference fits in an i8.
+        (i16::from(self.right.min(100)) - i16::from(self.left.min(100))) as i8
+    }
+}
+
 // ============================================================================
 // Speaker-scoped home theater settings (from RenderingControl GetEQ/SetEQ)
 // ============================================================================
@@ -1208,6 +1268,20 @@ mod tests {
         assert_eq!(Volume::new(50).value(), 50);
         assert_eq!(Volume::new(150).value(), 100);
         assert_eq!(Volume::new(0).value(), 0);
+    }
+
+    #[test]
+    fn test_balance_position() {
+        assert_eq!(Balance::CENTER.position(), 0);
+        assert_eq!(Balance::new(0, 100).position(), 100);
+        assert_eq!(Balance::new(100, 0).position(), -100);
+        assert_eq!(Balance::new(200, 0).position(), -100);
+        assert_eq!(Balance::from_position(100), Balance::new(0, 100));
+        assert_eq!(Balance::from_position(-30), Balance::new(100, 70));
+        assert_eq!(Balance::from_position(i8::MIN), Balance::new(100, 0));
+        for position in -100..=100 {
+            assert_eq!(Balance::from_position(position).position(), position);
+        }
     }
 
     #[test]

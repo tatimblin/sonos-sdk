@@ -22,6 +22,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `Bass` | `bass` | RenderingControl | `speaker.bass` | yes (`GetBass`) | yes |
 | `Treble` | `treble` | RenderingControl | `speaker.treble` | yes (`GetTreble`) | yes |
 | `Loudness` | `loudness` | RenderingControl | `speaker.loudness` | yes (`GetLoudness`) | yes |
+| `Balance` | `balance` | RenderingControl | `speaker.balance` | yes (`GetVolume` on `LF` and `RF`) | yes |
 | `PlaybackState` | `playback_state` | AVTransport | `speaker.playback_state` | yes (`GetTransportInfo`) | yes |
 | `Position` | `position` | AVTransport | `speaker.position` | yes (`GetPositionInfo`) | yes |
 | `CurrentTrack` | `current_track` | AVTransport | `speaker.current_track` | yes (`GetPositionInfo`) | yes |
@@ -55,6 +56,10 @@ Three rows are the exceptions worth knowing:
   `GetZoneGroupState` said `BattPct:99,BattTmp:35` for that whole time while every
   other speaker said `BattPct:100,BattTmp:36`, so `fetch()` (which asks the speaker
   itself) and an event from another speaker's subscription can differ by a point.
+- **`Balance` is the `LF` and `RF` channel volumes**, which Sonos sends with Master in
+  every volume NOTIFY and keeps apart from it. Centred is 100/100; the app's slider
+  lowers the far side, so `left: 0, right: 100` is panned fully right
+  (`position()` 100). There is no `<Balance>` state variable.
 - **`Topology` emits no change events.** It is the one property whose `to_change()` is not
   overridden, because it is written wholesale by `initialize()` rather than per property.
   It updates the store but cannot ride in a `ChangeEvent`, so it is not watchable.

@@ -115,6 +115,7 @@ Sonos-specific property types with UPnP service metadata:
 | `Mute` (bool) | Speaker | RenderingControl | Mute state |
 | `Bass`, `Treble` (i8) | Speaker | RenderingControl | EQ settings (-10 to +10) |
 | `Loudness` (bool) | Speaker | RenderingControl | Loudness compensation |
+| `Balance` | Speaker | RenderingControl | Left/right balance, from the `LF`/`RF` channel volumes |
 | `PlaybackState` | Speaker | AVTransport | Playing/Paused/Stopped/Transitioning |
 | `Position` | Speaker | AVTransport | Track position and duration, in milliseconds |
 | `CurrentTrack` | Speaker | AVTransport | Track metadata |

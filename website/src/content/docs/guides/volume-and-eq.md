@@ -50,6 +50,23 @@ speaker.set_loudness(true)?;
 
 Loudness boosts bass and treble at low volumes to compensate for human hearing characteristics.
 
+## Balance
+
+Balance is the volume of the left and right channels, 0-100 each, kept apart
+from the master volume. Centred is 100 on both sides, and moving the slider
+lowers the far side. `set_balance` takes the slider position, from -100 (fully
+left) to 100 (fully right):
+
+```rust
+speaker.set_balance(-20)?; // left 100, right 80
+
+let balance = speaker.balance.fetch()?;
+println!("L {} R {} (position {})", balance.left, balance.right, balance.position());
+
+// Or set the channels directly
+speaker.balance.set(Balance::new(100, 100))?;
+```
+
 ## Read EQ values
 
 ```rust

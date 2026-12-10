@@ -78,6 +78,7 @@ Services that are started but have gaps across layers.
 - [x] RenderingControl polling: query mute instead of hardcoding `false`
 - [x] AVTransport polling: add `GetPositionInfo` call for position/track data
 - [x] AVTransport events: sleep timer follows `SleepTimerGeneration` (fetched on change; polled too)
+- [x] RenderingControl: `balance` from the `LF`/`RF` channel volumes (evented and polled; the dead `<Balance>` field is gone)
 
 ### Tier 3: Reliability Under Firewall
 
@@ -92,7 +93,7 @@ Polling fallbacks that matter when UPnP events are blocked by firewalls.
 Write operations exposed as ergonomic methods on Speaker and Group.
 
 - [x] Speaker: 29 AVTransport methods (play, pause, stop, seek, queue ops, sleep timer, alarms, coordinator delegation)
-- [x] Speaker: 6 RenderingControl methods (set_volume, set_mute, set_bass, set_treble, set_loudness, set_relative_volume)
+- [x] Speaker: 7 RenderingControl methods (set_volume, set_mute, set_bass, set_treble, set_loudness, set_balance, set_relative_volume)
 - [x] Group: 4 GroupRenderingControl methods (set_volume, set_relative_volume, set_mute, snapshot_volume)
 - [x] Response type re-exports at crate root
 - [ ] GroupManagement actions (deferred to Phase 6 for ergonomic API)

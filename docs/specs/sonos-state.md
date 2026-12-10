@@ -800,7 +800,7 @@ The cache always updates; the channel only fires for `(speaker_id, property_key)
 
 #### Why
 
-A speaker emits `RenderingControl` events for volume, mute, bass, treble, and loudness
+A speaker emits `RenderingControl` events for volume, mute, bass, treble, loudness and balance
 together. An application watching only volume should not be woken four extra times. Gating on
 the watched set means the cache stays warm for `get()` while the notification channel stays
 quiet.
@@ -1555,6 +1555,7 @@ should depend on `sonos-sdk`.
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
 | `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): call `CurrentTrack::new()` and assign fields, or `Position::new(position_ms, duration_ms)` |
 | `Scope` | Internal | `#[non_exhaustive]` since 0.15, so a household-wide scope can be added; a downstream `match` needs a wildcard arm |
+| `Balance` | Internal, re-exported by `sonos-sdk` | Two public `u8` fields, `left` and `right`; `Balance::new` clamps each to 100 |
 | `Battery`, `ChargingState` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `Battery::new(level, charging, temperature_c)` or `Battery::from_more_info`; a `match` on `ChargingState` needs a wildcard arm |
 | `TopologyChanges` | Internal | `#[non_exhaustive]` since 0.15: each newly exposed topology attribute adds a field. Only `decode_topology_event` builds one outside this crate |
 | `decoder::*` | Internal | Grows with each new service |
