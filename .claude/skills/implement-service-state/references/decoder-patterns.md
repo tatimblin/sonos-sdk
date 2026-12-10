@@ -199,46 +199,26 @@ fn parse_duration_ms(duration: Option<&str>) -> Option<u64> {
 
 ### XML Metadata Parsing
 
-**Never hand-roll XML extraction.** Declare a serde struct and let quick-xml
-deserialize it. Substring scanning silently mis-decodes nested entities
-(`&amp;apos;` becomes `'` instead of the literal `&apos;`), breaks on CDATA and
-comments, and cannot tell a matching tag inside an attribute from a real element.
+**Never hand-roll XML extraction, and never declare DIDL-Lite structs in
+sonos-state.** The workspace has one DIDL-Lite model: sonos-api's
+`DidlObject::parse_list`, which returns every `<item>` and `<container>` in
+document order with namespace prefixes resolved (`dc:title` -> `title`,
+`upnp:albumArtURI` -> `album_art_uri`) and empty text read as `None`. A decoder
+that needs track metadata calls it and picks the fields it wants. If a field is
+missing, add it to `DidlObject` in `sonos-api/src/services/content_directory/didl.rs`
+rather than declaring a second struct here.
 
-Two rules that are easy to get wrong:
-
-- **Field names are element *local* names.** quick-xml's serde deserializer resolves
-  namespace prefixes for you, so UPnP's `dc:title` deserializes as `title` and
-  `upnp:albumArtURI` as `albumArtURI`. `rename = "dc:title"` could never match.
-- **Unknown siblings are ignored by serde**, so you only declare the fields you need.
+The track-metadata decoder in `sonos-state/src/decoder.rs` is the pattern to copy:
 
 ```rust
-/// The one DIDL-Lite `<item>` a track's metadata carries.
-#[derive(Debug, Deserialize)]
-struct DidlItem {
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    creator: Option<String>,
-    #[serde(rename = "albumArtist", default)]
-    album_artist: Option<String>,
-    #[serde(default)]
-    album: Option<String>,
-    #[serde(rename = "albumArtURI", default)]
-    album_art_uri: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DidlLite {
-    #[serde(rename = "item", default)]
-    items: Vec<DidlItem>,
-}
+use sonos_api::DidlObject;
 
 /// Parse DIDL-Lite track metadata into `(title, artist, album, album_art_uri)`.
 ///
 /// **Infallible by contract.** `sonos-sdk` destructures this 4-tuple directly
 /// (`sonos-sdk/src/property/handles.rs`), so a track whose metadata will not
 /// parse must read as "unknown track" — never an `Err`, never a panic.
-fn parse_track_metadata(
+pub fn parse_track_metadata(
     metadata: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
     let xml = match metadata {
@@ -246,42 +226,34 @@ fn parse_track_metadata(
         _ => return (None, None, None, None),
     };
 
-    // Strict parse first: valid DIDL is the common case and costs no allocation.
-    // quick-xml's `unescape` rejects entities it does not know, but real DIDL from
-    // streaming services carries bare `&` in titles and occasional HTML entities.
-    // A strict-only parse would blank out tracks that render fine today, so a
-    // failed parse retries against a copy whose stray `&` have been escaped. Only
-    // if that also fails (malformed markup, not just a bad entity) is the item
-    // dropped. See `escape_stray_ampersands` in `sonos-state/src/decoder.rs`.
-    let didl = match quick_xml::de::from_str::<DidlLite>(xml) {
-        Ok(didl) => didl,
-        Err(strict_err) => match quick_xml::de::from_str::<DidlLite>(&escape_stray_ampersands(xml)) {
-            Ok(didl) => didl,
+    // Strict parse first. quick-xml rejects entities it does not know, but real
+    // DIDL from streaming services carries bare `&` in titles and occasional HTML
+    // entities, so a failed parse retries against a copy whose stray `&` have
+    // been escaped (`escape_stray_ampersands`). Only if that also fails is the
+    // item dropped.
+    let objects = match DidlObject::parse_list(xml) {
+        Ok(objects) => objects,
+        Err(strict_err) => match DidlObject::parse_list(&escape_stray_ampersands(xml)) {
+            Ok(objects) => objects,
             Err(err) => {
-                tracing::debug!("Failed to parse DIDL-Lite: {strict_err}; retry failed: {err}");
+                tracing::debug!("failed to parse DIDL-Lite: {strict_err}; retry failed: {err}");
                 return (None, None, None, None);
             }
         },
     };
 
-    let Some(item) = didl.items.into_iter().next() else {
+    let Some(item) = objects.into_iter().find(|object| !object.is_container) else {
         return (None, None, None, None);
     };
 
     // `dc:creator` is authoritative; `r:albumArtist` is the fallback Sonos
     // supplies for library tracks that carry no creator.
-    let artist = nonempty(item.creator).or_else(|| nonempty(item.album_artist));
-
     (
-        nonempty(item.title),
-        artist,
-        nonempty(item.album),
-        nonempty(item.album_art_uri),
+        item.title,
+        item.creator.or(item.album_artist),
+        item.album,
+        item.album_art_uri,
     )
-}
-
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.filter(|s| !s.is_empty())
 }
 ```
 
