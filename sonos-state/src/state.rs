@@ -61,6 +61,13 @@ pub type EventInitFn = Arc<dyn Fn() + Send + Sync>;
 /// event worker thread and from `watch()`.
 pub type RefreshFn = Arc<dyn Fn(&SpeakerId, &'static str) + Send + Sync>;
 
+/// Whether a group member's `P` is its coordinator's value: true for a
+/// speaker-scoped property of a per-coordinator service (`Position`,
+/// `PlaybackState`), whose one stored copy sits on the coordinator.
+pub(crate) fn reads_coordinator<P: SonosProperty>() -> bool {
+    P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker
+}
+
 /// The `(ip, service)` subscriptions whose most recent update came from the
 /// polling fallback rather than a UPnP NOTIFY. See [`StateManager::is_polling`].
 pub(crate) type PolledSubscriptions = HashSet<(IpAddr, Service)>;
@@ -469,7 +476,7 @@ impl StateStore {
     /// but are stored in `group_props`, not `speaker_props`, so they are not resolved
     /// through the coordinator's speaker_props.
     pub(crate) fn get_resolved<P: SonosProperty>(&self, speaker_id: &SpeakerId) -> Option<P> {
-        if P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker {
+        if reads_coordinator::<P>() {
             let coordinator_id = self.resolve_coordinator(speaker_id);
             self.speaker_props.get(&coordinator_id)?.get::<P>()
         } else {
@@ -486,7 +493,7 @@ impl StateStore {
         &self,
         speaker_id: &SpeakerId,
     ) -> SpeakerId {
-        if P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker {
+        if reads_coordinator::<P>() {
             self.resolve_coordinator(speaker_id)
         } else {
             speaker_id.clone()

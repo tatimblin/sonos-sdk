@@ -939,8 +939,9 @@ the last manual `fetch()`.
 #### How
 
 `sonos-state` decides *when* a watched value is stale and calls a `RefreshFn` hook with the
-speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes make which
-property stale; `Position` is stale after a `CurrentTrack` or `PlaybackState` change).
+speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
+service's events, make which property stale; `Position` is stale after a `CurrentTrack` or
+`PlaybackState` change).
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
 `(speaker, key)` pair on a channel served by one `sonos-refresh` thread, spawned on the first
 request. The worker drains the queue, deduplicates by pair (one event can queue the same
@@ -949,8 +950,8 @@ coordinator twice), and runs the key's fetch from the `FETCHES` table, a normal
 skipped.
 
 Another value that events omit, or only hint at (a counter that changes with it), joins with one
-row in each table, as long as some decoded change marks it stale. Neither the hook nor the worker
-changes.
+row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
+the hook nor the worker changes.
 
 #### Trade-offs
 

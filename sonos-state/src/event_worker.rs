@@ -11,15 +11,15 @@ use parking_lot::RwLock;
 
 use sonos_events::{EnrichedEvent, EventData, EventSource};
 
-use sonos_api::ServiceScope;
+use sonos_api::{Service, ServiceScope};
 
 use crate::decoder::{decode_event, decode_topology_event, PropertyChange, TopologyChanges};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{GroupMembership, Position, Property, Scope};
 use crate::state::{
-    is_pair_watched, ChangeEvent, ChangeSource, PolledSubscriptions, RefreshFn, StateStore,
-    WatchCounts, WriteStamp,
+    is_pair_watched, reads_coordinator, ChangeEvent, ChangeSource, PolledSubscriptions, RefreshFn,
+    StateStore, WatchCounts, WriteStamp,
 };
 
 /// Spawns the state event worker thread
@@ -299,17 +299,49 @@ fn handle_event(
 
     let s = store.read();
     let watched = watched.read();
-    refresh_targets(&s, &watched, &speaker_id, &changes)
+    refresh_targets(
+        REFRESH_TRIGGERS,
+        &s,
+        &watched,
+        &speaker_id,
+        event.service,
+        &changes,
+    )
 }
 
-/// Says whether a change makes a property's cached value stale.
-type StaleWhen = fn(&PropertyChange) -> bool;
+/// When an event makes a property's cached value stale.
+#[derive(Clone, Copy)]
+enum Trigger {
+    /// A decoded change for which this returns true.
+    Change(fn(&PropertyChange) -> bool),
+    /// Any event from this service, whether or not it decodes to a change. A
+    /// DeviceProperties NOTIFY can name no changed variable (status light,
+    /// button lock), so the event itself is the signal.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first row is D2's status light and button lock")
+    )]
+    Notify(Service),
+}
 
-/// Properties that events do not carry, each with the changes after which its
-/// cached value is stale. A property that must be fetched again when some
-/// decoded change arrives joins by adding a row; `sonos-sdk` maps the key to
-/// its fetch.
-const REFRESH_TRIGGERS: &[(&str, StaleWhen)] = &[(Position::KEY, position_jumped)];
+/// A property that events do not carry, and when to fetch it again.
+#[derive(Clone, Copy)]
+struct RefreshTrigger {
+    key: &'static str,
+    when: Trigger,
+    /// [`reads_coordinator`] for the property: whether a group member's value
+    /// is the coordinator's, so a member's watch asks for the coordinator's
+    /// copy. A per-speaker value is fetched only when watched on that speaker.
+    reads_coordinator: fn() -> bool,
+}
+
+/// Every property fetched again when an event makes it stale. A property joins
+/// by adding a row; `sonos-sdk` maps the key to its fetch.
+const REFRESH_TRIGGERS: &[RefreshTrigger] = &[RefreshTrigger {
+    key: Position::KEY,
+    when: Trigger::Change(position_jumped),
+    reads_coordinator: reads_coordinator::<Position>,
+}];
 
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
 /// someone fetches it. It jumps when the track or the transport state changes
@@ -321,27 +353,37 @@ fn position_jumped(change: &PropertyChange) -> bool {
     )
 }
 
-/// The `(speaker, property key)` pairs to fetch again after `speaker_id`'s
-/// `changes`: every [`REFRESH_TRIGGERS`] row that one of the changes makes
-/// stale. Only a watched value is worth the round trip: watched on the speaker
-/// itself or on any member of the group it coordinates, since members read the
-/// coordinator's value.
+/// The `(speaker, property key)` pairs to fetch again after an event from
+/// `service` on `speaker_id` that decoded to `changes`: every row of `triggers`
+/// the event fires. Only a watched value is worth the round trip: watched on
+/// the speaker itself, or, for a value members read from their coordinator, on
+/// any member of the group it coordinates.
 fn refresh_targets(
+    triggers: &[RefreshTrigger],
     store: &StateStore,
     watched: &WatchCounts,
     speaker_id: &SpeakerId,
+    service: Service,
     changes: &[PropertyChange],
 ) -> Vec<(SpeakerId, &'static str)> {
     let members = resolve_group_members(store, speaker_id);
-    REFRESH_TRIGGERS
+    triggers
         .iter()
-        .filter(|(_, stale_when)| changes.iter().any(stale_when))
-        .filter(|(key, _)| {
-            std::iter::once(speaker_id)
-                .chain(&members)
-                .any(|id| is_pair_watched(watched, id, key))
+        .filter(|row| match row.when {
+            Trigger::Change(stale_when) => changes.iter().any(stale_when),
+            Trigger::Notify(from) => from == service,
         })
-        .map(|(key, _)| (speaker_id.clone(), *key))
+        .filter(|row| {
+            let members: &[SpeakerId] = if (row.reads_coordinator)() {
+                &members
+            } else {
+                &[]
+            };
+            std::iter::once(speaker_id)
+                .chain(members)
+                .any(|id| is_pair_watched(watched, id, row.key))
+        })
+        .map(|row| (speaker_id.clone(), row.key))
         .collect()
 }
 
@@ -1951,7 +1993,14 @@ mod tests {
             PropertyChange::PlaybackState(PlaybackState::Paused),
         ] {
             assert_eq!(
-                refresh_targets(&store, &watched.read(), &coordinator, &[change]),
+                refresh_targets(
+                    REFRESH_TRIGGERS,
+                    &store,
+                    &watched.read(),
+                    &coordinator,
+                    Service::AVTransport,
+                    &[change]
+                ),
                 vec![(coordinator.clone(), Position::KEY)]
             );
         }
@@ -1966,7 +2015,14 @@ mod tests {
 
         let changes = [PropertyChange::PlaybackState(PlaybackState::Playing)];
         assert_eq!(
-            refresh_targets(&store, &watched.read(), &coordinator, &changes),
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &store,
+                &watched.read(),
+                &coordinator,
+                Service::AVTransport,
+                &changes
+            ),
             vec![(coordinator, Position::KEY)]
         );
     }
@@ -1978,7 +2034,14 @@ mod tests {
         let (store, watched, coordinator, _) = refresh_fixture();
         let state_change = [PropertyChange::PlaybackState(PlaybackState::Playing)];
         assert_eq!(
-            refresh_targets(&store, &watched.read(), &coordinator, &state_change),
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &store,
+                &watched.read(),
+                &coordinator,
+                Service::AVTransport,
+                &state_change
+            ),
             vec![],
             "nobody watches the position"
         );
@@ -1986,9 +2049,66 @@ mod tests {
         retain_direct_watch(&watched, &coordinator, Position::KEY);
         let volume_change = [PropertyChange::Volume(Volume::new(30))];
         assert_eq!(
-            refresh_targets(&store, &watched.read(), &coordinator, &volume_change),
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &store,
+                &watched.read(),
+                &coordinator,
+                Service::AVTransport,
+                &volume_change
+            ),
             vec![],
             "a volume change does not move the position"
+        );
+    }
+
+    /// A row refreshing the per-speaker `Volume` on any RenderingControl
+    /// event: the shape of a DeviceProperties fetch-on-notify row, built from
+    /// existing types.
+    const VOLUME_ON_NOTIFY: RefreshTrigger = RefreshTrigger {
+        key: Volume::KEY,
+        when: Trigger::Notify(Service::RenderingControl),
+        reads_coordinator: reads_coordinator::<Volume>,
+    };
+
+    #[test]
+    fn test_notify_trigger_fires_on_an_event_with_no_changes() {
+        let (store, watched, coordinator, _) = refresh_fixture();
+        retain_direct_watch(&watched, &coordinator, Volume::KEY);
+        let targets = |service| {
+            refresh_targets(
+                &[VOLUME_ON_NOTIFY],
+                &store,
+                &watched.read(),
+                &coordinator,
+                service,
+                &[],
+            )
+        };
+
+        assert_eq!(
+            targets(Service::RenderingControl),
+            vec![(coordinator.clone(), Volume::KEY)]
+        );
+        assert_eq!(targets(Service::AVTransport), vec![], "another service");
+    }
+
+    #[test]
+    fn test_per_speaker_value_not_refreshed_for_a_member_watch() {
+        let (store, watched, coordinator, member) = refresh_fixture();
+        retain_direct_watch(&watched, &member, Volume::KEY);
+
+        assert_eq!(
+            refresh_targets(
+                &[VOLUME_ON_NOTIFY],
+                &store,
+                &watched.read(),
+                &coordinator,
+                Service::RenderingControl,
+                &[],
+            ),
+            vec![],
+            "the member's volume is its own, not the coordinator's"
         );
     }
 }

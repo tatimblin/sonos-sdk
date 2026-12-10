@@ -467,10 +467,12 @@ handle_event                       src/event_worker.rs:118
    `ChangeEvent` carrying the coordinator's value. The *store* still holds one copy — the
    member's `get_property` resolves back to the coordinator's bag.
 9. **Ask for stale values** (`refresh_targets`, `src/event_worker.rs`): some values never
-   arrive in an event (`Position` has no `RelTime`). `REFRESH_TRIGGERS` pairs each such
-   property key with the decoded changes that make it stale; for every row a change matches,
-   and whose key is watched on the speaker or a member of its group, the loop calls the
-   `RefreshFn` hook (`StateManager::set_refresh`) with `(speaker, key)`. `sonos-sdk`
+   arrive in an event (`Position` has no `RelTime`). `REFRESH_TRIGGERS` gives each such
+   property key a `Trigger`: `Change`, a decoded change that makes it stale, or `Notify`, any
+   event from a service, for a NOTIFY that names no changed variable (DeviceProperties' status
+   light and button lock). For every row the event fires whose key is watched on the speaker
+   (or, for a value members read from their coordinator, on a member of its group; the row's
+   `reads_coordinator` is the store's own rule), the loop calls the `RefreshFn` hook (`StateManager::set_refresh`) with `(speaker, key)`. `sonos-sdk`
    installs the hook and runs the fetch on its own thread (sonos-sdk spec §4.7). A new row
    is the only change a property needs here.
 
