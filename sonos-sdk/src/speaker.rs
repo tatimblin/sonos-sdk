@@ -25,8 +25,8 @@ use sonos_api::operation::{ComposableOperation, UPnPOperation, ValidationError};
 use sonos_api::services::{
     av_transport::{
         self, AddURIToQueueResponse, BecomeCoordinatorOfStandaloneGroupResponse,
-        CreateSavedQueueResponse, GetDeviceCapabilitiesResponse, GetMediaInfoResponse,
-        GetRunningAlarmPropertiesResponse, RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
+        CreateSavedQueueResponse, GetDeviceCapabilitiesResponse, GetRunningAlarmPropertiesResponse,
+        RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
     },
     rendering_control::{self, SetRelativeVolumeResponse},
 };
@@ -577,22 +577,6 @@ impl Speaker {
             av_transport::set_next_av_transport_uri(uri.to_string(), metadata.to_string()).build(),
         )?;
         Ok(())
-    }
-
-    // ========================================================================
-    // AVTransport — Info queries
-    // ========================================================================
-
-    /// Get media info (number of tracks, duration, URI, etc.)
-    ///
-    /// Asks this speaker itself, so a group member reports its own
-    /// `x-rincon:` link to the coordinator rather than the group's source.
-    /// For the source URI and its title use
-    /// [`media_source`](Self::media_source), and for the track count
-    /// (`nr_tracks`) [`queue_position`](Self::queue_position)'s `total`;
-    /// both read the group coordinator.
-    pub fn get_media_info(&self) -> Result<GetMediaInfoResponse, SdkError> {
-        self.exec(av_transport::get_media_info().build())
     }
 
     // ========================================================================
@@ -1155,7 +1139,6 @@ mod tests {
         assert_void(speaker.seek(SeekTarget::Time("0:00:00".into())));
         assert_void(speaker.set_av_transport_uri("", ""));
         assert_void(speaker.set_next_av_transport_uri("", ""));
-        assert_response::<GetMediaInfoResponse>(speaker.get_media_info());
         assert_void(speaker.set_play_mode(PlayMode::Normal));
         assert_void(speaker.set_crossfade_mode(true));
         assert_void(speaker.configure_sleep_timer(""));

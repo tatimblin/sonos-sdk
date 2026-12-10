@@ -1169,8 +1169,8 @@ without reaching into `sonos_state`. Not re-exported here but reachable through 
 `Position`, `GroupMembership`, `Topology`.
 
 **Operation response types**, from `sonos-api` (`src/lib.rs`) — the return types of the
-`Speaker` and `Group` methods that report something back, such as `GetMediaInfoResponse` and
-`SetRelativeVolumeResponse`. They are re-exported so a caller never has to add a `sonos-api`
+`Speaker` and `Group` methods that report something back, such as `GetDeviceCapabilitiesResponse`
+and `SetRelativeVolumeResponse`. They are re-exported so a caller never has to add a `sonos-api`
 dependency to name a return type.
 
 **`sonos_discovery::Device`**, gated on `feature = "test-support"`: a `sonos_sdk::sonos_discovery`
@@ -1717,17 +1717,19 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 
 0.15 removed the `Speaker` getters that duplicated a property handle, with their response
 re-exports: `get_crossfade_mode()` (`GetCrossfadeModeResponse`), `get_transport_settings()`
-(`GetTransportSettingsResponse`) and `get_remaining_sleep_timer()`
-(`GetRemainingSleepTimerDurationResponse`). Use `speaker.crossfade_mode.fetch()`,
-`speaker.play_mode.fetch()` and `speaker.sleep_timer.fetch()`. The handles ask the group
-coordinator, which owns these values; the getters asked the speaker itself, and a group member
-answers `GetRemainingSleepTimerDuration` with UPnP error 800. The dropped fields carry nothing:
-`RecQualityMode` is always `NOT_IMPLEMENTED`, and `CurrentSleepTimerGeneration` is the change
-counter the SDK reads from events. The rule is one API per value: a getter stays only while it
-returns something no handle has (`get_media_info()`, `get_device_capabilities()`,
-`get_running_alarm_properties()`). `speaker.media_source` now covers `get_media_info()`'s
-`current_uri` and `current_uri_meta_data`, and `speaker.queue_position`'s `total` its
-`nr_tracks`, both read from the group coordinator, so `get_media_info()` is next to go.
+(`GetTransportSettingsResponse`), `get_remaining_sleep_timer()`
+(`GetRemainingSleepTimerDurationResponse`) and `get_media_info()` (`GetMediaInfoResponse`). Use
+`speaker.crossfade_mode.fetch()`, `speaker.play_mode.fetch()` and `speaker.sleep_timer.fetch()`.
+For `get_media_info()`, `speaker.media_source` covers `current_uri` and `current_uri_meta_data`,
+and `speaker.queue_position.fetch()?.total` covers `nr_tracks`. The handles ask the group
+coordinator, which owns these values; the getters asked the speaker itself, so a group member
+answered `GetRemainingSleepTimerDuration` with UPnP error 800 and `GetMediaInfo` with its own
+`x-rincon:` link and a track count of 1. The dropped fields carry nothing:
+`RecQualityMode` is always `NOT_IMPLEMENTED`, `CurrentSleepTimerGeneration` is the change
+counter the SDK reads from events, `MediaDuration` is always `NOT_IMPLEMENTED`, and `NextURI`
+and `NextURIMetaData` are always empty (`speaker.next_track` carries the next track from
+events). The rule is one API per value: a getter stays only while it returns something no handle
+has (`get_device_capabilities()`, `get_running_alarm_properties()`).
 
 0.12 removed the `get_*` aliases deprecated since 0.2.0 (`get_speaker_by_name` → `speaker`,
 `get_speaker_by_id` → `speaker_by_id`, `get_group_by_id` → `group_by_id`, `get_group_by_name` →
