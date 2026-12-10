@@ -561,7 +561,9 @@ handle_event                       src/event_worker.rs:118
    `AlarmListVersion`, `<speaker that made the last edit>:<counter>`, which every edit of the
    household's alarms moves, whichever speaker made it; for `Favorites`, the number after the
    last `,` of ContentDirectory's `FavoritesUpdateID`, `<speaker that made the last
-   edit>,<counter>`, likewise household-wide). Every `Counter` row records the event's value in the store
+   edit>,<counter>`, likewise household-wide; a poll carries no `FavoritesUpdateID`, so it
+   falls back to the speaker's own `FV:2` entry in `ContainerUpdateIDs`, which the poll fills
+   from `Browse`). Every `Counter` row records the event's value in the store
    (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
    not `0`. A coordinator sends the same generation twice within about 250 ms, and polling
    repeats it every poll, so comparing with the stored value is what keeps a repeat from

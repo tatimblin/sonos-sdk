@@ -555,17 +555,18 @@ fn alarm_list_version(data: &EventData) -> Option<u32> {
 /// edit>,<counter>`, never the list. The counter is household-wide and rises
 /// on every favorite added, changed or removed; `0`
 /// (`RINCON_FFFFFFFFFFFF99999,0`) means the list was never edited.
+///
+/// A poll cannot read `FavoritesUpdateID`. It reports the speaker's own
+/// version of the `FV:2` container instead, which also moves on every edit,
+/// so the counter falls back to that. The two numbers differ, so switching
+/// between NOTIFYs and polls fetches the list once more than needed.
 fn favorites_version(data: &EventData) -> Option<u32> {
-    match data {
-        EventData::ContentDirectory(state) => state
-            .favorites_update_id
-            .as_deref()?
-            .rsplit(',')
-            .next()?
-            .trim()
-            .parse()
-            .ok(),
-        _ => None,
+    let EventData::ContentDirectory(state) = data else {
+        return None;
+    };
+    match state.favorites_update_id.as_deref() {
+        Some(id) => id.rsplit(',').next()?.trim().parse().ok(),
+        None => state.container_update_id(Favorites::CONTAINER),
     }
 }
 
@@ -3256,6 +3257,47 @@ mod tests {
             targets(Some("RINCON_FFFFFFFFFFFF99999,0")),
             vec![],
             "never edited"
+        );
+    }
+
+    /// A ContentDirectory poll: no `FavoritesUpdateID`, the `FV:2` container's
+    /// version in `ContainerUpdateIDs`.
+    fn content_directory_poll(fv_version: u32) -> EventData {
+        use sonos_api::services::content_directory::state::ContentDirectoryState;
+
+        let mut state = ContentDirectoryState::default();
+        state.system_update_id = Some(37);
+        state.container_update_ids = Some(format!("FV:2,{fv_version}"));
+        EventData::ContentDirectory(state)
+    }
+
+    #[test]
+    fn test_favorites_fetched_under_polling_when_the_container_version_moves() {
+        let (mut store, watched, speaker, _) = refresh_fixture();
+        retain_direct_watch(&watched, &speaker, Favorites::KEY);
+        let mut targets = |data: EventData| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &speaker,
+                Service::ContentDirectory,
+                &data,
+                &[],
+            )
+        };
+        let fetch = vec![(speaker.clone(), Favorites::KEY)];
+
+        assert_eq!(targets(content_directory_poll(3)), fetch, "the first poll");
+        assert_eq!(
+            targets(content_directory_poll(3)),
+            vec![],
+            "nothing changed"
+        );
+        assert_eq!(
+            targets(content_directory_poll(4)),
+            fetch,
+            "a favorite edited"
         );
     }
 

@@ -102,8 +102,8 @@ These rows are the exceptions worth knowing:
   counter every create, change or delete moves, and the SDK then fetches `ListAlarms`;
   ContentDirectory sends `FavoritesUpdateID`, and the SDK then reads `FV:2` with `Browse`,
   100 favorites at a time. A new watch fetches each too. Both are read-only for now. Under
-  polling no action reports `FavoritesUpdateID`, so a watched `Favorites` is read only when
-  its watch starts.
+  polling no action reports `FavoritesUpdateID`; the poll reads the speaker's own version of
+  `FV:2` instead, and a watched `Favorites` is read again when that moves.
 - **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
   member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
   fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`

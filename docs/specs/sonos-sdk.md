@@ -1045,7 +1045,7 @@ the last manual `fetch()`. They carry only a counter for the sleep timer, never 
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
 service's events, or which moved counter, make which property stale; `Position` is stale after a
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
-`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter moves), and asks for every watched coordinator-owned property when a speaker
+`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter, or under polling its `FV:2` container version, moves), and asks for every watched coordinator-owned property when a speaker
 becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
 `watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms` and `Favorites` (`REFRESHED_ON_WATCH`,
 `refresh::refreshes`), because events never carry their value and the event that last moved it
