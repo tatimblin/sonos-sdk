@@ -19,7 +19,10 @@ use crate::decoder::{decode_event, decode_topology_event, PropertyChange, Topolo
 use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
-use crate::property::{Position, Property, Scope, SleepTimer};
+use crate::property::{
+    CrossfadeMode, CurrentTrack, PlayMode, PlaybackState, Position, Property, Scope, SleepTimer,
+    TransportActions,
+};
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
     Delivery, RefreshFn, StateStore, StateWatchRegistry, WatchCounts, WriteStamp,
@@ -293,7 +296,7 @@ fn handle_event(
                 ));
             }
             stale.extend(coordinator_change_refreshes(
-                REFRESH_TRIGGERS,
+                COORDINATOR_OWNED,
                 &store.read(),
                 &watched.read(),
                 &speaker_id,
@@ -529,29 +532,43 @@ fn refresh_targets(
         .collect()
 }
 
+/// The key of every property a group member reads from its coordinator
+/// ([`reads_coordinator`]). A speaker that becomes or stops being a
+/// coordinator drops its copy of all of them, so a watched one is fetched
+/// again (see [`coordinator_change_refreshes`]).
+const COORDINATOR_OWNED: &[&str] = &[
+    PlaybackState::KEY,
+    Position::KEY,
+    CurrentTrack::KEY,
+    PlayMode::KEY,
+    CrossfadeMode::KEY,
+    TransportActions::KEY,
+    SleepTimer::KEY,
+];
+
 /// The `(speaker, property key)` pairs to fetch again after `speaker_id`
-/// became or stopped being a coordinator: every row of `triggers` for a value
-/// members read from their coordinator, watched on the speaker or on a member
-/// of the group it now coordinates. Such a watch now reads another speaker's
-/// copy, which may be missing or out of date, so the pair is fetched from the
-/// speaker's coordinator.
+/// became or stopped being a coordinator: every key of `owned` watched on the
+/// speaker or on a member of the group it now coordinates. Such a watch now
+/// reads another speaker's copy, which may be missing or out of date, and no
+/// event may come to fill it (a member's watch stays subscribed to the speaker
+/// it was subscribed to), so the pair is fetched from the speaker's
+/// coordinator.
 fn coordinator_change_refreshes(
-    triggers: &[RefreshTrigger],
+    owned: &[&'static str],
     store: &StateStore,
     watched: &WatchCounts,
     speaker_id: &SpeakerId,
 ) -> Vec<(SpeakerId, &'static str)> {
     let coordinator = store.resolve_coordinator(speaker_id);
     let members = resolve_group_members(store, speaker_id);
-    triggers
+    owned
         .iter()
-        .filter(|row| (row.reads_coordinator)())
-        .filter(|row| {
+        .filter(|key| {
             std::iter::once(speaker_id)
                 .chain(&members)
-                .any(|id| is_pair_watched(watched, id, row.key))
+                .any(|id| is_pair_watched(watched, id, key))
         })
-        .map(|row| (coordinator.clone(), row.key))
+        .map(|key| (coordinator.clone(), *key))
         .collect()
 }
 
@@ -2765,7 +2782,6 @@ mod tests {
     // A speaker joining a group and leaving it again
     // ========================================================================
 
-    use crate::property::PlaybackState;
     use sonos_api::services::av_transport::state::AVTransportState;
 
     const BASEMENT_IP: &str = "192.0.2.89";
@@ -2929,6 +2945,25 @@ mod tests {
         group.run(topology(false));
 
         assert_eq!(group.basement_playback_state(), None);
+    }
+
+    /// A member's watch stays subscribed to its old coordinator, so after it
+    /// leaves no event fills the values it dropped: every watched one is
+    /// fetched again from the speaker itself.
+    #[test]
+    fn test_a_speaker_leaving_a_group_refetches_its_watched_coordinator_values() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.basement, PlaybackState::KEY);
+        retain_direct_watch(&group.watched, &group.basement, CurrentTrack::KEY);
+
+        assert_eq!(
+            group.run(topology(false)),
+            vec![
+                (group.basement.clone(), PlaybackState::KEY),
+                (group.basement.clone(), CurrentTrack::KEY),
+            ]
+        );
     }
 
     /// Values events do not carry are fetched again for a watch that now reads

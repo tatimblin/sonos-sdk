@@ -580,12 +580,17 @@ its leave NOTIFY, the only one describing it as standalone again, reached the ga
 still a member. Before this, the Basement read `CurrentTrack.uri = "x-rincon:<Roam>"` after it
 left; now it reads `""`. Older held events describe it as a member and are not applied.
 
-Last, for each flipped speaker it asks for a fetch of every `REFRESH_TRIGGERS` row members read
-from their coordinator (`Position`, `SleepTimer`) that is watched on the speaker or on a member
+Last, for each flipped speaker it asks for a fetch of every coordinator-owned property
+(`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`, `PlayMode`,
+`CrossfadeMode`, `TransportActions`, `SleepTimer`) that is watched on the speaker or on a member
 of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
-coordinator: the watch now reads another speaker's copy, which may be missing or out of date.
-The other values stay empty until the next event. A member's watch keeps the subscription it
-opened, so after a flip it may be subscribed to the wrong speaker; that is not fixed here.
+coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
+and no event may come to fill it. A member's watch keeps the subscription it opened, so a
+speaker watched as a member stays subscribed to its old coordinator after it leaves and never
+sends the store its own events. The fetch's write emits the `ChangeEvent` the drop did not, so
+`iter()` and `get_property()` agree again once it lands. Until it lands, or if it fails, a read
+returns `None` while `iter()` last reported the old value; an unwatched value stays empty until
+the next event or `fetch()`. Moving a member's subscription after a flip is not fixed here.
 
 **Why `boot_seq` is stored**: GroupManagement's `AddMember` requires it, and topology events
 are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it to the SDK.
