@@ -194,8 +194,9 @@ for _event in sonos.iter() {
 
 ## Current track info
 
-`CurrentTrack` fields are all `Option<String>`, because a stream may supply any
-subset of them. `display()` formats whatever is present as `"artist - title"`,
+`CurrentTrack`'s text fields are all `Option<String>`, because a stream may supply any
+subset of them. `duration_ms` is the track's length (`Option<u64>`), `None` for a
+stream, Spotify Connect, TV or line-in. `display()` formats whatever is present as `"artist - title"`,
 falling back to whichever half exists.
 
 ```rust
@@ -293,7 +294,8 @@ Speakers don't include the position in their events, so a watched `Position`
 doesn't tick on its own. The SDK fetches it when the watch starts and again
 whenever the track or play state changes. In between, the value is a snapshot:
 to show a moving progress bar, add the time elapsed since the last update
-while the speaker is playing.
+while the speaker is playing. If you only need the track's length, read
+`current_track`'s `duration_ms`: it arrives with every track change, with no fetch.
 
 ```rust
 let position = speaker.position.watch()?;

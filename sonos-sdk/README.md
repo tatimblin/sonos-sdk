@@ -206,7 +206,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 |----------|------|-------------|
 | `playback_state` | `PlaybackState` | Playing/Paused/Stopped/Transitioning |
 | `position` | `Position` | Current position and duration, in milliseconds |
-| `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) |
+| `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) and length (`duration_ms`, `None` for streams and Spotify Connect) |
 | `transport_actions` | `TransportActions` | Actions the source allows: `can_play()`, `can_pause()`, `can_next()`, `can_previous()`, `can_seek_time()`... |
 | `transport_status` | `TransportStatus` | `Ok`, `ErrorOccurred` after a failed playback, or `Other(String)`; `.is_ok()` |
 | `valid_play_modes` | `ValidPlayModes` | Play modes the source allows: `can_shuffle()`, `can_repeat()`, `can_repeat_one()`, `can_crossfade()`, `allows(PlayMode)`. Event-only (no `fetch()`) |

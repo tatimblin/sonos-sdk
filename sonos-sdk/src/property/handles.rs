@@ -1269,6 +1269,10 @@ impl Fetchable for CurrentTrack {
         track.album = album;
         track.album_art_uri = album_art_uri;
         track.uri = Some(response.track_uri).filter(|s| !s.is_empty());
+        // `NOT_IMPLEMENTED` (streams, Spotify Connect) does not parse, and
+        // `0:00:00` means nothing is loaded: both read as no duration.
+        track.duration_ms =
+            Position::parse_time_to_ms(&response.track_duration).filter(|&ms| ms > 0);
         track
     }
 }
@@ -3099,6 +3103,27 @@ mod tests {
             TransportStatus::from_response(response),
             TransportStatus::ErrorOccurred
         );
+    }
+
+    #[test]
+    fn test_current_track_duration_from_response() {
+        // Bedroom's queue track, the Roam on Spotify Connect, nothing loaded.
+        let duration = |track_duration: &str| {
+            CurrentTrack::from_response(GetPositionInfoResponse {
+                track: 1,
+                track_duration: track_duration.to_string(),
+                track_meta_data: String::new(),
+                track_uri: String::new(),
+                rel_time: "NOT_IMPLEMENTED".to_string(),
+                abs_time: "NOT_IMPLEMENTED".to_string(),
+                rel_count: i32::MAX,
+                abs_count: i32::MAX,
+            })
+            .duration_ms
+        };
+        assert_eq!(duration("0:02:44"), Some(164_000));
+        assert_eq!(duration("NOT_IMPLEMENTED"), None);
+        assert_eq!(duration("0:00:00"), None);
     }
 
     #[test]
