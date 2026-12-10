@@ -2655,6 +2655,39 @@ impl IrRepeater {
     }
 }
 
+/// Whether a home-theater speaker's status light flashes to acknowledge a
+/// remote control command (`LEDFeedbackState`)
+///
+/// Not evented: changing it sends no NOTIFY at all, so nothing tells the SDK
+/// when another app changes it. `watch()` fetches it once when the watch
+/// starts (`GetLEDFeedbackState`), and a `set()` through the SDK updates it,
+/// but a change made elsewhere is seen only by the next `fetch()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedFeedback(pub bool);
+
+impl Property for LedFeedback {
+    const KEY: &'static str = "led_feedback";
+}
+
+impl SonosProperty for LedFeedback {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::HTControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::LedFeedback(*self))
+    }
+}
+
+impl LedFeedback {
+    pub fn new(on: bool) -> Self {
+        Self(on)
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.0
+    }
+}
+
 // ============================================================================
 // AudioIn (speakers with a line-in jack only)
 // ============================================================================

@@ -142,6 +142,7 @@ Sonos-specific property types with UPnP service metadata:
 | `MicEnabled` (bool) | Speaker | DeviceProperties | Microphone on (event-only; never sent by a speaker without one) |
 | `OpticalConnected` (bool) | Speaker | HTControl | Optical cable plugged in (event-only; home-theater speakers only) |
 | `IrRepeater` | Speaker | HTControl | IR repeater mode: on, off or disabled (home-theater speakers only) |
+| `LedFeedback` (bool) | Speaker | HTControl | Status light acknowledges remote commands (not evented; home-theater speakers only) |
 | `LineInConnected` (bool) | Speaker | AudioIn | Cable plugged into the line-in jack (event-only; line-in speakers only) |
 | `LineInLevel` | Speaker | AudioIn | Line-in input level, left and right (line-in speakers only) |
 | `GroupVolume` (u16) | Group | GroupRenderingControl | Group master volume |

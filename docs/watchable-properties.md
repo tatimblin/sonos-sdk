@@ -51,6 +51,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `MicEnabled` | `mic_enabled` | DeviceProperties | `speaker.mic_enabled` | **no** | yes |
 | `OpticalConnected` | `optical_connected` | HTControl | `speaker.optical_connected` (`Option`) | **no** | yes |
 | `IrRepeater` | `ir_repeater` | HTControl | `speaker.ir_repeater` (`Option`) | yes (`GetIRRepeaterState`) | yes |
+| `LedFeedback` | `led_feedback` | HTControl | `speaker.led_feedback` (`Option`) | yes (`GetLEDFeedbackState`) | only from the fetch when a watch starts and from the SDK's own `set()`; a change made elsewhere sends no NOTIFY |
 | `LineInConnected` | `line_in_connected` | AudioIn | `speaker.line_in_connected` (`Option`) | **no** | yes |
 | `LineInLevel` | `line_in_level` | AudioIn | `speaker.line_in_level` (`Option`) | yes (`GetLineInLevel`) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
@@ -91,14 +92,18 @@ These rows are the exceptions worth knowing:
   Connect:Amp does not), so on a speaker without one `get()` stays `None`, not `false`.
   The topology's `MicEnabled` attribute is not used: it says `0` for every speaker, with a
   microphone or without.
-- **`OpticalConnected` and `IrRepeater` exist only on a home-theater speaker.** HTControl is
+- **`OpticalConnected`, `IrRepeater` and `LedFeedback` exist only on a home-theater speaker.** HTControl is
   served by soundbars (Playbar, Playbase, Beam, Arc, Ray) and the Amp; every other speaker
-  answers its SUBSCRIBE with 503. So `speaker.optical_connected` and `speaker.ir_repeater`
-  are `Option`s, `None` on any other model, and there is nothing to watch there.
+  answers its SUBSCRIBE with 503. So `speaker.optical_connected`, `speaker.ir_repeater` and
+  `speaker.led_feedback` are `Option`s, `None` on any other model, and there is nothing to watch there.
   `OpticalConnected` (`TOSLinkConnected`) has no `fetch()`: no action returns it, so the
   first HTControl NOTIFY after `watch()` fills it and polling leaves it `None`. It reports
-  the optical input only; a TV on an HDMI input leaves it `false`. `IrRepeater` is evented
-  and fetchable (`GetIRRepeaterState`). Both are read-only for now.
+  the optical input only; a TV on an HDMI input leaves it `false`. `IrRepeater` is evented,
+  fetchable (`GetIRRepeaterState`) and settable (`SetIRRepeaterState`). `LedFeedback`
+  (`LEDFeedbackState`: whether the status light flashes to acknowledge a remote command) is
+  fetchable and settable but not evented: changing it sends no NOTIFY, not even an empty one.
+  `watch()` fetches it once when the watch starts; after that only `fetch()` sees a change
+  made in another app.
 - **`LineInConnected` and `LineInLevel` exist only on a speaker with a line-in.** AudioIn is
   served by the Connect, Connect:Amp, Amp, Port, Play:5, Five and Era 100/300; every other
   speaker answers its SUBSCRIBE with 503. So `speaker.line_in_connected` and
