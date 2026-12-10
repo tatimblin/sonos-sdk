@@ -53,12 +53,20 @@ use crate::property::{GroupInfo, Property, Scope, SonosProperty, Topology};
 /// It cannot fail: starting events cannot fail (see [`StateManager::start_events`]).
 pub type EventInitFn = Arc<dyn Fn() + Send + Sync>;
 
-/// Asks for a speaker's `Position` to be fetched from the device again.
+/// Asks for one property of one speaker to be fetched from the device again,
+/// named by its property key (`P::KEY`).
 ///
 /// Installed by `sonos-sdk`, which owns the SOAP client; this crate only knows
-/// *when* a position has gone stale. Must not block: it is called from the
+/// *when* a cached value has gone stale. Must not block: it is called from the
 /// event worker thread and from `watch()`.
-pub type PositionRefreshFn = Arc<dyn Fn(&SpeakerId) + Send + Sync>;
+pub type RefreshFn = Arc<dyn Fn(&SpeakerId, &'static str) + Send + Sync>;
+
+/// Whether a group member's `P` is its coordinator's value: true for a
+/// speaker-scoped property of a per-coordinator service (`Position`,
+/// `PlaybackState`), whose one stored copy sits on the coordinator.
+pub(crate) fn reads_coordinator<P: SonosProperty>() -> bool {
+    P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker
+}
 
 /// The `(ip, service)` subscriptions whose most recent update came from the
 /// polling fallback rather than a UPnP NOTIFY. See [`StateManager::is_polling`].
@@ -468,7 +476,7 @@ impl StateStore {
     /// but are stored in `group_props`, not `speaker_props`, so they are not resolved
     /// through the coordinator's speaker_props.
     pub(crate) fn get_resolved<P: SonosProperty>(&self, speaker_id: &SpeakerId) -> Option<P> {
-        if P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker {
+        if reads_coordinator::<P>() {
             let coordinator_id = self.resolve_coordinator(speaker_id);
             self.speaker_props.get(&coordinator_id)?.get::<P>()
         } else {
@@ -485,7 +493,7 @@ impl StateStore {
         &self,
         speaker_id: &SpeakerId,
     ) -> SpeakerId {
-        if P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker {
+        if reads_coordinator::<P>() {
             self.resolve_coordinator(speaker_id)
         } else {
             speaker_id.clone()
@@ -665,8 +673,8 @@ pub struct StateManager {
     /// Shared with StateWatchRegistry via Arc.
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
 
-    /// Position refresh hook (set-once), shared with the event worker.
-    position_refresh: Arc<OnceLock<PositionRefreshFn>>,
+    /// Refresh hook (set-once), shared with the event worker.
+    refresh: Arc<OnceLock<RefreshFn>>,
 
     /// Subscriptions currently delivered by polling. Written by the event worker
     /// from each event's source, cleared by `StateWatchRegistry` on teardown.
@@ -778,7 +786,7 @@ impl StateManager {
             fanout: Arc::new(EventFanout::new()),
             _worker: Mutex::new(None),
             key_to_service: Arc::new(RwLock::new(HashMap::new())),
-            position_refresh: Arc::new(OnceLock::new()),
+            refresh: Arc::new(OnceLock::new()),
             polled: Arc::new(RwLock::new(PolledSubscriptions::new())),
             event_init: OnceLock::new(),
         };
@@ -1256,7 +1264,7 @@ impl StateManager {
             Arc::clone(&self.watched),
             Arc::clone(&self.fanout),
             Arc::clone(&self.ip_to_speaker),
-            Arc::clone(&self.position_refresh),
+            Arc::clone(&self.refresh),
             Arc::clone(&self.polled),
         );
         info!("state event worker started (lazy init)");
@@ -1266,18 +1274,19 @@ impl StateManager {
         }
     }
 
-    /// Install the hook that fetches a speaker's `Position` again.
+    /// Install the hook that fetches a speaker's property again.
     ///
     /// Called once by `sonos-sdk` at construction; later calls are no-ops.
-    pub fn set_position_refresh(&self, f: PositionRefreshFn) {
-        let _ = self.position_refresh.set(f);
+    pub fn set_refresh(&self, f: RefreshFn) {
+        let _ = self.refresh.set(f);
     }
 
-    /// Ask for `speaker_id`'s `Position` to be fetched again, if a refresh hook
-    /// is installed. Returns immediately; the fetch happens elsewhere.
-    pub fn request_position_refresh(&self, speaker_id: &SpeakerId) {
-        if let Some(refresh) = self.position_refresh.get() {
-            refresh(speaker_id);
+    /// Ask for the property `key` of `speaker_id` to be fetched again, if a
+    /// refresh hook is installed. Returns immediately; the fetch happens
+    /// elsewhere.
+    pub fn request_refresh(&self, speaker_id: &SpeakerId, key: &'static str) {
+        if let Some(refresh) = self.refresh.get() {
+            refresh(speaker_id, key);
         }
     }
 

@@ -394,7 +394,7 @@ impl SonosSystem {
             })
         };
         state_manager.set_event_init(init_fn);
-        crate::position_refresh::install(&state_manager, &api_client);
+        crate::refresh::install(&state_manager, &api_client);
 
         // 3. Build speakers (init fn is on StateManager — no per-speaker threading needed).
         //

@@ -591,7 +591,7 @@ impl<P: SonosProperty> PropertyHandle<P> {
         if P::KEY == <Position as Property>::KEY {
             self.context
                 .state_manager
-                .request_position_refresh(&self.context.speaker_id);
+                .request_refresh(&self.context.speaker_id, P::KEY);
         }
 
         // The handle reads through a clone of the context rather than capturing a

@@ -86,8 +86,7 @@ pub mod error;
 
 // State manager
 pub use state::{
-    ChangeEvent, ChangeSource, EventInitFn, PositionRefreshFn, StateManager, WriteOutcome,
-    WriteStamp,
+    ChangeEvent, ChangeSource, EventInitFn, RefreshFn, StateManager, WriteOutcome, WriteStamp,
 };
 
 // Change iterator
