@@ -629,6 +629,13 @@ fn view_speaks_for(
 /// 6. Forgets the coordinator-owned values and counters of every speaker that
 ///    became or stopped being a coordinator (see
 ///    [`StateStore::forget_coordinator_values`])
+/// 7. Emits the value a watched coordinator-owned property now reads, where
+///    the new coordinator has one and it differs from what the speaker read
+///    before (see [`StateStore::resolved_coordinator_owned`]). A speaker that
+///    joins a group sends its own `x-rincon:` NOTIFY first; without this its
+///    watchers would be left with that, while it reads the coordinator's
+///    values. A value its new coordinator does not have yet is told when it
+///    arrives, by the fetch or the first NOTIFY.
 ///
 /// Returns each such speaker, with the events the coordinator gate held for it
 /// if it is now a coordinator, for the caller to apply.
@@ -675,9 +682,16 @@ fn apply_topology_changes(
         return Vec::new();
     }
 
+    // Taken first: the store lock is never held while waiting for this one.
+    let watched_pairs: Vec<(SpeakerId, &'static str)> = watched.read().keys().cloned().collect();
+
     // Apply all changes within a single write lock
-    let (speaker_writes, ip_updates, flipped) = {
+    let (speaker_writes, ip_updates, flipped, moved) = {
         let mut store = store.write();
+        let read_before: Vec<Option<PropertyChange>> = watched_pairs
+            .iter()
+            .map(|(id, key)| store.resolved_coordinator_owned(id, key))
+            .collect();
         let listed: Vec<SpeakerId> = changes
             .groups
             .iter()
@@ -729,6 +743,18 @@ fn apply_topology_changes(
             // Held events are a member's own: only a coordinator's apply.
             flipped.push((speaker_id, if is { held } else { Vec::new() }));
         }
+
+        // 7. What each watched coordinator-owned pair reads now, where it
+        //    differs. Before the flipped speakers' held events apply, so a
+        //    speaker that left reads nothing here and is told by its own event.
+        let moved: Vec<(SpeakerId, PropertyChange)> = watched_pairs
+            .into_iter()
+            .zip(read_before)
+            .filter_map(|((id, key), before)| {
+                let now = store.resolved_coordinator_owned(&id, key)?;
+                (before.as_ref() != Some(&now)).then_some((id, now))
+            })
+            .collect();
 
         // 3. Update GroupMembership, Battery, RoomName and SoftwareVersion for
         //    each speaker and track
@@ -786,7 +812,7 @@ fn apply_topology_changes(
         // 6. Store each main speaker's satellites
         store.home_theaters = changes.home_theaters.into_iter().collect();
 
-        (speaker_writes, changed_ips, flipped)
+        (speaker_writes, changed_ips, flipped, moved)
     };
 
     // Update ip_to_speaker reverse map (outside store lock)
@@ -805,6 +831,16 @@ fn apply_topology_changes(
         if outcome.changed() && is_pair_watched(&watched_set, &speaker_id, change.key()) {
             tracing::debug!(
                 "{} changed for {}, emitting event",
+                change.key(),
+                speaker_id.as_str()
+            );
+            fanout.send(ChangeEvent::new(speaker_id, change, stamp));
+        }
+    }
+    for (speaker_id, change) in moved {
+        if is_pair_watched(&watched_set, &speaker_id, change.key()) {
+            tracing::debug!(
+                "{} of {} now reads its new coordinator's value, emitting event",
                 change.key(),
                 speaker_id.as_str()
             );
@@ -3024,6 +3060,11 @@ mod tests {
 
     /// A topology NOTIFY: the Basement in the Roam's group, or on its own.
     fn topology(basement_joined: bool) -> EnrichedEvent {
+        topology_with_basement_at(basement_joined, BASEMENT_IP)
+    }
+
+    /// [`topology`], with the Basement at `basement_ip`.
+    fn topology_with_basement_at(basement_joined: bool, basement_ip: &str) -> EnrichedEvent {
         use sonos_api::services::zone_group_topology::events::{
             ZoneGroupInfo, ZoneGroupMemberInfo,
         };
@@ -3034,7 +3075,7 @@ mod tests {
             ZoneGroupMemberInfo::new(uuid, &location, uuid)
         };
         let roam = member("RINCON_ROAM", ROAM_IP);
-        let basement = member("RINCON_BASEMENT", BASEMENT_IP);
+        let basement = member("RINCON_BASEMENT", basement_ip);
         let groups = if basement_joined {
             vec![ZoneGroupInfo::new(
                 "RINCON_ROAM",
@@ -3177,6 +3218,91 @@ mod tests {
         );
     }
 
+    /// The Roam's own AVTransport NOTIFY.
+    fn roam_transport_state(state: &'static str) -> EnrichedEvent {
+        let mut avt = AVTransportState::default();
+        avt.transport_state = Some(state.to_string());
+        notify(ROAM_IP, Service::AVTransport, EventData::AVTransport(avt))
+    }
+
+    impl Regrouping {
+        /// Watch the Basement's `PlaybackState`, and every change event from
+        /// now on.
+        fn watch_basement_playback_state(&self) -> mpsc::Receiver<ChangeEvent> {
+            retain_direct_watch(&self.watched, &self.basement, PlaybackState::KEY);
+            self.fanout.subscribe().1
+        }
+    }
+
+    fn told(events: &mpsc::Receiver<ChangeEvent>) -> Vec<(SpeakerId, PropertyChange)> {
+        events
+            .try_iter()
+            .map(|event| (event.speaker_id, event.change))
+            .collect()
+    }
+
+    /// Live (Basement joining the Roam, 2026-12-09): the joining speaker's own
+    /// NOTIFY is applied while it is still standalone, so its watchers are
+    /// told its `x-rincon:` follower state. Once it is a member it reads the
+    /// Roam's value, and they must be told that too.
+    #[test]
+    fn test_a_speaker_joining_a_group_reports_its_coordinators_values() {
+        let group = Regrouping::new();
+        group.run(roam_transport_state("PAUSED_PLAYBACK"));
+        let events = group.watch_basement_playback_state();
+
+        group.run(transport_state("STOPPED"));
+        group.run(topology(true));
+
+        let basement = group.basement.clone();
+        assert_eq!(
+            told(&events),
+            vec![
+                (
+                    basement.clone(),
+                    PropertyChange::PlaybackState(PlaybackState::Stopped)
+                ),
+                (
+                    basement,
+                    PropertyChange::PlaybackState(PlaybackState::Paused)
+                ),
+            ]
+        );
+    }
+
+    /// Every topology NOTIFY repeats the whole household, so one that changes
+    /// no coordinator tells nobody anything.
+    #[test]
+    fn test_a_topology_that_moves_no_speaker_reports_nothing() {
+        let group = Regrouping::new();
+        group.run(transport_state("PAUSED_PLAYBACK"));
+        let events = group.watch_basement_playback_state();
+
+        group.run(topology(false));
+
+        assert_eq!(told(&events), vec![]);
+    }
+
+    /// A speaker that leaves is told its own value once, by its own NOTIFY.
+    #[test]
+    fn test_a_speaker_leaving_a_group_reports_its_own_values_once() {
+        let group = Regrouping::new();
+        group.run(roam_transport_state("PAUSED_PLAYBACK"));
+        group.run(topology(true));
+        let events = group.watch_basement_playback_state();
+
+        group.run(transport_state("STOPPED"));
+        group.run(topology(false));
+
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.basement.clone(),
+                PropertyChange::PlaybackState(PlaybackState::Stopped)
+            )]
+        );
+    }
+
     /// A watch of the Basement's `PlaybackState` through a real event
     /// manager. Its SUBSCRIBEs go to TEST-NET addresses and never succeed,
     /// which does not matter: only where the lease is held is checked.
@@ -3233,19 +3359,24 @@ mod tests {
     }
 
     impl WatchedBasement {
-        /// Whether the `AVTransport` subscription on `ip` is torn down within
-        /// a second: the event manager's grace period is 50 ms.
+        /// Whether the `AVTransport` subscription on `ip` is torn down.
         fn torn_down(&self, ip: &str) -> bool {
-            let ip = ip.parse().unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-            while std::time::Instant::now() < deadline {
-                if !self.registry.is_live(ip, Service::AVTransport) {
-                    return true;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            false
+            torn_down(&self.registry, ip, Service::AVTransport)
         }
+    }
+
+    /// Whether the `service` subscription on `ip` is torn down within a
+    /// second: the event manager's grace period is 50 ms.
+    fn torn_down(registry: &StateWatchRegistry, ip: &str, service: Service) -> bool {
+        let ip = ip.parse().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            if !registry.is_live(ip, service) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
     }
 
     /// Watched while standalone, the Basement's coordinator-owned values come
@@ -3288,6 +3419,81 @@ mod tests {
         assert!(
             basement.torn_down(ROAM_IP),
             "the Roam's subscription is released"
+        );
+    }
+
+    /// Only a topology event moves a watch, and nothing else may subscribe to
+    /// one, so each watch holds its own speaker's topology subscription. It
+    /// marks no property watched: with no `group_membership` watch, a regroup
+    /// emits no `GroupMembership` event.
+    #[test]
+    fn test_a_coordinator_watch_holds_its_own_speakers_topology_subscription() {
+        let group = Regrouping::new();
+        let basement = group.watch_basement();
+        let events = group.fanout.subscribe().1;
+        let topology_ip: IpAddr = BASEMENT_IP.parse().unwrap();
+        assert!(basement
+            .registry
+            .is_live(topology_ip, Service::ZoneGroupTopology));
+
+        group.deliver(topology(true), &basement);
+        assert_eq!(told(&events), vec![]);
+
+        drop(basement.watch);
+        assert!(torn_down(
+            &basement.registry,
+            BASEMENT_IP,
+            Service::ZoneGroupTopology
+        ));
+    }
+
+    /// A topology lease is not left on a speaker nobody watches: if it were
+    /// shared and stayed on the first watched speaker, that speaker going away
+    /// would stop every other watch from following regroups.
+    #[test]
+    fn test_a_topology_subscription_is_released_with_its_speakers_watches() {
+        let group = Regrouping::new();
+        let basement = group.watch_basement();
+        let roam = basement
+            .watches
+            .acquire(
+                &group.store,
+                &group.watched,
+                &group.roam,
+                ROAM_IP.parse().unwrap(),
+                CurrentTrack::KEY,
+                Service::AVTransport,
+            )
+            .unwrap();
+        let roam_ip: IpAddr = ROAM_IP.parse().unwrap();
+        assert!(basement
+            .registry
+            .is_live(roam_ip, Service::ZoneGroupTopology));
+
+        drop(basement.watch);
+        assert!(torn_down(
+            &basement.registry,
+            BASEMENT_IP,
+            Service::ZoneGroupTopology
+        ));
+        assert!(basement
+            .registry
+            .is_live(roam_ip, Service::ZoneGroupTopology));
+        drop(roam);
+    }
+
+    /// A speaker that topology reports at a new IP has its topology lease
+    /// moved there, so the watch keeps hearing about regroups.
+    #[test]
+    fn test_a_topology_subscription_follows_its_speakers_new_ip() {
+        const NEW_BASEMENT_IP: &str = "192.0.2.90";
+        let group = Regrouping::new();
+        let basement = group.watch_basement();
+
+        group.deliver(topology_with_basement_at(false, NEW_BASEMENT_IP), &basement);
+        assert_eq!(
+            basement.watch.topology_ip(),
+            NEW_BASEMENT_IP.parse::<IpAddr>().unwrap()
         );
     }
 }

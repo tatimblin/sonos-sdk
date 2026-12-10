@@ -514,6 +514,12 @@ impl StateStore {
         self.speakers.values().cloned().collect()
     }
 
+    /// `speaker_id`'s IP as the store knows it, else `fallback_ip`.
+    pub(crate) fn speaker_ip(&self, speaker_id: &SpeakerId, fallback_ip: IpAddr) -> IpAddr {
+        self.speaker(speaker_id)
+            .map_or(fallback_ip, |s| s.ip_address)
+    }
+
     /// The speaker whose `PerCoordinator` subscriptions serve `speaker_id`
     /// (its coordinator, itself when standalone) and that speaker's IP, or
     /// `fallback_ip` when the store does not know it.
@@ -601,6 +607,32 @@ impl StateStore {
         }
     }
 
+    /// What `speaker_id` reads for the coordinator-owned property `key`: its
+    /// coordinator's value, as a change. `None` when there is no value, or
+    /// `key` is not a coordinator-owned property this store has seen.
+    pub(crate) fn resolved_coordinator_owned(
+        &self,
+        speaker_id: &SpeakerId,
+        key: &str,
+    ) -> Option<PropertyChange> {
+        self.speaker_props
+            .get(&self.resolve_coordinator(speaker_id))?
+            .coordinator_owned_change(key)
+    }
+
+    /// Every speaker that reads `coordinator`'s coordinator-owned values: the
+    /// members of the group it coordinates, or just itself.
+    pub(crate) fn served_by(&self, coordinator: &SpeakerId) -> Vec<SpeakerId> {
+        self.speaker_to_group
+            .get(coordinator)
+            .and_then(|gid| self.groups.get(gid))
+            .filter(|group| group.coordinator_id == *coordinator)
+            .map_or_else(
+                || vec![coordinator.clone()],
+                |group| group.member_ids.clone(),
+            )
+    }
+
     /// Resolve which speaker's bag a `set` of `P` for `speaker_id` should target.
     ///
     /// The exact mirror of [`Self::get_resolved`]'s branch, so a write always
@@ -686,9 +718,17 @@ pub(crate) struct PropertyBag {
     /// existing type-erased `values` layout, and its `downcast_ref` reads, stay
     /// exactly as they were.
     stamps: HashMap<TypeId, WriteStamp>,
-    /// The `TypeId`s in `values` whose property a coordinator owns for its
-    /// group ([`reads_coordinator`]).
-    coordinator_owned: HashSet<TypeId>,
+    /// Every property ever stored here that a coordinator owns for its group
+    /// ([`reads_coordinator`]), by key: its `TypeId` in `values`, and how to
+    /// turn its stored value into a `PropertyChange`.
+    coordinator_owned: HashMap<&'static str, (TypeId, ToChange)>,
+}
+
+/// Turns a stored value, type-erased, back into the `PropertyChange` it is.
+type ToChange = fn(&(dyn Any + Send + Sync)) -> Option<PropertyChange>;
+
+fn to_change<P: SonosProperty>(value: &(dyn Any + Send + Sync)) -> Option<PropertyChange> {
+    value.downcast_ref::<P>().and_then(SonosProperty::to_change)
 }
 
 impl PropertyBag {
@@ -696,13 +736,20 @@ impl PropertyBag {
         Self {
             values: HashMap::new(),
             stamps: HashMap::new(),
-            coordinator_owned: HashSet::new(),
+            coordinator_owned: HashMap::new(),
         }
     }
 
     fn forget_coordinator_values(&mut self) {
-        let owned = &self.coordinator_owned;
-        self.values.retain(|type_id, _| !owned.contains(type_id));
+        for (type_id, _) in self.coordinator_owned.values() {
+            self.values.remove(type_id);
+        }
+    }
+
+    /// The stored value of the coordinator-owned property `key`, if any.
+    fn coordinator_owned_change(&self, key: &str) -> Option<PropertyChange> {
+        let (type_id, to_change) = self.coordinator_owned.get(key)?;
+        to_change(self.values.get(type_id)?.as_ref())
     }
 
     fn get<P: Property>(&self) -> Option<P> {
@@ -722,7 +769,8 @@ impl PropertyBag {
     fn set<P: SonosProperty>(&mut self, value: P, stamp: WriteStamp) -> WriteOutcome {
         let type_id = TypeId::of::<P>();
         if reads_coordinator::<P>() {
-            self.coordinator_owned.insert(type_id);
+            self.coordinator_owned
+                .insert(P::KEY, (type_id, to_change::<P>));
         }
 
         if let Some(prev) = self.stamps.get(&type_id) {
@@ -1132,9 +1180,12 @@ impl StateManager {
     /// `playback_state.get()` could not see, and the UI kept showing the old
     /// state until an event arrived.
     ///
-    /// The notification is still keyed on the *requesting* speaker, so a member
-    /// watching the property is woken by its own write. The coordinator's own
-    /// watchers are reached by the worker's group fan-out on the next event.
+    /// The notification goes to every speaker that reads the changed bag: the
+    /// requesting speaker, and for a coordinator-owned property the
+    /// coordinator and every member of its group. A `fetch()` from the
+    /// coordinator after a speaker joins its group is often the first value
+    /// the new member reads, and the next event repeats it, so it is the only
+    /// change its watchers are told of.
     ///
     /// Stamped [`ChangeSource::LocalAction`] as of now. Use
     /// [`Self::set_property_stamped`] for a `fetch()` result, whose observation
@@ -1161,21 +1212,24 @@ impl StateManager {
         // Resolve and write under one lock: taking the coordinator from a
         // separate read would leave a window in which a topology event regroups
         // the speaker and the write lands in the wrong bag.
-        let (target_id, outcome) = {
+        let (readers, outcome) = {
             let mut store = self.store.write();
             let target_id = store.resolve_write_target::<P>(speaker_id);
             let outcome = store.set::<P>(&target_id, value.clone(), stamp);
-            (target_id, outcome)
+            let mut readers = if reads_coordinator::<P>() {
+                store.served_by(&target_id)
+            } else {
+                vec![target_id]
+            };
+            if !readers.contains(speaker_id) {
+                readers.push(speaker_id.clone());
+            }
+            (readers, outcome)
         };
 
         if outcome.changed() {
-            // Key the notification on the speaker the caller asked about, so a
-            // member watching the property is woken by its own write...
-            self.maybe_emit_change(speaker_id, &value, stamp);
-            // ...and on the coordinator too when they differ, since it is the
-            // coordinator's bag that actually changed.
-            if target_id != *speaker_id {
-                self.maybe_emit_change(&target_id, &value, stamp);
+            for reader in &readers {
+                self.maybe_emit_change(reader, &value, stamp);
             }
         }
 
@@ -2302,15 +2356,8 @@ mod tests {
     // set_property / get_property symmetry
     // ========================================================================
 
-    /// `set_property` must write where `get_property` reads.
-    ///
-    /// For a `PerCoordinator` speaker-scoped property, `get_resolved` reads the
-    /// *coordinator's* bag. Writing the raw `speaker_id` therefore stored the
-    /// value where nothing would ever look: `speaker.play()` on a grouped member
-    /// updated a bag no reader consults, so the optimistic cache update was
-    /// invisible from both the member and the coordinator.
-    #[test]
-    fn test_set_property_on_group_member_is_readable_from_both() {
+    /// A manager with two speakers grouped: `(manager, coordinator, member)`.
+    fn grouped_manager() -> (StateManager, SpeakerId, SpeakerId) {
         let manager = StateManager::new();
 
         let devices = vec![
@@ -2345,6 +2392,19 @@ mod tests {
             )],
         );
         manager.initialize(topology);
+        (manager, coordinator, member)
+    }
+
+    /// `set_property` must write where `get_property` reads.
+    ///
+    /// For a `PerCoordinator` speaker-scoped property, `get_resolved` reads the
+    /// *coordinator's* bag. Writing the raw `speaker_id` therefore stored the
+    /// value where nothing would ever look: `speaker.play()` on a grouped member
+    /// updated a bag no reader consults, so the optimistic cache update was
+    /// invisible from both the member and the coordinator.
+    #[test]
+    fn test_set_property_on_group_member_is_readable_from_both() {
+        let (manager, coordinator, member) = grouped_manager();
 
         // Write through the *member* — what speaker.play() does on a grouped
         // speaker. PlaybackState is AVTransport (PerCoordinator) + Speaker scope.
@@ -2372,6 +2432,21 @@ mod tests {
             None,
             "PerSpeaker writes must not be redirected to the coordinator"
         );
+    }
+
+    /// The refetch after a speaker joins a group writes the coordinator's
+    /// value, which is often the first the new member reads; the next NOTIFY
+    /// repeats it. So a member watching the value must be told by the write.
+    #[test]
+    fn test_set_property_on_coordinator_tells_watching_members() {
+        let (manager, coordinator, member) = grouped_manager();
+        manager.register_watch(&member, PlaybackState::KEY);
+        let iter = manager.iter();
+
+        manager.set_property(&coordinator, PlaybackState::Paused);
+
+        let told: Vec<SpeakerId> = iter.try_iter().map(|event| event.speaker_id).collect();
+        assert_eq!(told, vec![member]);
     }
 
     // ========================================================================

@@ -83,6 +83,8 @@ authoritative for "what changed", the store for "what is true now".
 - [x] A speaker that becomes or stops being a coordinator forgets its coordinator-owned values and counters
 - [x] Group members watching a coordinator-owned property are notified without copying data
 - [x] `set_property()` writes to the bag `get_property()` reads from, for every property
+- [x] A watched coordinator-owned value is reported when a regroup changes what it reads
+- [x] Coordinator-owned watches follow regroups with no `group_membership` watch, and open no `group_membership` events
 - [x] Releasing one watcher of a property leaves the others watching and receiving
 - [x] Topology-driven IP changes update both the store and the reverse IP map
 
@@ -611,9 +613,26 @@ coordinator: the watch now reads another speaker's copy, which may be missing or
 and an event may not come to fill it soon. The moved watch's new subscription (see below)
 sends one when it opens, but only if that coordinator was not subscribed already, and not at
 all if its SUBSCRIBE fails. The fetch's write emits the `ChangeEvent` the drop did not, so
-`iter()` and `get_property()` agree again once it lands. Until it lands, or if it fails, a read
-returns `None` while `iter()` last reported the old value; an unwatched value stays empty until
-the next event or `fetch()`.
+`iter()` and `get_property()` agree again once it lands: `set_property_stamped` tells every
+speaker that reads the bag it wrote, which for a coordinator-owned property is the coordinator
+and every member of its group (4.1). Until it lands, or if it fails, a read returns `None`
+while `iter()` last reported the old value; an unwatched value stays empty until the next event
+or `fetch()`.
+
+**Telling a watch what it reads now.** A speaker that joins a group sends its own `x-rincon:`
+NOTIFY before the topology NOTIFY, so its watchers are told its follower state, and after the
+topology event it reads the coordinator's values. `apply_topology_changes` notes, before the
+rebuild, what each watched pair reads (`StateStore::resolved_coordinator_owned`: the
+coordinator's stored value of a coordinator-owned property, as a `PropertyChange`; the
+`PropertyBag` keeps a converter for each such type it has stored). After the rebuild and the
+drops above, and before the held events apply, it emits a `ChangeEvent` for each watched pair
+whose new coordinator has a value that differs from what the pair read before. A speaker that
+left reads nothing at that point, since its copy was dropped, so it is told once, by its own
+held event or the fetch. A coordinator with no value yet is told about when the value arrives,
+from the fetch or from the moved subscription's first NOTIFY. Live (Basement joining and
+leaving the Roam's group, 2026-12-09, only the Basement's `playback_state` and `current_track`
+watched), the watcher saw the Basement's `x-rincon:` track, then the Roam's `Paused` and its
+Spotify track; on leaving, `Stopped` and its own empty track.
 
 **Moving coordinator-owned watches.** After every topology event, once `handle_event` has
 returned and no lock is held, `run_event_loop` calls `CoordinatorWatches::retarget`
@@ -633,8 +652,9 @@ as a member stayed subscribed to its old coordinator after it left.
 same way.
 
 A member that moves from one group to another is not a flip, so nothing is dropped or fetched
-for it; its watch moves, and its reads resolve to the new coordinator's copy at once, but no
-`ChangeEvent` reports that copy unless it changes.
+for it; its watch moves, and its reads resolve to the new coordinator's copy at once. A watched
+pair is told that copy as above when the store has it, or by the new subscription's first
+NOTIFY when it does not; if that SUBSCRIBE fails, nothing fetches it.
 
 **Why `boot_seq` is stored**: GroupManagement's `AddMember` requires it, and topology events
 are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it to the SDK.
@@ -666,10 +686,18 @@ keeps the `CoordinatorWatch` and asks it where its subscription is now, for `mod
 must not keep the manager alive (3.1), and `Weak` references to the watches, which their
 handles own.
 
-A watch moves only when a topology event arrives, which needs a `ZoneGroupTopology`
-subscription: a `group_membership` (or other topology property) watch on any speaker. Without
-one the store never learns of the regroup, and the watch, like every read, keeps resolving to
-the coordinator it last knew.
+A watch moves only when a topology event arrives, so each `CoordinatorWatch` also leases the
+`ZoneGroupTopology` subscription of its own speaker; watches of one speaker share it, and it is
+released with the last of them. Any one speaker's view describes the whole household (per-member
+attributes such as battery still follow `view_speaks_for`), but a single lease shared by every
+watch would sit on whichever speaker was watched first, even after that speaker's watches
+dropped, and once that speaker went away (powered off, a Roam asleep off its charger, a new IP)
+no watch would follow a regroup again. Held per watched speaker, a watch follows regroups for as
+long as its own speaker answers. `retarget` moves the topology lease too when a topology event
+reports the speaker at a new IP. The lease registers under the private key `TOPOLOGY_KEY`, which no property has, so it marks no property
+watched: a regroup emits a `GroupMembership` event only where `group_membership` is watched.
+Before this a watch followed a regroup only if something else, such as a `group_membership`
+watch, held a topology subscription; without one the store never learned of the regroup.
 
 The returned `WatchHandle` holds the guard and *reads through* `get_property()` on each access
 rather than capturing a value — see [sonos-sdk.md](sonos-sdk.md) §4.3. Reads therefore go through
@@ -682,8 +710,9 @@ as it wants events. There is no `watch_property()` — see 1.3.
 
 Writes from the SDK land via `set_property()` and `set_group_property()`, which update the
 cache and run the same `maybe_emit_change()` gate. `set_property()` routes the write through
-`resolve_write_target()` so it lands in the same bag `get_property()` reads from — see 4.3.
-Group property emissions are keyed on the group's *coordinator* ID, matching how watches are
+`resolve_write_target()` so it lands in the same bag `get_property()` reads from — see 4.3 —
+and notifies every speaker that reads that bag: for a coordinator-owned property, the
+coordinator and each member of its group, each only if watched. Group property emissions are keyed on the group's *coordinator* ID, matching how watches are
 registered.
 
 ### 3.4 Error Flow
