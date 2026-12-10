@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use sonos_api::operation::{ComposableOperation, UPnPOperation};
 use sonos_api::{Service, ServiceScope, SonosClient};
-use sonos_state::WatchGuard;
 use sonos_state::{property::SonosProperty, ChangeSource, SpeakerId, StateManager, WriteStamp};
+use sonos_state::{CoordinatorWatch, WatchGuard};
 
 use crate::SdkError;
 
@@ -225,20 +225,20 @@ impl<P: fmt::Debug> fmt::Debug for WatchHandle<P> {
 /// subscription whose events stop, and goes back when they resume, without
 /// telling the SDK. The state layer records which one delivered each
 /// subscription's latest update, so the reader asks it about the `(ip,
-/// service)` subscription this handle holds — the coordinator's, for a
-/// `PerCoordinator` property. `Polling` and `CacheOnly` hold no subscription,
-/// so they are fixed.
+/// service)` subscription this handle holds now — the coordinator's, for a
+/// `PerCoordinator` property, which `ip` reads as the watch follows it.
+/// `Polling` and `CacheOnly` hold no subscription, so they are fixed.
 fn mode_reader(
     resolved: WatchMode,
     state_manager: &Arc<StateManager>,
-    ip: IpAddr,
+    ip: impl Fn() -> IpAddr + Send + Sync + 'static,
     service: Service,
 ) -> Box<dyn Fn() -> WatchMode + Send + Sync> {
     match resolved {
         WatchMode::Events => {
             let state_manager = Arc::clone(state_manager);
             Box::new(move || {
-                if state_manager.is_polling(ip, service) {
+                if state_manager.is_polling(ip(), service) {
                     WatchMode::Polling
                 } else {
                     WatchMode::Events
@@ -254,19 +254,18 @@ fn mode_reader(
 /// - `Guard`: Event manager is active — WatchGuard handles the subscription
 ///   lifecycle (ref counting, grace period, unsubscribe).
 /// - `CacheOnly`: No event manager — just unregisters from the watched set.
-/// - `CoordinatorGuard`: PerCoordinator service routed to coordinator —
-///   WatchGuard manages the coordinator's subscription, CacheOnlyGuard cleans
-///   up the member's watched-set entry on drop.
+/// - `Coordinator`: PerCoordinator service — the state layer's
+///   `CoordinatorWatch` leases the subscription of the speaker's coordinator,
+///   follows it when the topology changes, and holds the speaker's own
+///   watched-set entry. Shared with the handle's mode reader, which asks it
+///   where the subscription is now.
 ///
 /// Fields are never read — they exist solely for their Drop behavior.
 #[allow(dead_code)]
 enum WatchCleanup {
     Guard(WatchGuard),
     CacheOnly(CacheOnlyGuard),
-    CoordinatorGuard {
-        _guard: WatchGuard,
-        _member_cleanup: CacheOnlyGuard,
-    },
+    Coordinator(Arc<CoordinatorWatch>),
 }
 
 /// Cleanup guard for CacheOnly mode (no event manager).
@@ -534,37 +533,31 @@ impl<P: SonosProperty> PropertyHandle<P> {
             }
         }
 
-        // Resolve subscription target: for PerCoordinator services, route to coordinator
-        let (sub_id, sub_ip) = self.context.state_manager.resolve_subscription_target(
-            &self.context.speaker_id,
-            self.context.speaker_ip,
-            P::SERVICE,
-        );
-        let routed_to_coordinator = sub_id != self.context.speaker_id;
-
         let (mode, cleanup) = if let Some(em) = self.context.state_manager.event_manager() {
-            match em.acquire_watch(&sub_id, P::KEY, sub_ip, P::SERVICE) {
-                Ok(guard) => {
-                    if routed_to_coordinator {
-                        // Register the member's watch for notification forwarding
-                        self.context
-                            .state_manager
-                            .register_watch(&self.context.speaker_id, P::KEY);
-                        (
-                            WatchMode::Events,
-                            WatchCleanup::CoordinatorGuard {
-                                _guard: guard,
-                                _member_cleanup: CacheOnlyGuard {
-                                    state_manager: Arc::clone(&self.context.state_manager),
-                                    speaker_id: self.context.speaker_id.clone(),
-                                    property_key: P::KEY,
-                                },
-                            },
-                        )
-                    } else {
-                        (WatchMode::Events, WatchCleanup::Guard(guard))
-                    }
-                }
+            // A coordinator-owned property is subscribed on the speaker's
+            // coordinator, and the state layer moves the lease whenever the
+            // topology gives the speaker another one.
+            let acquired = if P::SERVICE.scope() == ServiceScope::PerCoordinator {
+                self.context
+                    .state_manager
+                    .acquire_coordinator_watch(
+                        &self.context.speaker_id,
+                        self.context.speaker_ip,
+                        P::KEY,
+                        P::SERVICE,
+                    )
+                    .map(|watch| WatchCleanup::Coordinator(Arc::new(watch)))
+            } else {
+                em.acquire_watch(
+                    &self.context.speaker_id,
+                    P::KEY,
+                    self.context.speaker_ip,
+                    P::SERVICE,
+                )
+                .map(WatchCleanup::Guard)
+            };
+            match acquired {
+                Ok(cleanup) => (WatchMode::Events, cleanup),
                 Err(e) => {
                     if first_subscribe_failure() {
                         tracing::warn!(
@@ -643,9 +636,24 @@ impl<P: SonosProperty> PropertyHandle<P> {
         // sonos-state spec) for free: the store only ever holds the
         // newest-observed value, so a live read cannot resurrect a stale one.
         let context = Arc::clone(&self.context);
+        let mode = match &cleanup {
+            WatchCleanup::Coordinator(watch) => {
+                let watch = Arc::clone(watch);
+                mode_reader(
+                    mode,
+                    &self.context.state_manager,
+                    move || watch.target().1,
+                    P::SERVICE,
+                )
+            }
+            _ => {
+                let ip = self.context.speaker_ip;
+                mode_reader(mode, &self.context.state_manager, move || ip, P::SERVICE)
+            }
+        };
         Ok(WatchHandle {
             read: Box::new(move || context.state_manager.get_property::<P>(&context.speaker_id)),
-            mode: mode_reader(mode, &self.context.state_manager, sub_ip, P::SERVICE),
+            mode,
             _cleanup: cleanup,
         })
     }
@@ -1637,12 +1645,10 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     .state_manager
                     .get_group_property::<P>(&context.group_id)
             }),
-            mode: mode_reader(
-                mode,
-                &self.context.state_manager,
-                self.context.coordinator_ip,
-                P::SERVICE,
-            ),
+            mode: {
+                let ip = self.context.coordinator_ip;
+                mode_reader(mode, &self.context.state_manager, move || ip, P::SERVICE)
+            },
             _cleanup: cleanup,
         })
     }
@@ -2250,6 +2256,69 @@ mod tests {
         assert_eq!(wh.value(), Some(Volume::new(50)));
         // No event manager configured, so should be CacheOnly mode
         assert_eq!(wh.mode(), WatchMode::CacheOnly);
+    }
+
+    /// A coordinator-owned watch subscribes on the speaker's coordinator and
+    /// moves when the speaker joins or leaves a group, so `mode()` reports on
+    /// the subscription it holds now, not the one `watch()` opened.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_coordinator_owned_watch_follows_regrouping() {
+        // TEST-NET-1, as in `test_mode_follows_delivery_source`.
+        let (member_ip, coordinator_ip) = ("192.0.2.1", "192.0.2.2");
+        let state_manager = StateManager::new();
+        let device = |id: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: id.to_string(),
+            room_name: id.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        state_manager
+            .add_devices(vec![
+                device("RINCON_MEMBER", member_ip),
+                device("RINCON_COORD", coordinator_ip),
+            ])
+            .unwrap();
+        let state_manager = Arc::new(state_manager);
+        state_manager.start_events();
+        let (member, coordinator) = (
+            SpeakerId::new("RINCON_MEMBER"),
+            SpeakerId::new("RINCON_COORD"),
+        );
+        let group =
+            |coordinator_id: &SpeakerId, member_ids: Vec<SpeakerId>| sonos_state::Topology {
+                speakers: vec![],
+                groups: vec![sonos_state::GroupInfo::new(
+                    GroupId::new(format!("{coordinator_id}:1")),
+                    coordinator_id.clone(),
+                    member_ids,
+                )],
+            };
+        let polled_on = |ip: &str| {
+            state_manager.record_test_delivery(ip.parse().unwrap(), PlaybackState::SERVICE, true);
+        };
+
+        let context = SpeakerContext::new(
+            member.clone(),
+            member_ip.parse().unwrap(),
+            Arc::clone(&state_manager),
+            SonosClient::new(),
+        );
+        let wh = PlaybackStateHandle::new(context).watch().unwrap();
+
+        state_manager.initialize(group(
+            &coordinator,
+            vec![coordinator.clone(), member.clone()],
+        ));
+        polled_on(coordinator_ip);
+        assert_eq!(wh.mode(), WatchMode::Polling, "joined: the coordinator's");
+
+        state_manager.initialize(group(&member, vec![member.clone()]));
+        assert_eq!(wh.mode(), WatchMode::Events);
+        polled_on(member_ip);
+        assert_eq!(wh.mode(), WatchMode::Polling, "left: its own again");
     }
 
     /// An `Events` handle reports `Polling` once an update for its subscription

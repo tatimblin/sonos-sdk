@@ -15,6 +15,7 @@ use sonos_events::{EnrichedEvent, EventData, EventSource};
 
 use sonos_api::{Service, ServiceScope};
 
+use crate::coordinator_watch::CoordinatorWatches;
 use crate::decoder::{decode_event, decode_topology_event, PropertyChange, TopologyChanges};
 use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
@@ -53,6 +54,7 @@ pub(crate) fn spawn_state_event_worker(
     fanout: Arc<EventFanout>,
     refresh: Arc<OnceLock<RefreshFn>>,
     subscriptions: Arc<StateWatchRegistry>,
+    coordinator_watches: Arc<CoordinatorWatches>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         tracing::debug!("state event worker started, waiting for events");
@@ -64,6 +66,7 @@ pub(crate) fn spawn_state_event_worker(
             &fanout,
             &refresh,
             &subscriptions,
+            &coordinator_watches,
         );
 
         tracing::info!("state event worker stopped");
@@ -97,6 +100,7 @@ fn run_event_loop<I>(
     fanout: &EventFanout,
     refresh: &OnceLock<RefreshFn>,
     subscriptions: &StateWatchRegistry,
+    coordinator_watches: &CoordinatorWatches,
 ) where
     I: Iterator<Item = EnrichedEvent>,
 {
@@ -125,6 +129,10 @@ fn run_event_loop<I>(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             emit_diagnostics(&event, &mut last_raw, watched, fanout, ip_to_speaker);
             let stale = handle_event(&event, store, watched, fanout, ip_to_speaker, deliveries);
+            if matches!(event.event_data, EventData::ZoneGroupTopology(_)) {
+                // After the store has the new groups, and with no lock held.
+                coordinator_watches.retarget(store);
+            }
             if let Some(refresh) = refresh.get() {
                 for (speaker_id, key) in stale {
                     refresh(&speaker_id, key);
@@ -1431,6 +1439,7 @@ mod tests {
                 &self.fanout,
                 &OnceLock::new(),
                 &self.registry,
+                &CoordinatorWatches::default(),
             );
         }
     }
@@ -1865,6 +1874,7 @@ mod tests {
                 &fanout,
                 &OnceLock::new(),
                 &subscriptions,
+                &CoordinatorWatches::default(),
             );
         };
         // The subscription is live, for Mute only.
@@ -2131,6 +2141,7 @@ mod tests {
             &fanout,
             &OnceLock::new(),
             &registry(watched, ip_to_speaker),
+            &CoordinatorWatches::default(),
         );
 
         // The valid event was still processed and its notification delivered
@@ -2673,6 +2684,7 @@ mod tests {
             fanout,
             &OnceLock::new(),
             &registry(Arc::clone(watched), Arc::clone(ip_to_speaker)),
+            &CoordinatorWatches::default(),
         );
     }
 
@@ -2947,9 +2959,10 @@ mod tests {
         assert_eq!(group.basement_playback_state(), None);
     }
 
-    /// A member's watch stays subscribed to its old coordinator, so after it
-    /// leaves no event fills the values it dropped: every watched one is
-    /// fetched again from the speaker itself.
+    /// After a speaker leaves, the values it dropped are filled only once its
+    /// moved watch's new subscription sends its first NOTIFY, or never if the
+    /// SUBSCRIBE fails: every watched one is fetched again from the speaker
+    /// itself.
     #[test]
     fn test_a_speaker_leaving_a_group_refetches_its_watched_coordinator_values() {
         let group = Regrouping::new();
@@ -2987,6 +3000,100 @@ mod tests {
             group.run(sleep_timer(8)),
             basement,
             "the generation from before it joined is not a repeat"
+        );
+    }
+
+    /// A watch of the Basement's `PlaybackState` through a real event
+    /// manager. Its SUBSCRIBEs go to TEST-NET addresses and never succeed,
+    /// which does not matter: only where the lease is held is checked.
+    struct WatchedBasement {
+        _manager: Arc<sonos_events::SonosEventManager>,
+        registry: Arc<StateWatchRegistry>,
+        watches: CoordinatorWatches,
+        watch: crate::CoordinatorWatch,
+    }
+
+    impl Regrouping {
+        fn watch_basement(&self) -> WatchedBasement {
+            let registry = Arc::new(registry(
+                Arc::clone(&self.watched),
+                Arc::clone(&self.ip_to_speaker),
+            ));
+            let manager =
+                Arc::new(sonos_events::SonosEventManager::new(Arc::clone(&registry) as _).0);
+            let watches = CoordinatorWatches::default();
+            watches.set_manager(&manager);
+            let watch = watches
+                .acquire(
+                    &self.store,
+                    &self.watched,
+                    &self.basement,
+                    BASEMENT_IP.parse().unwrap(),
+                    PlaybackState::KEY,
+                    Service::AVTransport,
+                )
+                .unwrap();
+            WatchedBasement {
+                _manager: manager,
+                registry,
+                watches,
+                watch,
+            }
+        }
+
+        /// Run `event` through the worker's loop, as the event manager would.
+        fn deliver(&self, event: EnrichedEvent, basement: &WatchedBasement) {
+            run_event_loop(
+                std::iter::once(event),
+                &self.store,
+                &self.fanout,
+                &OnceLock::new(),
+                &basement.registry,
+                &basement.watches,
+            );
+        }
+
+        fn basement_watched(&self) -> bool {
+            is_pair_watched(&self.watched.read(), &self.basement, PlaybackState::KEY)
+        }
+    }
+
+    /// Watched while standalone, the Basement's coordinator-owned values come
+    /// from the Roam once it joins the Roam's group, so its watch must lease
+    /// the Roam's subscription. Live, it stayed subscribed to itself, whose
+    /// events the gate drops, and read `None` while grouped.
+    #[test]
+    fn test_a_watch_follows_its_speaker_into_a_group() {
+        let group = Regrouping::new();
+        let basement = group.watch_basement();
+        assert_eq!(basement.watch.target().0, group.basement);
+
+        group.deliver(topology(true), &basement);
+        assert_eq!(
+            basement.watch.target(),
+            (group.roam.clone(), ROAM_IP.parse().unwrap())
+        );
+
+        // The Basement's own subscription ends after its grace period.
+        basement
+            .registry
+            .unregister_watches_for_service(BASEMENT_IP.parse().unwrap(), Service::AVTransport);
+        assert!(group.basement_watched(), "its watchers are still told");
+    }
+
+    /// Watched as a member, the Basement leases the Roam's subscription; once
+    /// it leaves, its values are its own again.
+    #[test]
+    fn test_a_watch_follows_its_speaker_out_of_a_group() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let basement = group.watch_basement();
+        assert_eq!(basement.watch.target().0, group.roam);
+
+        group.deliver(topology(false), &basement);
+        assert_eq!(
+            basement.watch.target(),
+            (group.basement.clone(), BASEMENT_IP.parse().unwrap())
         );
     }
 }

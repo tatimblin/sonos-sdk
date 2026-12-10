@@ -827,9 +827,9 @@ pub fn value(&self) -> Option<P> { (self.read)() }
 
 | Variant | When | What drop does |
 |---------|------|----------------|
-| `Guard(WatchGuard)` | Event manager present, property owned by this speaker | Releases one `(ip, service)` ref count; a 50 ms grace period starts at zero |
-| `CacheOnly(CacheOnlyGuard)` | No event manager | Releases one hold on `(speaker_id, property_key)` in the watched set |
-| `CoordinatorGuard { .. }` | `PerCoordinator` property routed to a coordinator | Both: the guard releases the coordinator's subscription, the cache-only guard releases the *member's* watched-set entry |
+| `Guard(WatchGuard)` | Event manager present, property of a speaker-owned service (or a group handle's property) | Releases one `(ip, service)` ref count; a 50 ms grace period starts at zero |
+| `CacheOnly(CacheOnlyGuard)` | No event manager, or the subscription could not be acquired | Releases one hold on `(speaker_id, property_key)` in the watched set |
+| `Coordinator(Arc<CoordinatorWatch>)` | Event manager present, property of a `PerCoordinator` service | Releases the speaker's own watched-set entry and the lease on whichever coordinator's subscription the watch holds *now* (it follows regroups) |
 
 #### Trade-offs
 
@@ -887,15 +887,23 @@ would all produce wrong answers.
 #### How
 
 The SDK does not implement the rule; it routes through the one place that does.
-`PropertyHandle::watch()` and `fetch()` both call
-`StateManager::resolve_subscription_target()`, and `set_property()` resolves internally. See
-[sonos-state.md](sonos-state.md) §4.3 for the predicate and the store-side machinery.
+`PropertyHandle::watch()` calls `StateManager::acquire_coordinator_watch()` for a
+`PerCoordinator` property, `fetch()` calls `StateManager::resolve_subscription_target()`, and
+`set_property()` resolves internally. See [sonos-state.md](sonos-state.md) §4.3 for the
+predicate and the store-side machinery.
 
-Where the SDK does add something is the *member's* watched-set entry. A member watching a
-coordinator-owned property gets a `WatchCleanup::CoordinatorGuard`: the subscription is held
-against the coordinator, and a separate `CacheOnlyGuard` registers the member's own
-`(speaker_id, property_key)` pair, so the member is notified through `system.iter()` when the
-coordinator's value changes. Dropping the handle releases both.
+The `CoordinatorWatch` a speaker handle's `watch()` keeps (`WatchCleanup::Coordinator`) leases
+the subscription of the speaker's coordinator and holds the speaker's own `(speaker_id,
+property_key)` pair, so the speaker is notified through `system.iter()` when the coordinator's
+value changes. When the speaker joins, leaves or changes group, the state layer moves the lease
+to the new coordinator (sonos-state.md §3.2 and §3.3 say why it lives there): a speaker
+watched while standalone follows the group it joins, and one watched as a member gets its own
+events again once it leaves. The handle's `mode()` asks the watch where its subscription is
+now. Dropping the handle releases the pair and whichever lease the watch holds then.
+
+The move needs a topology event, so it happens only while a `ZoneGroupTopology` subscription
+is open: a `group_membership` watch on any speaker, as `sonos watch` holds. Group handles
+(`GroupPropertyHandle`) keep the coordinator their `Group` snapshot names and do not move.
 
 ### 4.6 Feature: Disk-cached discovery
 
