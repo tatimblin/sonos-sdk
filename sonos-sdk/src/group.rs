@@ -85,9 +85,9 @@ pub struct Group {
     /// store names for [`Self::id`] now, and fall back to this one only when
     /// the store does not know the group.
     pub coordinator_id: SpeakerId,
-    /// All member speaker IDs (including coordinator) when this handle was
-    /// made. Re-fetch the group to see membership changes.
-    pub member_ids: Vec<SpeakerId>,
+    /// The members when this handle was made, for when the store does not
+    /// know the group. Read the members now with [`Self::member_ids`].
+    fallback_member_ids: Vec<SpeakerId>,
 
     // ========================================================================
     // GroupRenderingControl properties
@@ -135,7 +135,7 @@ impl Group {
         Some(Self {
             id: info.id,
             coordinator_id: info.coordinator_id,
-            member_ids: info.member_ids,
+            fallback_member_ids: info.member_ids,
             volume: GroupPropertyHandle::new(Arc::clone(&group_context)),
             mute: GroupPropertyHandle::new(Arc::clone(&group_context)),
             volume_changeable: GroupPropertyHandle::new(Arc::clone(&group_context)),
@@ -174,10 +174,31 @@ impl Group {
         ))
     }
 
+    /// The IDs of the group's members now, including the coordinator
+    ///
+    /// Read from the store by [`Self::id`], so a speaker that joined or left
+    /// after this handle was made is counted. Falls back to the members when
+    /// the handle was made only when the store does not know the group.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// for id in group.member_ids() {
+    ///     println!("Member: {id}");
+    /// }
+    /// ```
+    pub fn member_ids(&self) -> Vec<SpeakerId> {
+        self.state_manager
+            .get_group(&self.id)
+            .map(|group| group.member_ids)
+            .unwrap_or_else(|| self.fallback_member_ids.clone())
+    }
+
     /// Get all member speakers
     ///
-    /// Returns Speaker handles for all members in the group, including the coordinator.
-    /// Only returns speakers that are found in state.
+    /// Returns Speaker handles for the group's members now (see
+    /// [`Self::member_ids`]), including the coordinator. Only returns speakers
+    /// that are found in state.
     ///
     /// # Example
     ///
@@ -187,12 +208,12 @@ impl Group {
     /// }
     /// ```
     pub fn members(&self) -> Vec<Speaker> {
-        self.member_ids
-            .iter()
+        self.member_ids()
+            .into_iter()
             .filter_map(|id| {
-                let info = self.state_manager.speaker_info(id)?;
+                let info = self.state_manager.speaker_info(&id)?;
                 Some(Speaker::new(
-                    id.clone(),
+                    id,
                     info.name,
                     info.ip_address,
                     info.model_name,
@@ -239,7 +260,7 @@ impl Group {
         self.context.current_coordinator().0 == *speaker_id
     }
 
-    /// Get the number of members in this group
+    /// Get the number of members in this group now
     ///
     /// # Example
     ///
@@ -247,10 +268,10 @@ impl Group {
     /// println!("Group has {} members", group.member_count());
     /// ```
     pub fn member_count(&self) -> usize {
-        self.member_ids.len()
+        self.member_ids().len()
     }
 
-    /// Check if this is a standalone group (single speaker)
+    /// Check if this is a standalone group (single speaker) now
     ///
     /// A standalone group contains only one speaker, which is also the coordinator.
     ///
@@ -262,7 +283,7 @@ impl Group {
     /// }
     /// ```
     pub fn is_standalone(&self) -> bool {
-        self.member_ids.len() == 1
+        self.member_ids().len() == 1
     }
 
     // ========================================================================
@@ -330,7 +351,9 @@ impl Group {
 
     /// Dissolve this group by removing all non-coordinator members
     ///
-    /// Attempts to remove every non-coordinator member, even if some fail.
+    /// Removes the group's members now, including any that joined after this
+    /// handle was made. Attempts to remove every non-coordinator member, even
+    /// if some fail.
     /// Returns a [`GroupChangeResult`] showing which speakers were successfully
     /// removed and which failed. For standalone groups, returns an empty result.
     pub fn dissolve(&self) -> GroupChangeResult {
@@ -431,7 +454,7 @@ mod tests {
 
         assert_eq!(group.id.as_str(), "RINCON_111:1");
         assert_eq!(group.coordinator_id.as_str(), "RINCON_111");
-        assert_eq!(group.member_ids.len(), 1);
+        assert_eq!(group.member_ids().len(), 1);
     }
 
     #[test]
@@ -716,7 +739,7 @@ mod tests {
             groups: vec![GroupInfo::new(
                 group.id.clone(),
                 group.coordinator_id.clone(),
-                group.member_ids.clone(),
+                group.member_ids(),
             )],
         });
         let queue = Queue::new(vec![QueueItem::new(1)], 4);
@@ -754,7 +777,7 @@ mod tests {
             groups: vec![GroupInfo::new(
                 group.id.clone(),
                 kitchen.id.clone(),
-                group.member_ids.clone(),
+                group.member_ids(),
             )],
         });
         (group, kitchen)
@@ -799,6 +822,58 @@ mod tests {
         assert_void(group.add_speaker(member));
         assert_void(group.remove_speaker(member));
         assert_change_result(group.dissolve());
+    }
+
+    /// A Group made while Living Room was standalone, after Kitchen (at
+    /// `kitchen_ip`) joined it under the same group id.
+    fn group_after_kitchen_joined(kitchen_ip: &str) -> Group {
+        let state_manager = create_test_state_manager_with_speakers(vec![
+            ("RINCON_111", "Living Room", "192.168.1.100"),
+            ("RINCON_222", "Kitchen", kitchen_ip),
+        ]);
+        let id = GroupId::new("RINCON_111:1");
+        let living_room = SpeakerId::new("RINCON_111");
+        let group = Group::from_info(
+            GroupInfo::new(id.clone(), living_room.clone(), vec![living_room.clone()]),
+            Arc::clone(&state_manager),
+            SonosClient::new(),
+        )
+        .unwrap();
+        state_manager.initialize(sonos_state::Topology {
+            speakers: vec![],
+            groups: vec![GroupInfo::new(
+                id,
+                living_room.clone(),
+                vec![living_room, SpeakerId::new("RINCON_222")],
+            )],
+        });
+        group
+    }
+
+    #[test]
+    fn test_membership_follows_the_store() {
+        let group = group_after_kitchen_joined("192.168.1.101");
+        let kitchen = SpeakerId::new("RINCON_222");
+
+        assert!(group.member_ids().contains(&kitchen));
+        assert_eq!(group.member_count(), 2);
+        assert!(!group.is_standalone());
+        assert!(group.members().iter().any(|m| m.id == kitchen));
+    }
+
+    /// Kitchen is on loopback, where nothing answers on port 1400: the
+    /// attempt fails at once, but it is made.
+    #[test]
+    fn test_dissolve_removes_a_member_that_joined_later() {
+        let group = group_after_kitchen_joined("127.0.0.1");
+
+        let result = group.dissolve();
+        let tried: Vec<_> = result
+            .succeeded
+            .iter()
+            .chain(result.failed.iter().map(|(id, _)| id))
+            .collect();
+        assert_eq!(tried, vec![&SpeakerId::new("RINCON_222")]);
     }
 
     #[test]

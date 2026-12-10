@@ -103,6 +103,11 @@ pub enum WatchMode {
     /// Properties will only update when explicitly fetched via `fetch()`.
     /// A `SonosSystem` starts its event manager on the first `watch()`, so this
     /// only occurs for a state manager built without one, such as in tests.
+    ///
+    /// A group handle's watch also reports this while its group is gone: a
+    /// regroup dissolved the group's id, so no subscription is held and
+    /// nothing updates its values. It reports `Events` again if a topology
+    /// event names the group once more.
     CacheOnly,
 }
 
@@ -176,8 +181,9 @@ impl<P> WatchHandle<P> {
     ///
     /// A live read, like [`Self::value`]: an `Events` handle reports `Polling`
     /// once the SDK's fallback has delivered an update by polling, and
-    /// `Events` again after the next UPnP event. `Polling` and `CacheOnly`
-    /// handles that started that way never change.
+    /// `Events` again after the next UPnP event. A group handle's `Events`
+    /// watch reports `CacheOnly` while a regroup has dissolved its group.
+    /// `Polling` and `CacheOnly` handles that started that way never change.
     pub fn mode(&self) -> WatchMode {
         (self.mode)()
     }
@@ -227,22 +233,23 @@ impl<P: fmt::Debug> fmt::Debug for WatchHandle<P> {
 /// subscription's latest update, so the reader asks it about the `(ip,
 /// service)` subscription this handle holds now — the coordinator's, for a
 /// `PerCoordinator` property, which `ip` reads as the watch follows it.
-/// `Polling` and `CacheOnly` hold no subscription, so they are fixed.
+/// `ip` reads `None` while a group watch's group is gone and it holds no
+/// subscription: nothing delivers its updates then, so it reports
+/// `CacheOnly`. `Polling` and `CacheOnly` hold no subscription, so they are
+/// fixed.
 fn mode_reader(
     resolved: WatchMode,
     state_manager: &Arc<StateManager>,
-    ip: impl Fn() -> IpAddr + Send + Sync + 'static,
+    ip: impl Fn() -> Option<IpAddr> + Send + Sync + 'static,
     service: Service,
 ) -> Box<dyn Fn() -> WatchMode + Send + Sync> {
     match resolved {
         WatchMode::Events => {
             let state_manager = Arc::clone(state_manager);
-            Box::new(move || {
-                if state_manager.is_polling(ip(), service) {
-                    WatchMode::Polling
-                } else {
-                    WatchMode::Events
-                }
+            Box::new(move || match ip() {
+                None => WatchMode::CacheOnly,
+                Some(ip) if state_manager.is_polling(ip, service) => WatchMode::Polling,
+                Some(_) => WatchMode::Events,
             })
         }
         fixed => Box::new(move || fixed),
@@ -643,13 +650,18 @@ impl<P: SonosProperty> PropertyHandle<P> {
                 mode_reader(
                     mode,
                     &self.context.state_manager,
-                    move || watch.target().1,
+                    move || watch.target().map(|(_, ip)| ip),
                     P::SERVICE,
                 )
             }
             _ => {
                 let ip = self.context.speaker_ip;
-                mode_reader(mode, &self.context.state_manager, move || ip, P::SERVICE)
+                mode_reader(
+                    mode,
+                    &self.context.state_manager,
+                    move || Some(ip),
+                    P::SERVICE,
+                )
             }
         };
         Ok(WatchHandle {
@@ -2163,14 +2175,14 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     mode_reader(
                         mode,
                         &self.context.state_manager,
-                        move || watch.target().1,
+                        move || watch.target().map(|(_, ip)| ip),
                         P::SERVICE,
                     )
                 }
                 _ => mode_reader(
                     mode,
                     &self.context.state_manager,
-                    move || coordinator_ip,
+                    move || Some(coordinator_ip),
                     P::SERVICE,
                 ),
             },
@@ -2893,6 +2905,20 @@ mod tests {
         assert_eq!(wh.mode(), WatchMode::Events);
         polled_on(member_ip);
         assert_eq!(wh.mode(), WatchMode::Polling, "left: its own again");
+    }
+
+    /// A group watch whose group a regroup dissolved holds no subscription,
+    /// and nothing updates its values, so it reports `CacheOnly`.
+    #[test]
+    fn test_events_mode_without_a_subscription_reports_cache_only() {
+        let state_manager = create_test_state_manager();
+        let mode = mode_reader(
+            WatchMode::Events,
+            &state_manager,
+            || None,
+            GroupVolume::SERVICE,
+        );
+        assert_eq!(mode(), WatchMode::CacheOnly);
     }
 
     /// An `Events` handle reports `Polling` once an update for its subscription

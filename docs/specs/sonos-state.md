@@ -834,14 +834,19 @@ while the Basement joined and left; the Basement's own group went from
 `RINCON_5CAAFDAE58BD01400:728319785` to `...:728319786`). The Roam's group id starts with the
 Bathroom's UUID, so a group id also outlives a change of coordinator. Delegation was not
 exercised live: the Roam plays a Spotify Connect stream whose URI names the Roam, which a
-delegation would not restore exactly. A watch whose group id is gone stays where
-it was, since nothing writes that group's values any more; it does not follow its old
-coordinator into another group. It does release its hold on the old coordinator's
-`(id, key)` (`Routed::release_told`, when `retarget` finds the store has groups but not this
-one), keeping its leases until it drops. Otherwise that speaker's next group would emit
-`ChangeEvent`s for a pair only the dead watch held (live, 2026-12-09: a watch of the
-Basement's standalone group was told `GroupVolume(29)` from its new group after it joined the
-Roam and left). Should the group id reappear, `retarget` holds the pair again. Before this, `GroupPropertyHandle::watch` leased the
+delegation would not restore exactly. A watch whose group id is gone has nothing to follow,
+since nothing writes that group's values any more; it does not follow its old coordinator into
+another group. When `retarget` finds the store has groups but not this one, the watch lets go
+of everything it holds (`Routed::release`): the old coordinator's `(id, key)` and both of its
+leases, so `target` and `topology` are `Option<Lease>` and `CoordinatorWatch::target()` returns
+`None` while the watch is inert. Otherwise that speaker's next group would emit `ChangeEvent`s
+for a pair only the dead watch held (live, 2026-12-09: a watch of the Basement's standalone
+group was told `GroupVolume(29)` from its new group after it joined the Roam and left), and
+the old coordinator's GroupRenderingControl and topology subscriptions would stay open for a
+watch that reads nothing from them until it dropped. Should the group id reappear, `retarget`
+takes the leases and the pair again (`move_lease` acquires when it holds none); with no
+topology lease of its own, the watch hears that only through another watch's topology
+subscription. Sonos gives a re-formed group a new id, so in practice it stays inert. Before this, `GroupPropertyHandle::watch` leased the
 coordinator its `Group` snapshot named, so after a delegation its subscription stayed on a
 member whose events the gate drops, and the group's events, emitted on the new coordinator,
 were not watched.

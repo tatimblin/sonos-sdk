@@ -84,7 +84,7 @@ and owns the coordination behind it.
 |    offline:       bool                   test constructors only (8.5)     |
 +---------------------------------------------------------------------------+
 |  Speaker  src/speaker.rs            |  Group  src/group.rs                |
-|    id / name / ip / model_name      |    id / coordinator_id / member_ids |
+|    id / name / ip / model_name      |    id / coordinator_id              |
 |    volume, mute, bass, treble,      |    volume, mute,                    |
 |    loudness, playback_state,        |    volume_changeable                |
 |    position, current_track,         |    coordinator(), members(),        |
@@ -280,13 +280,13 @@ pub struct Speaker {
 pub struct Group {
     pub id: GroupId,
     pub coordinator_id: SpeakerId,
-    pub member_ids: Vec<SpeakerId>,
 
     pub volume: GroupVolumeHandle,
     pub mute: GroupMuteHandle,
     pub volume_changeable: GroupVolumeChangeableHandle,
     pub name: GroupNameHandle,                // "Bedroom + 3"; from ZoneGroupTopology
 
+    fallback_member_ids: Vec<SpeakerId>,      // members when made; read member_ids()
     context: Arc<GroupContext>,
     state_manager: Arc<StateManager>,
     api_client: SonosClient,
@@ -294,14 +294,18 @@ pub struct Group {
 ```
 
 **Purpose**: a zone group. Every command it issues targets the group's coordinator, because the
-coordinator is the only member with authority over group-wide state. `id`, `coordinator_id` and
-`member_ids` are a snapshot from when the handle was made, but `coordinator()`,
+coordinator is the only member with authority over group-wide state. `coordinator_id` is a
+snapshot from when the handle was made, but `coordinator()`,
 `is_coordinator()`, `add_speaker()`, `remove_speaker()`, `dissolve()` and every
 GroupRenderingControl action resolve the coordinator through
 `GroupContext::current_coordinator()`: the one the store names for `id` now, falling back to
 `coordinator_id` when the store does not know the group. Sonos keeps a group's id when
 coordination moves to another member, so the snapshot can name a former coordinator. There is
-no stored coordinator IP to go stale.
+no stored coordinator IP to go stale. Membership is read the same way: `member_ids()` returns
+`StateStore::groups[id].member_ids` now, falling back to the members the handle was made with
+when the store does not know the group, and `members()`, `member_count()`, `is_standalone()`,
+`speaker()` and `dissolve()` go through it, so `dissolve()` also removes a speaker that joined
+after the handle was made. Before this, `member_ids` was a public field holding that snapshot.
 
 `Group::from_info` (`src/group.rs`) is `pub(crate)`: a `Group` is always derived from the
 topology the `StateManager` holds, never constructed by a caller from parts that might not
@@ -1026,13 +1030,14 @@ the group's coordinator now and holds that coordinator's `(id, key)` pair, where
 `fetch()`, `set()` and `is_watched()` also ask the store for the group's coordinator now,
 falling back to the one the handle was made with when the store does not know the group. So
 do `Group`'s `coordinator()`, `is_coordinator()`, lifecycle and volume methods (see the
-`Group` struct above); only its `coordinator_id` and `member_ids` fields are a snapshot. A
+`Group` struct above), and so does its membership; only its `coordinator_id` field is a snapshot. A
 group id is dissolved when its speakers join another group; `watch()` on a
 handle whose group id the store no longer has (and the store knows some topology) returns
 `SdkError::InvalidOperation`, saying to take a new `Group`, instead of a handle that would
 read `None` forever. A watch taken before its group dissolved stops holding its old
-coordinator's pair, so that speaker's next group emits nothing to it; it stays inert until
-dropped. Before this, a group watch kept the coordinator its `Group` snapshot
+coordinator's pair, so that speaker's next group emits nothing to it, and releases its leases on
+that coordinator's subscriptions; it stays inert until dropped, and its `mode()` reports
+`CacheOnly` meanwhile, since nothing delivers its updates. Before this, a group watch kept the coordinator its `Group` snapshot
 named and did not move.
 
 ### 4.6 Feature: Disk-cached discovery
@@ -1430,7 +1435,9 @@ A bare `cargo test -p sonos-sdk` fails to compile `tests/property_tests.rs`.
       startup topology read; `group(name)` by the coordinator's live room name, and the group name
       seeded by the startup topology read
 - [x] Group navigation: `coordinator()`, `members()`, `speaker()`, `is_coordinator()`,
-      `member_count()`, `is_standalone()`
+      `member_count()`, `is_standalone()`, and membership read from the store after a speaker
+      joins (`test_membership_follows_the_store`,
+      `test_dissolve_removes_a_member_that_joined_later`)
 - [x] Validation and guard clauses that return before any network call —
       `test_group_set_volume_rejects_over_100`, `test_add_speaker_rejects_coordinator_self_add`,
       `test_remove_speaker_rejects_coordinator_removal`,

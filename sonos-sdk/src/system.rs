@@ -1077,7 +1077,7 @@ impl SonosSystem {
                 .speaker_info(&group.coordinator_id)
                 .map(|info| info.name);
             (
-                std::cmp::Reverse(group.member_ids.len()),
+                std::cmp::Reverse(group.member_count()),
                 coordinator_name,
                 group.id.as_str().to_owned(),
             )
@@ -1408,7 +1408,7 @@ mod tests {
         let found = found.unwrap();
         assert_eq!(found.id.as_str(), "RINCON_111:1");
         assert_eq!(found.coordinator_id.as_str(), "RINCON_111");
-        assert_eq!(found.member_ids.len(), 1);
+        assert_eq!(found.member_count(), 1);
     }
 
     #[test]
@@ -1470,13 +1470,13 @@ mod tests {
         assert!(found1.is_some());
         let found1 = found1.unwrap();
         assert_eq!(found1.id.as_str(), "RINCON_111:1");
-        assert_eq!(found1.member_ids.len(), 2);
+        assert_eq!(found1.member_count(), 2);
 
         let found2 = system.group_for_speaker(&speaker2);
         assert!(found2.is_some());
         let found2 = found2.unwrap();
         assert_eq!(found2.id.as_str(), "RINCON_111:1");
-        assert_eq!(found2.member_ids.len(), 2);
+        assert_eq!(found2.member_count(), 2);
     }
 
     #[test]
@@ -2391,7 +2391,7 @@ mod tests {
 
         let multi = groups
             .iter()
-            .find(|g| g.member_ids.len() == 2)
+            .find(|g| g.member_count() == 2)
             .expect("a two-member group must exist — this is what with_groups cannot express");
         assert_eq!(multi.coordinator_id, SpeakerId::new("RINCON_000"));
         assert_eq!(
@@ -2400,7 +2400,7 @@ mod tests {
         );
 
         assert!(
-            groups.iter().any(|g| g.member_ids.len() == 1),
+            groups.iter().any(|g| g.member_count() == 1),
             "the standalone group must survive alongside the multi-member one"
         );
     }
