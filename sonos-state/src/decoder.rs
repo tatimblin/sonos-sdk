@@ -448,6 +448,15 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
         }
     }
 
+    // SleepTimer
+    //
+    // Generation 0 means no timer, which needs no fetch. Any other generation
+    // carries no remaining time; the event worker fetches it when the
+    // generation moves (`REFRESH_TRIGGERS`).
+    if event.sleep_timer_generation == Some(0) {
+        changes.push(PropertyChange::SleepTimer(SleepTimer::off()));
+    }
+
     changes
 }
 
@@ -1481,6 +1490,28 @@ mod tests {
 
         assert_eq!(result.boot_seqs.len(), 1);
         assert_eq!(result.boot_seqs[0].1, 0);
+    }
+
+    #[test]
+    fn test_sleep_timer_generation_zero_decodes_as_off() {
+        let decode = |generation| {
+            let mut event = AVTransportState::default();
+            event.sleep_timer_generation = Some(generation);
+            decode_av_transport(&event)
+                .into_iter()
+                .filter_map(|change| match change {
+                    PropertyChange::SleepTimer(timer) => Some(timer),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(decode(0), vec![SleepTimer::off()]);
+        assert_eq!(
+            decode(5),
+            vec![],
+            "the remaining time is fetched, not decoded"
+        );
     }
 }
 

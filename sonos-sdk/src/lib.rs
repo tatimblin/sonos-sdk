@@ -60,7 +60,7 @@
 //! - `current_track` - Track metadata
 //! - `play_mode` - Repeat / shuffle mode
 //! - `crossfade_mode` - Crossfade between tracks
-//! - `sleep_timer` - Sleep timer state (fetch-only)
+//! - `sleep_timer` - Sleep timer state (fetched when an event says it changed)
 //!
 //! ## Architecture
 //!

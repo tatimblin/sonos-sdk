@@ -18,7 +18,7 @@ use crate::decoder::{decode_event, decode_topology_event, PropertyChange, Topolo
 use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
-use crate::property::{GroupMembership, Position, Property, Scope};
+use crate::property::{GroupMembership, Position, Property, Scope, SleepTimer};
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource,
     PolledSubscriptions, RefreshFn, StateStore, WatchCounts, WriteStamp,
@@ -353,14 +353,15 @@ fn handle_event(
         }
     }
 
-    let s = store.read();
+    let mut s = store.write();
     let watched = watched.read();
     refresh_targets(
         REFRESH_TRIGGERS,
-        &s,
+        &mut s,
         &watched,
         &speaker_id,
         event.service,
+        &event.event_data,
         &changes,
     )
 }
@@ -378,6 +379,12 @@ enum Trigger {
         expect(dead_code, reason = "first row is D2's status light and button lock")
     )]
     Notify(Service),
+    /// A counter the event carries that moved since the last one this speaker
+    /// sent. The device bumps it whenever the value changes without saying what
+    /// the value now is. The function reads it, or `None` when the event does
+    /// not carry it; `0` means there is no value, which the decoder stores
+    /// itself, so it is recorded but never fetched.
+    Counter(fn(&EventData) -> Option<u32>),
 }
 
 /// A property that events do not carry, and when to fetch it again.
@@ -393,11 +400,18 @@ struct RefreshTrigger {
 
 /// Every property fetched again when an event makes it stale. A property joins
 /// by adding a row; `sonos-sdk` maps the key to its fetch.
-const REFRESH_TRIGGERS: &[RefreshTrigger] = &[RefreshTrigger {
-    key: Position::KEY,
-    when: Trigger::Change(position_jumped),
-    reads_coordinator: reads_coordinator::<Position>,
-}];
+const REFRESH_TRIGGERS: &[RefreshTrigger] = &[
+    RefreshTrigger {
+        key: Position::KEY,
+        when: Trigger::Change(position_jumped),
+        reads_coordinator: reads_coordinator::<Position>,
+    },
+    RefreshTrigger {
+        key: SleepTimer::KEY,
+        when: Trigger::Counter(sleep_timer_generation),
+        reads_coordinator: reads_coordinator::<SleepTimer>,
+    },
+];
 
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
 /// someone fetches it. It jumps when the track or the transport state changes
@@ -409,17 +423,31 @@ fn position_jumped(change: &PropertyChange) -> bool {
     )
 }
 
+/// Events carry only `SleepTimerGeneration`, never the remaining time. A
+/// coordinator sends it when a timer is set, changed or cancelled, sometimes
+/// twice in a row, and not when a timer runs out.
+fn sleep_timer_generation(data: &EventData) -> Option<u32> {
+    match data {
+        EventData::AVTransport(state) => state.sleep_timer_generation,
+        _ => None,
+    }
+}
+
 /// The `(speaker, property key)` pairs to fetch again after an event from
-/// `service` on `speaker_id` that decoded to `changes`: every row of `triggers`
-/// the event fires. Only a watched value is worth the round trip: watched on
-/// the speaker itself, or, for a value members read from their coordinator, on
-/// any member of the group it coordinates.
+/// `service` on `speaker_id` that carried `data` and decoded to `changes`:
+/// every row of `triggers` the event fires. Only a watched value is worth the
+/// round trip: watched on the speaker itself, or, for a value members read from
+/// their coordinator, on any member of the group it coordinates.
+///
+/// Every [`Trigger::Counter`] row records the event's counter in `store`, watched
+/// or not, so a repeat of the last value fetches nothing.
 fn refresh_targets(
     triggers: &[RefreshTrigger],
-    store: &StateStore,
+    store: &mut StateStore,
     watched: &WatchCounts,
     speaker_id: &SpeakerId,
     service: Service,
+    data: &EventData,
     changes: &[PropertyChange],
 ) -> Vec<(SpeakerId, &'static str)> {
     let members = resolve_group_members(store, speaker_id);
@@ -428,6 +456,9 @@ fn refresh_targets(
         .filter(|row| match row.when {
             Trigger::Change(stale_when) => changes.iter().any(stale_when),
             Trigger::Notify(from) => from == service,
+            Trigger::Counter(read) => {
+                read(data).is_some_and(|n| store.record_counter(speaker_id, row.key, n) && n != 0)
+            }
         })
         .filter(|row| {
             let members: &[SpeakerId] = if (row.reads_coordinator)() {
@@ -2021,6 +2052,18 @@ mod tests {
         assert!(iter.try_recv().is_none());
     }
 
+    /// AVTransport data carrying `generation` as its `SleepTimerGeneration`.
+    fn sleep_timer_data(generation: Option<u32>) -> EventData {
+        let mut state = sonos_api::services::av_transport::state::AVTransportState::default();
+        state.sleep_timer_generation = generation;
+        EventData::AVTransport(state)
+    }
+
+    /// Event data carrying no counter, for rows that do not read one.
+    fn no_data() -> EventData {
+        sleep_timer_data(None)
+    }
+
     /// A two-speaker group with nothing watched, for `refresh_targets`.
     fn refresh_fixture() -> (StateStore, Arc<RwLock<WatchCounts>>, SpeakerId, SpeakerId) {
         let coordinator = SpeakerId::new("RINCON_COORD");
@@ -2041,7 +2084,7 @@ mod tests {
     fn test_position_refreshed_when_track_or_state_changes_while_watched() {
         use crate::property::{CurrentTrack, PlaybackState};
 
-        let (store, watched, coordinator, _) = refresh_fixture();
+        let (mut store, watched, coordinator, _) = refresh_fixture();
         retain_direct_watch(&watched, &coordinator, Position::KEY);
 
         for change in [
@@ -2051,10 +2094,11 @@ mod tests {
             assert_eq!(
                 refresh_targets(
                     REFRESH_TRIGGERS,
-                    &store,
+                    &mut store,
                     &watched.read(),
                     &coordinator,
                     Service::AVTransport,
+                    &no_data(),
                     &[change]
                 ),
                 vec![(coordinator.clone(), Position::KEY)]
@@ -2066,17 +2110,18 @@ mod tests {
     fn test_position_refreshed_for_coordinator_when_a_member_watches() {
         use crate::property::PlaybackState;
 
-        let (store, watched, coordinator, member) = refresh_fixture();
+        let (mut store, watched, coordinator, member) = refresh_fixture();
         retain_direct_watch(&watched, &member, Position::KEY);
 
         let changes = [PropertyChange::PlaybackState(PlaybackState::Playing)];
         assert_eq!(
             refresh_targets(
                 REFRESH_TRIGGERS,
-                &store,
+                &mut store,
                 &watched.read(),
                 &coordinator,
                 Service::AVTransport,
+                &no_data(),
                 &changes
             ),
             vec![(coordinator, Position::KEY)]
@@ -2087,15 +2132,16 @@ mod tests {
     fn test_position_not_refreshed_when_unwatched_or_unaffected() {
         use crate::property::{PlaybackState, Volume};
 
-        let (store, watched, coordinator, _) = refresh_fixture();
+        let (mut store, watched, coordinator, _) = refresh_fixture();
         let state_change = [PropertyChange::PlaybackState(PlaybackState::Playing)];
         assert_eq!(
             refresh_targets(
                 REFRESH_TRIGGERS,
-                &store,
+                &mut store,
                 &watched.read(),
                 &coordinator,
                 Service::AVTransport,
+                &no_data(),
                 &state_change
             ),
             vec![],
@@ -2107,10 +2153,11 @@ mod tests {
         assert_eq!(
             refresh_targets(
                 REFRESH_TRIGGERS,
-                &store,
+                &mut store,
                 &watched.read(),
                 &coordinator,
                 Service::AVTransport,
+                &no_data(),
                 &volume_change
             ),
             vec![],
@@ -2129,15 +2176,16 @@ mod tests {
 
     #[test]
     fn test_notify_trigger_fires_on_an_event_with_no_changes() {
-        let (store, watched, coordinator, _) = refresh_fixture();
+        let (mut store, watched, coordinator, _) = refresh_fixture();
         retain_direct_watch(&watched, &coordinator, Volume::KEY);
-        let targets = |service| {
+        let mut targets = |service| {
             refresh_targets(
                 &[VOLUME_ON_NOTIFY],
-                &store,
+                &mut store,
                 &watched.read(),
                 &coordinator,
                 service,
+                &no_data(),
                 &[],
             )
         };
@@ -2151,16 +2199,17 @@ mod tests {
 
     #[test]
     fn test_per_speaker_value_not_refreshed_for_a_member_watch() {
-        let (store, watched, coordinator, member) = refresh_fixture();
+        let (mut store, watched, coordinator, member) = refresh_fixture();
         retain_direct_watch(&watched, &member, Volume::KEY);
 
         assert_eq!(
             refresh_targets(
                 &[VOLUME_ON_NOTIFY],
-                &store,
+                &mut store,
                 &watched.read(),
                 &coordinator,
                 Service::RenderingControl,
+                &no_data(),
                 &[],
             ),
             vec![],
@@ -2259,5 +2308,55 @@ mod tests {
         retain_direct_watch(&watched, &id, RawVariable::KEY);
         emit(rc_notify(ip, 25, 0));
         assert_eq!(diagnostic_lines(&iter).len(), 2);
+    }
+
+    #[test]
+    fn test_sleep_timer_fetched_once_per_new_timer_generation() {
+        let (mut store, watched, coordinator, member) = refresh_fixture();
+        // The coordinator owns the timer, so a member's watch fetches its copy.
+        retain_direct_watch(&watched, &member, SleepTimer::KEY);
+        let mut targets = |generation| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &coordinator,
+                Service::AVTransport,
+                &sleep_timer_data(generation),
+                &[],
+            )
+        };
+        let fetch = vec![(coordinator.clone(), SleepTimer::KEY)];
+
+        assert_eq!(targets(Some(3)), fetch, "the first generation seen");
+        assert_eq!(targets(Some(3)), vec![], "a repeat of the same generation");
+        assert_eq!(targets(None), vec![], "an event without the counter");
+        assert_eq!(targets(Some(4)), fetch, "the timer was changed");
+        assert_eq!(targets(Some(0)), vec![], "no timer: decoded, not fetched");
+        assert_eq!(targets(Some(4)), fetch, "set again after a cancel");
+    }
+
+    #[test]
+    fn test_sleep_timer_generation_recorded_while_unwatched() {
+        let (mut store, watched, coordinator, _) = refresh_fixture();
+        let mut targets = |watched: &WatchCounts| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                watched,
+                &coordinator,
+                Service::AVTransport,
+                &sleep_timer_data(Some(7)),
+                &[],
+            )
+        };
+
+        assert_eq!(targets(&watched.read()), vec![], "nobody watches the timer");
+        retain_direct_watch(&watched, &coordinator, SleepTimer::KEY);
+        assert_eq!(
+            targets(&watched.read()),
+            vec![],
+            "a later repeat is still a repeat; the new watch fetched its own value"
+        );
     }
 }

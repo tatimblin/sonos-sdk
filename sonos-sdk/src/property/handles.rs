@@ -16,10 +16,7 @@ use std::time::Instant;
 use sonos_api::operation::{ComposableOperation, UPnPOperation};
 use sonos_api::{Service, ServiceScope, SonosClient};
 use sonos_state::WatchGuard;
-use sonos_state::{
-    property::{Property, SonosProperty},
-    ChangeSource, SpeakerId, StateManager, WriteStamp,
-};
+use sonos_state::{property::SonosProperty, ChangeSource, SpeakerId, StateManager, WriteStamp};
 
 use crate::SdkError;
 
@@ -621,10 +618,11 @@ impl<P: SonosProperty> PropertyHandle<P> {
             self.context.speaker_id.as_str()
         );
 
-        // Position is never sent in events, so a cached value is as old as its
+        // Events never carry the value of a refreshed property (the position,
+        // the sleep timer's remaining time), so a cached one is as old as its
         // last fetch. Start a new watcher from a fresh one; after that, the
-        // state layer asks again whenever the track or transport state changes.
-        if P::KEY == <Position as Property>::KEY {
+        // state layer asks again whenever an event makes it stale.
+        if crate::refresh::refreshes(P::KEY) {
             self.context
                 .state_manager
                 .request_refresh(&self.context.speaker_id, P::KEY);
@@ -1314,7 +1312,7 @@ pub type PlayModeHandle = PropertyHandle<PlayMode>;
 /// Handle for crossfade mode
 pub type CrossfadeModeHandle = PropertyHandle<CrossfadeMode>;
 
-/// Handle for sleep timer state (fetch-only — not evented by the device)
+/// Handle for sleep timer state (fetched whenever an event says it changed)
 pub type SleepTimerHandle = PropertyHandle<SleepTimer>;
 
 /// Handle for whether the bonded sub plays
@@ -1721,6 +1719,23 @@ mod tests {
 
         assert_eq!(handle.speaker_id().as_str(), "RINCON_TEST123");
         assert_eq!(handle.speaker_ip(), speaker_ip);
+    }
+
+    /// Events never carry a sleep timer's remaining time, and a watch can start
+    /// long after the event that last moved it, so it starts from a fetch.
+    #[test]
+    fn test_watch_fetches_a_value_events_do_not_carry() {
+        let state_manager = create_test_state_manager();
+        let (tx, rx) = std::sync::mpsc::channel();
+        state_manager.set_refresh(Arc::new(move |_: &SpeakerId, key: &'static str| {
+            let _ = tx.send(key);
+        }));
+        let context = create_test_context(state_manager);
+
+        let _volume = PropertyHandle::<Volume>::new(Arc::clone(&context)).watch();
+        let _timer = PropertyHandle::<SleepTimer>::new(context).watch();
+
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![SleepTimer::KEY]);
     }
 
     #[test]

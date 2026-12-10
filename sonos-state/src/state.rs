@@ -405,6 +405,9 @@ pub(crate) struct StateStore {
     /// Main speaker -> its bonded satellites (Invisible="1" in topology), in
     /// display order
     pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
+    /// The last value of each change counter a speaker's events carry, by the
+    /// key of the property it stands for (see `Trigger::Counter`)
+    counters: HashMap<(SpeakerId, &'static str), u32>,
 }
 
 impl StateStore {
@@ -417,7 +420,25 @@ impl StateStore {
             group_props: HashMap::new(),
             speaker_to_group: HashMap::new(),
             home_theaters: HashMap::new(),
+            counters: HashMap::new(),
         }
+    }
+
+    /// Record `value` as the counter for `key` on `speaker_id`. Returns whether
+    /// it moved: a first value counts as moved, a repeat does not.
+    pub(crate) fn record_counter(
+        &mut self,
+        speaker_id: &SpeakerId,
+        key: &'static str,
+        value: u32,
+    ) -> bool {
+        self.counters.insert((speaker_id.clone(), key), value) != Some(value)
+    }
+
+    /// Forget the counter for `key` on `speaker_id`, so the next value recorded
+    /// counts as moved, whatever it is.
+    pub(crate) fn forget_counter(&mut self, speaker_id: &SpeakerId, key: &'static str) {
+        self.counters.remove(&(speaker_id.clone(), key));
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerInfo) {
@@ -1316,6 +1337,15 @@ impl StateManager {
         }
     }
 
+    /// Report that a refresh of `key` on `speaker_id` did not land (the fetch
+    /// failed or could not start). A property refreshed when a counter moves
+    /// would otherwise stay stale until the counter moves again, because the
+    /// next events repeat the value already recorded; forgetting it makes the
+    /// next event or poll that carries the counter fetch again.
+    pub fn refresh_failed(&self, speaker_id: &SpeakerId, key: &'static str) {
+        self.store.write().forget_counter(speaker_id, key);
+    }
+
     /// Set the lazy event manager initialization closure.
     ///
     /// Called once by `SonosSystem::from_devices_inner()` after construction.
@@ -1349,6 +1379,23 @@ mod tests {
     /// An event-sourced stamp for "now", for tests that only need a valid one.
     fn test_stamp() -> WriteStamp {
         WriteStamp::now(ChangeSource::Event)
+    }
+
+    #[test]
+    fn test_failed_refresh_makes_the_next_repeat_count_as_moved() {
+        let manager = StateManager::new();
+        let speaker = SpeakerId::new("RINCON_A");
+        let key = crate::property::SleepTimer::KEY;
+        let record = |value| manager.store.write().record_counter(&speaker, key, value);
+        assert!(record(3), "the first value seen");
+        assert!(!record(3), "a repeat");
+
+        manager.refresh_failed(&speaker, key);
+
+        assert!(
+            record(3),
+            "after a failed refresh, the repeat fetches again"
+        );
     }
 
     #[test]

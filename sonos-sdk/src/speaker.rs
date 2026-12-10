@@ -184,8 +184,9 @@ pub struct Speaker {
     pub play_mode: PlayModeHandle,
     /// Crossfade between tracks (true = enabled)
     pub crossfade_mode: CrossfadeModeHandle,
-    /// Sleep timer state. Fetch-only: the device does not event the remaining
-    /// time, so `watch()` reports only fetches and `configure_sleep_timer()`
+    /// Sleep timer state, owned by the group coordinator. A watch follows every
+    /// set, change and cancel; a timer that runs out sends no event, so
+    /// `remaining_ms` is a snapshot from the last fetch and does not count down
     pub sleep_timer: SleepTimerHandle,
 
     // ========================================================================

@@ -764,6 +764,7 @@ pub struct AVTransportEvent {
 // - transport_state(), transport_status(), speed()
 // - current_track_uri(), track_duration(), rel_time(), abs_time()
 // - play_mode(), crossfade_mode(), track_metadata(), next_track_uri(), queue_length()
+// - sleep_timer_generation(): 0 when no timer is set, else a counter moved on set/change
 ```
 
 **Memory considerations**: Events contain String fields for flexibility. For high-frequency event processing, consider reusing allocations.

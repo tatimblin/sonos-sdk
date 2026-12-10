@@ -19,7 +19,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `current_track` | `CurrentTrack` | `.title`, `.artist`, `.album`, `.album_art_uri`, `.uri` — each `Option<String>`; plus `.display() -> String` and `.album_art_url(ip) -> Option<String>` |
 | `play_mode` | `PlayMode` | `Normal`, `RepeatAll`, `RepeatOne`, `ShuffleNoRepeat`, `Shuffle`, `ShuffleRepeatOne`; plus `.is_shuffle()`, `.is_repeat()` |
 | `crossfade_mode` | `CrossfadeMode(bool)` | `.is_enabled() -> bool` |
-| `sleep_timer` | `SleepTimer` | `.remaining_ms: Option<u64>`, `.is_active()` — fetch-only, see below |
+| `sleep_timer` | `SleepTimer` | `.remaining_ms: Option<u64>`, `.is_active()` — a snapshot, see below |
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
 
 Property values are typed newtypes and enums, not bare integers and strings.
@@ -27,10 +27,12 @@ They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
 `Display` (except `PlayMode`, which displays as its UPnP string), so format them
 with `{:?}` or unwrap them with the accessor above.
 
-`sleep_timer` is the one speaker property the device never events: it reports
-only that a timer changed, not how long is left. Its value comes from `fetch()`
-or from `speaker.configure_sleep_timer()`, and `remaining_ms` is a snapshot
-from that moment.
+The device reports only that a sleep timer was set, changed or cancelled, not
+how long is left. A watched `sleep_timer` therefore updates on each of those:
+a cancel reads as no timer at once, and a set or change makes the SDK fetch the
+remaining time. `remaining_ms` is a snapshot from that fetch and does not count
+down. A timer that runs out sends nothing, so the last snapshot stays until you
+`fetch()` again.
 
 ## Group properties
 
