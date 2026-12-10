@@ -79,7 +79,8 @@ authoritative for "what changed", the store for "what is true now".
 - [x] A `fetch()` observed before a stored event is rejected rather than applied
 - [x] Unwatched property updates mutate the cache without emitting an event
 - [x] Setting a property to its existing value emits nothing (`PropertyBag::set` returns `WriteOutcome::Unchanged`)
-- [x] `PerCoordinator` events from non-coordinators are dropped, not stored
+- [x] `PerCoordinator` events from non-coordinators are held, not stored, and applied only if the speaker becomes a coordinator within 5 s
+- [x] A speaker that becomes or stops being a coordinator forgets its coordinator-owned values and counters
 - [x] Group members watching a coordinator-owned property are notified without copying data
 - [x] `set_property()` writes to the bag `get_property()` reads from, for every property
 - [x] Releasing one watcher of a property leaves the others watching and receiving
@@ -428,7 +429,8 @@ handle_event                       src/event_worker.rs:118
         |     miss -> warn + skip
         |
         +-- PerCoordinator + not coordinator?       src/event_worker.rs:192
-        |     yes -> skip (member events carry empty defaults)
+        |     yes -> hold the latest per service, skip (member events carry
+        |            empty defaults; see 3.2 for when a held event is applied)
         |
         +-- decode_event()                          src/decoder.rs:197
         |     -> Vec<PropertyChange>
@@ -458,7 +460,9 @@ handle_event                       src/event_worker.rs:118
 3. **Identity resolution** (`src/event_worker.rs:161`): the event's `speaker_ip` is mapped
    through `ip_to_speaker`. An unknown IP is logged and skipped rather than guessed at.
 4. **Coordinator gate** (`src/event_worker.rs:192`): for `PerCoordinator` services
-   (`sonos-api/src/service.rs:133`), events from non-coordinators are dropped. With no group
+   (`sonos-api/src/service.rs:133`), events from non-coordinators are not applied. The latest
+   one per `(speaker, service)` is kept in `StateStore::held` in case the speaker is leaving
+   its group (see 3.2, "A speaker that becomes or stops being a coordinator"). With no group
    data yet, the speaker is treated as its own coordinator — the safe default for a
    standalone speaker — and that fallback is logged at `debug` (`:204`), because it is also
    what an incomplete topology looks like and it silently promotes every member to
@@ -553,6 +557,33 @@ as a *partial* event: it logs at `warn` with the other field counts and returns 
 touching the store. The cost is that a genuine "all groups dissolved" snapshot cannot be
 expressed by an empty event — but Sonos never sends one, because a speaker that is playing
 nothing is still its own single-member group.
+
+**A speaker that becomes or stops being a coordinator**: the topology flips a speaker
+between member and coordinator when it joins or leaves a group, or the group's coordinator
+changes. `apply_topology_changes` compares each listed speaker's `resolve_coordinator` before
+and after the rebuild, and for every speaker that flipped it calls
+`StateStore::forget_coordinator_values` and forgets the counters of every `REFRESH_TRIGGERS`
+row members read from their coordinator. The speaker's own copy of every coordinator-owned
+value (the `PropertyBag` records which of its types `reads_coordinator`) is dropped, its write stamps
+are kept so an older write cannot bring a value back, and no `ChangeEvent` is emitted for the
+drop. Without this a speaker that left a group read its own copy again, which still held what
+it had when it joined, because the gate dropped its own events in between.
+
+Then `handle_event` applies, as if just received, the events the gate held for each speaker
+that became a coordinator, if they were observed within `HELD_EVENT_WINDOW` (5 s) of the
+topology event. Live (Basement leaving a group with the Roam, 2026-12-09), a speaker's own
+AVTransport NOTIFY came about 0.2 s *before* the topology NOTIFY, both when it joined and when
+it left. So its join NOTIFY was applied to its own copy while it was still a coordinator, and
+its leave NOTIFY, the only one describing it as standalone again, reached the gate while it was
+still a member. Before this, the Basement read `CurrentTrack.uri = "x-rincon:<Roam>"` after it
+left; now it reads `""`. Older held events describe it as a member and are not applied.
+
+Last, for each flipped speaker it asks for a fetch of every `REFRESH_TRIGGERS` row members read
+from their coordinator (`Position`, `SleepTimer`) that is watched on the speaker or on a member
+of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
+coordinator: the watch now reads another speaker's copy, which may be missing or out of date.
+The other values stay empty until the next event. A member's watch keeps the subscription it
+opened, so after a flip it may be subscribed to the wrong speaker; that is not fixed here.
 
 **Why `boot_seq` is stored**: GroupManagement's `AddMember` requires it, and topology events
 are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it to the SDK.
