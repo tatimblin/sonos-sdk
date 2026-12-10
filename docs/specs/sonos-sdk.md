@@ -48,8 +48,8 @@ and owns the coordination behind it.
   never surfaced here.
 - **Persistence beyond a discovery cache.** The only thing written to disk is the device list
   (§4.6); property values live for the life of the `SonosSystem`.
-- **Content browsing.** The household's Sonos favorites and Sonos playlists are readable
-  (`favorites()`, `playlists()`), but
+- **Content browsing.** The household's Sonos favorites and Sonos playlists
+  (`favorites()`, `playlists()`) and a group's queue (`speaker.queue`) are readable, but
   there is no music-library or music-service browsing or search.
 
 ### 1.4 Success Criteria
@@ -236,6 +236,7 @@ pub struct Speaker {
     pub media_source: MediaSourceHandle,      // coordinator's transport URI and source name
     pub next_track: NextTrackHandle,          // coordinator's "up next"; event-only, no fetch()
     pub queue_position: QueuePositionHandle,  // coordinator's track number and count; two-call fetch()
+    pub queue: QueueHandle,                   // coordinator's queue (Q:0); paged Browse fetch()
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -347,6 +348,14 @@ the first RenderingControl NOTIFY after `watch()` carries it.
 group coordinator, like a `Fetchable` AVTransport fetch. It has no `watch_or_fetch()`; it is in
 the refresh table, so a regrouped speaker fetches it again, and every AVTransport NOTIFY
 carries it.
+
+`Queue` gets a concrete `fetch()` as `Favorites` does: `content_directory::browse_children`
+pages `Browse` of `Q:0` 100 tracks at a time (live: 229 tracks took three requests, about
+0.75 s), on the group coordinator, since a member's own `Q:0` is not the group's. It is in
+both refresh tables: a new watch reads it, a regrouped speaker reads it again, and a moved
+Queue `UpdateID` on the coordinator reads it again. It has no `watch_or_fetch()` and no
+`set()`. The AVTransport queue methods on `Speaker` edit the queue of the speaker they are
+called on, so they edit the group's queue only on the coordinator.
 
 `GroupVolumeChangeable`, `ValidPlayModes`, `NextTrack` and `MicEnabled` have no `fetch()` at all
 (explained at `src/property/handles.rs`): no action returns them, so the value only ever arrives
@@ -1068,9 +1077,9 @@ the last manual `fetch()`. They carry only a counter for the sleep timer, never 
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
 service's events, or which moved counter, make which property stale; `Position` is stale after a
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
-`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter, or under polling its `FV:2` container version, moves, `Playlists` likewise after `SavedQueuesUpdateID` or the `SQ:` container version), and asks for every watched coordinator-owned property when a speaker
+`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter, or under polling its `FV:2` container version, moves, `Playlists` likewise after `SavedQueuesUpdateID` or the `SQ:` container version, `Queue` after the coordinator's Queue `UpdateID` for `Q:0` moves), and asks for every watched coordinator-owned property when a speaker
 becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
-`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms`, `Favorites` and `Playlists` (`REFRESHED_ON_WATCH`,
+`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms`, `Favorites`, `Playlists` and `Queue` (`REFRESHED_ON_WATCH`,
 `refresh::refreshes`), because events never carry their value and the event that last moved it
 may have arrived before anyone watched.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
@@ -1082,11 +1091,12 @@ skipped.
 
 `FETCHES` has a row for every key the state layer can ask for: the five above and the other
 coordinator-owned properties (`PlaybackState`, `CurrentTrack`, `PlayMode`, `CrossfadeMode`,
-`TransportActions`, `TransportStatus`, `MediaSource`, `QueuePosition`). `TransportStatus` and
+`TransportActions`, `TransportStatus`, `MediaSource`, `QueuePosition`, `Queue`). `TransportStatus` and
 `PlaybackState` both come from `GetTransportInfo` but keep separate rows: the worker fetches
 only the watched keys, so a shared row would write a value nobody asked for. `QueuePosition` needs two calls
 (`GetPositionInfo` and `GetMediaInfo`), so it is not `Fetchable`: its row calls its concrete
-`PropertyHandle<QueuePosition>::fetch()`. Another value that events omit, or only hint at (a counter that changes with
+`PropertyHandle<QueuePosition>::fetch()`. `Favorites` and `Queue` are paged, and their rows
+call their concrete `fetch()` too. Another value that events omit, or only hint at (a counter that changes with
 it), joins with one row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
 the hook nor the worker changes.
 
@@ -1203,6 +1213,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `Favorites`, `Favorite`, `FavoriteKind` | The household's Sonos favorites (`SonosSystem::favorites()`): title, what plays, artwork, service. `PropertyHandle<Favorites>::fetch` pages `Browse` of `FV:2`, so it is not `Fetchable` |
 | `Playlists`, `Playlist` | The household's Sonos playlists (`SonosSystem::playlists()`): id (`SQ:N`), title, URI, artwork; no track count. `PropertyHandle<Playlists>::fetch` pages `Browse` of `SQ:`, so it is not `Fetchable` |
+| `Queue`, `QueueItem` | The group's queue (`speaker.queue`), every track in play order with its position, title, artist, album, art, URI and duration. Coordinator-owned. `PropertyHandle<Queue>::fetch` pages `Browse` of `Q:0` on the coordinator, so it is not `Fetchable` |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |
@@ -1810,7 +1821,8 @@ manifest.
 | Rediscovery is rate-limited to once per 30 s per system | A speaker that appears twice within the window stays invisible | Wait out the cooldown | Make the cooldown configurable |
 | `Group::set_volume` takes `u16`, `Speaker::set_volume` takes `u8` | Surprising asymmetry | None needed | It mirrors the UPnP argument types; changing it would hide that |
 | Multi-subnet households are not supported for events | Speakers on a subnet the callback URL cannot reach fall back to polling | Polling still delivers state, less promptly | Per-subscription callback URLs; see [sonos-events.md](sonos-events.md) §14.1 |
-| No content browsing | Cannot list or search a music library, or read the queue or Sonos playlists | Use `sonos-api`'s `content_directory::browse_children` directly | Playlists and queue on the same `Browse` path |
+| No content browsing | Cannot list or search a music library, or read Sonos playlists | Use `sonos-api`'s `content_directory::browse_children` directly | Playlists on the same `Browse` path |
+| A queue change carries the whole queue | Each add, remove or move re-reads every track (229 tracks: three requests) and clones the list into every watcher's `ChangeEvent` | Watch `queue_position` instead when only the count matters | A diff, if a consumer needs one |
 
 ### 14.2 Technical Debt
 
@@ -1831,7 +1843,7 @@ manifest.
 | Explicit `refresh()` on `SonosSystem` | P1 | Adding a speaker mid-session currently depends on a lookup miss | — |
 | Concurrent topology prefetch | P2 | Bounds the worst case in §14.2 | — |
 | Async variant | P2 | Lets the SDK be used from an async application without `spawn_blocking` | An async transport in `sonos-api` |
-| Playlists and queue | P2 | The other ContentDirectory lists | `browse_children` and `DidlObject`, already in `sonos-api` |
+| Playlists | P2 | The last ContentDirectory list | `browse_children` and `DidlObject`, already in `sonos-api` |
 
 ### 15.2 Open Questions
 

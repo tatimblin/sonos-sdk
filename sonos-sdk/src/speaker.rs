@@ -80,11 +80,11 @@ use crate::property::{
     HeightChannelLevelHandle, IrRepeaterHandle, LineInConnectedHandle, LineInLevelHandle,
     LoudnessHandle, MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle,
     NextTrackHandle, NightModeHandle, OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle,
-    PlaybackStateHandle, PositionHandle, PropertyHandle, QueuePositionHandle, RoomNameHandle,
-    SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
-    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TransportStatusHandle,
-    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    PlaybackStateHandle, PositionHandle, PropertyHandle, QueueHandle, QueuePositionHandle,
+    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
+    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
+    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
+    TransportStatusHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -255,6 +255,11 @@ pub struct Speaker {
     /// Connect reports 1 of 1 and nothing loaded 0 of 0. Owned by the group
     /// coordinator; a member reads the coordinator's copy
     pub queue_position: QueuePositionHandle,
+    /// The group's queue: every track, in play order. Owned by the group
+    /// coordinator; a member reads the coordinator's copy. Events never carry
+    /// the tracks, so `fetch()` reads them (`Browse` of `Q:0`), and a watch
+    /// reads them when it starts and again after every add, remove or move
+    pub queue: QueueHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -378,6 +383,7 @@ impl Speaker {
             media_source: PropertyHandle::new(Arc::clone(&context)),
             next_track: PropertyHandle::new(Arc::clone(&context)),
             queue_position: PropertyHandle::new(Arc::clone(&context)),
+            queue: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),

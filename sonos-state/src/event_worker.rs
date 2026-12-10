@@ -23,8 +23,8 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
-    PlaybackState, Playlists, Position, Property, QueuePosition, Scope, SleepTimer, StatusLight,
-    TransportActions, TransportStatus,
+    PlaybackState, Playlists, Position, Property, Queue, QueuePosition, Scope, SleepTimer,
+    StatusLight, TransportActions, TransportStatus,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -517,6 +517,11 @@ const REFRESH_TRIGGERS: &[RefreshTrigger] = &[
         when: Trigger::Counter(playlists_version),
         reads_coordinator: reads_coordinator::<Playlists>,
     },
+    RefreshTrigger {
+        key: Queue::KEY,
+        when: Trigger::Counter(queue_version),
+        reads_coordinator: reads_coordinator::<Queue>,
+    },
 ];
 
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
@@ -595,6 +600,18 @@ fn household_list_version(
     }
 }
 
+/// Queue events carry only the version of the speaker's queue, never its
+/// tracks. It rises on every track added, removed or moved; `0` is a queue
+/// never edited, which has no tracks. An event about the other queue
+/// (`QueueID` 1) carries none. Only the coordinator's events get here: a
+/// member's are held, since its own queue is not the group's.
+fn queue_version(data: &EventData) -> Option<u32> {
+    match data {
+        EventData::Queue(state) => state.update_id,
+        _ => None,
+    }
+}
+
 /// The `(speaker, property key)` pairs to fetch again after an event from
 /// `service` on `speaker_id` that carried `data` and decoded to `changes`:
 /// every row of `triggers` the event fires. Only a watched value is worth the
@@ -655,6 +672,7 @@ const COORDINATOR_OWNED: &[&str] = &[
     SleepTimer::KEY,
     MediaSource::KEY,
     QueuePosition::KEY,
+    Queue::KEY,
 ];
 
 /// The `(speaker, property key)` pairs to fetch again after `speaker_id`
@@ -3431,6 +3449,38 @@ mod tests {
         assert_eq!(targets("FV:2,4,SQ:,3"), fetch, "a playlist edited");
     }
 
+    /// A Queue event carrying `update_id` as the version of `Q:0`.
+    fn queue_data(update_id: Option<u32>) -> EventData {
+        use sonos_api::services::queue::state::QueueState;
+
+        let mut state = QueueState::default();
+        state.update_id = update_id;
+        EventData::Queue(state)
+    }
+
+    #[test]
+    fn test_queue_fetched_from_the_coordinator_when_its_version_moves() {
+        let (mut store, watched, coordinator, member) = refresh_fixture();
+        retain_direct_watch(&watched, &member, Queue::KEY);
+        let mut targets = |update_id| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &coordinator,
+                Service::Queue,
+                &queue_data(update_id),
+                &[],
+            )
+        };
+        let fetch = vec![(coordinator.clone(), Queue::KEY)];
+
+        assert_eq!(targets(Some(4)), fetch, "the first version seen");
+        assert_eq!(targets(Some(4)), vec![], "a repeat");
+        assert_eq!(targets(None), vec![], "an event about the other queue");
+        assert_eq!(targets(Some(5)), fetch, "a track added");
+    }
+
     #[test]
     fn test_sleep_timer_generation_recorded_while_unwatched() {
         let (mut store, watched, coordinator, _) = refresh_fixture();
@@ -3689,6 +3739,20 @@ mod tests {
         assert_eq!(
             group.run(topology(false)),
             vec![(group.basement.clone(), TransportStatus::KEY)]
+        );
+    }
+
+    /// The queue too: a speaker that left a group plays its own queue, which
+    /// is read again rather than left as its old group's.
+    #[test]
+    fn test_a_speaker_leaving_a_group_refetches_its_watched_queue() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.basement, Queue::KEY);
+
+        assert_eq!(
+            group.run(topology(false)),
+            vec![(group.basement.clone(), Queue::KEY)]
         );
     }
 

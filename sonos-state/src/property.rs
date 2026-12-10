@@ -2958,6 +2958,159 @@ impl Playlist {
     }
 }
 
+/// The group's queue: every track in it, in play order
+///
+/// A group plays its coordinator's queue (`Q:0`), so a group member reads
+/// the coordinator's copy, as it does for [`QueuePosition`]. A member's own
+/// `Q:0` is not the group's: live, members of a 224-track group held 0
+/// tracks, or a stale copy.
+///
+/// Queue events never carry the tracks: each track added, removed or moved
+/// bumps the coordinator's queue version, and `sonos-sdk` reads the queue
+/// again with `Browse`. A new watch reads it too. Every change carries the
+/// whole list, which can run to hundreds of tracks.
+///
+/// ```
+/// # use sonos_api::services::content_directory::DidlObject;
+/// # use sonos_state::Queue;
+/// let objects = DidlObject::parse_list(
+///     r#"<DIDL-Lite><item id="Q:0/1" parentID="Q:0"><dc:title>Always almost there</dc:title><dc:creator>Tom Stills Quartet</dc:creator></item></DIDL-Lite>"#,
+/// )
+/// .unwrap();
+/// let queue = Queue::from_didl(&objects, 4);
+/// let track = queue.iter().next().unwrap();
+/// assert_eq!(track.position, 1);
+/// assert_eq!(track.display(), "Tom Stills Quartet - Always almost there");
+/// assert_eq!(queue.update_id(), 4);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queue {
+    /// In play order
+    items: Vec<QueueItem>,
+    update_id: u32,
+}
+
+impl Property for Queue {
+    const KEY: &'static str = "queue";
+}
+
+impl SonosProperty for Queue {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::Queue;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Queue(self.clone()))
+    }
+}
+
+impl Queue {
+    /// The ContentDirectory container that holds it, for `Browse`
+    pub const CONTAINER: &'static str = "Q:0";
+
+    /// A queue of these tracks, at version `update_id`
+    pub fn new(items: Vec<QueueItem>, update_id: u32) -> Self {
+        Self { items, update_id }
+    }
+
+    /// The tracks among `objects`, the children `Browse` of `Q:0` returns,
+    /// numbered from 1 in that order. `update_id` is the `UpdateID` it
+    /// returned. Containers are skipped: every track is an item.
+    pub fn from_didl(objects: &[DidlObject], update_id: u32) -> Self {
+        let items = objects
+            .iter()
+            .filter(|object| !object.is_container)
+            .zip(1..)
+            .map(|(object, position)| QueueItem::from_didl(object, position))
+            .collect();
+        Self { items, update_id }
+    }
+
+    /// The queue's version (`UpdateID`), on the speaker it was read from. It
+    /// rises on every track added, removed or moved.
+    pub fn update_id(&self) -> u32 {
+        self.update_id
+    }
+
+    /// Each track, in play order
+    pub fn iter(&self) -> impl Iterator<Item = &QueueItem> {
+        self.items.iter()
+    }
+
+    /// How many tracks there are
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether the queue has no tracks
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// One track in the [`Queue`]
+///
+/// `#[non_exhaustive]`: build one with [`QueueItem::new`] and set the fields
+/// you need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QueueItem {
+    /// Its 1-based place in the queue, the number
+    /// [`QueuePosition::track`] uses while the group plays the queue
+    pub position: u32,
+    /// `dc:title`
+    pub title: Option<String>,
+    /// `dc:creator`
+    pub artist: Option<String>,
+    /// `upnp:album`
+    pub album: Option<String>,
+    /// `upnp:albumArtURI`, usually a path relative to the speaker
+    /// (`/getaa?...`): see [`QueueItem::album_art_url`]
+    pub album_art_uri: Option<String>,
+    /// The URI it plays (`res`)
+    pub uri: Option<String>,
+    /// Its length in milliseconds (`res@duration`), when the device says
+    pub duration_ms: Option<u64>,
+}
+
+impl QueueItem {
+    /// The track at `position` (1-based), every other field empty
+    pub fn new(position: u32) -> Self {
+        Self {
+            position,
+            title: None,
+            artist: None,
+            album: None,
+            album_art_uri: None,
+            uri: None,
+            duration_ms: None,
+        }
+    }
+
+    fn from_didl(object: &DidlObject, position: u32) -> Self {
+        Self {
+            position,
+            title: object.title.clone(),
+            artist: object.creator.clone(),
+            album: object.album.clone(),
+            album_art_uri: object.album_art_uri.clone(),
+            uri: object.uri.clone(),
+            duration_ms: crate::decoder::parse_duration_ms(object.duration.as_deref()),
+        }
+    }
+
+    /// `"{artist} - {title}"`, as [`CurrentTrack::display`]
+    pub fn display(&self) -> String {
+        track_display(self.artist.as_deref(), self.title.as_deref())
+    }
+
+    /// Album art as an absolute URL, as [`CurrentTrack::album_art_url`].
+    /// `speaker_ip` is the speaker the queue was read from, the group
+    /// coordinator.
+    pub fn album_art_url(&self, speaker_ip: std::net::IpAddr) -> Option<String> {
+        absolute_album_art_url(self.album_art_uri.as_deref()?, speaker_ip)
+    }
+}
+
 // ============================================================================
 // Topology
 // ============================================================================
@@ -3701,6 +3854,48 @@ mod tests {
             <Playlists as SonosProperty>::SERVICE,
             Service::ContentDirectory
         );
+    }
+
+    #[test]
+    fn queue_reads_browse_q0() {
+        // Bedroom, Browse Q:0, 2026-12-09 (first track), the probe track
+        // added to the Roam's queue that day, and a container to skip.
+        let objects = DidlObject::parse_list(
+            r#"<DIDL-Lite><item id="Q:0/1" parentID="Q:0" restricted="true"><res protocolInfo="sonos.com-spotify:*:audio/x-spotify:*" duration="0:02:44">x-sonos-spotify:spotify%3atrack%3a2SHj1Po1J90JMHSqVxaWB0?sid=12&amp;flags=8232&amp;sn=2</res><upnp:albumArtURI>/getaa?s=1&amp;u=x-sonos-spotify</upnp:albumArtURI><dc:title>Always almost there</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class><dc:creator>Tom Stills Quartet</dc:creator><upnp:album>Always almost there</upnp:album></item><container id="Q:0/9" parentID="Q:0"/><item id="Q:0/2" parentID="Q:0" restricted="true"><res protocolInfo="http-get:*:application/octet-stream:*">http://192.168.4.28:3639/c2-probe-delete-me.mp3</res><dc:title>c2-probe-delete-me.mp3</dc:title><upnp:class>object.item</upnp:class></item></DIDL-Lite>"#,
+        )
+        .unwrap();
+
+        let queue = Queue::from_didl(&objects, 4);
+
+        let mut first = QueueItem::new(1);
+        first.title = Some("Always almost there".into());
+        first.artist = Some("Tom Stills Quartet".into());
+        first.album = Some("Always almost there".into());
+        first.album_art_uri = Some("/getaa?s=1&u=x-sonos-spotify".into());
+        first.uri = Some(
+            "x-sonos-spotify:spotify%3atrack%3a2SHj1Po1J90JMHSqVxaWB0?sid=12&flags=8232&sn=2"
+                .into(),
+        );
+        first.duration_ms = Some(164_000);
+        let mut second = QueueItem::new(2);
+        second.title = Some("c2-probe-delete-me.mp3".into());
+        second.uri = Some("http://192.168.4.28:3639/c2-probe-delete-me.mp3".into());
+        assert_eq!(queue, Queue::new(vec![first, second], 4));
+        assert_eq!(
+            queue
+                .iter()
+                .next()
+                .unwrap()
+                .album_art_url("192.168.4.39".parse().unwrap())
+                .as_deref(),
+            Some("http://192.168.4.39:1400/getaa?s=1&u=x-sonos-spotify")
+        );
+    }
+
+    #[test]
+    fn queue_is_the_coordinators() {
+        assert_eq!(Queue::KEY, "queue");
+        assert!(crate::state::reads_coordinator::<Queue>());
     }
 
     #[test]

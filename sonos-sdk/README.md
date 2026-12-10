@@ -213,6 +213,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `media_source` | `MediaSource` | What the group plays from: `.uri`, `.title` (station or service name), `.source()` (queue, TV, line-in, Spotify Connect/AirPlay...) |
 | `next_track` | `NextTrack` | The track that plays next: same fields as `current_track`, `.is_empty()` when there is none. Event-only (no `fetch()`) |
 | `queue_position` | `QueuePosition` | The current track's number and the track count: `.track` (1-based, 0 for none), `.total`. The queue's while the group plays it |
+| `queue` | `Queue` | The group's queue: `.iter()` over `QueueItem { position, title, artist, album, album_art_uri, uri, duration_ms }`, `.len()`, `.update_id()`. The coordinator's; read again after every add, remove or move. Read-only |
 
 ### Grouping (ZoneGroupTopology)
 | Property | Type | Description |

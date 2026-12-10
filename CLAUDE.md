@@ -90,7 +90,7 @@ cargo check
 - Implements the `UPnPOperation` trait for all UPnP operations
 - Provides `SonosClient::execute_enhanced()` for operation execution, plus
   `subscribe()`/`subscribe_with_timeout()` for UPnP event subscriptions
-- Covers the ten services in the `Service` enum: AVTransport (30 ops),
+- Covers the eleven services in the `Service` enum: AVTransport (30 ops),
   RenderingControl (14 ops: Get/Set Volume, Mute, Bass, Treble, Loudness, EQ +
   SetRelativeVolume, GetOutputFixed), GroupRenderingControl (6 ops), GroupManagement (4 ops),
   ZoneGroupTopology (1 op), DeviceProperties (5 ops: GetZoneAttributes, Get/Set
@@ -98,7 +98,8 @@ cargo check
   GetIRRepeaterState; home-theater speakers only), ContentDirectory (2 ops: Browse,
   GetSystemUpdateID; `browse_children()` pages Browse and `DidlObject::parse_list()` reads
   its DIDL-Lite for any container: queue, favorites, playlists), AudioIn (1 op:
-  GetLineInLevel; line-in speakers only)
+  GetLineInLevel; line-in speakers only), Queue (no ops: its events carry the queue's
+  version; Browse of `Q:0` reads the tracks)
 - Stateless design - no device state; each operation is independent
 - Owns the HTTP transport as the private `soap` module (`sonos-api/src/soap/`): one
   process-wide `SoapClient` over a shared `ureq` 3 agent (5 s connect, 10 s response,

@@ -452,7 +452,13 @@ reports `x-rincon:{coordinator}` for itself, so it is coordinator-owned like `Tr
 `NumberOfTracks`; every NOTIFY carries both, and the decoder emits it only when both are present.
 They count the transport's media, so they are the queue's only while the group plays it: a
 member and Spotify Connect report 1 of 1, nothing loaded 0 of 0. It is coordinator-owned and in
-`COORDINATOR_OWNED`. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+`COORDINATOR_OWNED`. `Queue` is the tracks of `Q:0` (`Vec<QueueItem>`: 1-based position, title,
+artist, album, album art, URI, duration) with the container's `UpdateID`, built by
+`Queue::from_didl` from sonos-api's `DidlObject`s. Its service is `Service::Queue`, which is
+per-coordinator, so it is coordinator-owned and in `COORDINATOR_OWNED`: a group plays its
+coordinator's queue, and a member's own `Q:0` is not it (live: members of a 224-track group
+held 0 tracks, or a stale copy). No event carries the tracks; every change carries the whole
+list. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track);
@@ -539,7 +545,9 @@ handle_event                       src/event_worker.rs:118
    `ContentDirectory` decodes to an empty vec too: no list is evented, and step 9 reads
    `FavoritesUpdateID` to read `Favorites` again and `SavedQueuesUpdateID` to read
    `Playlists` again. `Favorites::from_didl` and `Playlists::from_didl` build the lists
-   from sonos-api's `DidlObject`s, which is how the queue can be built too.
+   from sonos-api's `DidlObject`s, as `Queue::from_didl` builds the queue. `Queue` decodes
+   to an empty vec as well: its events carry only the queue's version, which step 9 reads
+   to read `Queue` again.
    `AudioIn` goes to `decode_audio_in`: a first NOTIFY carries the cable and both levels, a
    level change only the levels, and `LineInLevel` decodes only when both levels are present;
    a poll carries only the levels. `AudioInputName` and `Icon` are left to diagnostics.
@@ -575,7 +583,10 @@ handle_event                       src/event_worker.rs:118
    edit>,<counter>`, likewise household-wide; for `Playlists`, the same from
    `SavedQueuesUpdateID`. A poll carries neither, so each falls back to the speaker's own
    `FV:2` or `SQ:` entry in `ContainerUpdateIDs`, which the poll fills from `Browse`
-   (`household_list_version`). Every `Counter` row records the event's value in the store
+   (`household_list_version`); for `Queue`, the `UpdateID` of `QueueID` 0 in a Queue event,
+   which every track added, removed or moved bumps, and which only the coordinator's events
+   reach here because a member's PerCoordinator events are held at step 3; an event about
+   `QueueID` 1 alone carries none). Every `Counter` row records the event's value in the store
    (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
    not `0`. A coordinator sends the same generation twice within about 250 ms, and polling
    repeats it every poll, so comparing with the stored value is what keeps a repeat from
@@ -667,7 +678,7 @@ left; now it reads `""`. Older held events describe it as a member and are not a
 
 Last, for each flipped speaker it asks for a fetch of every coordinator-owned property
 (`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`, `PlayMode`,
-`CrossfadeMode`, `TransportActions`, `TransportStatus`, `SleepTimer`, `MediaSource`, `QueuePosition`) that is watched on the speaker or on a member
+`CrossfadeMode`, `TransportActions`, `TransportStatus`, `SleepTimer`, `MediaSource`, `QueuePosition`, `Queue`) that is watched on the speaker or on a member
 of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
 coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
 and an event may not come to fill it soon. The moved watch's new subscription (see below)

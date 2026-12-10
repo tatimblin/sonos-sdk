@@ -21,7 +21,7 @@ use sonos_api::SonosClient;
 use sonos_state::property::Property;
 use sonos_state::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
-    PlaybackState, Playlists, Position, QueuePosition, RefreshFn, SleepTimer, SpeakerId,
+    PlaybackState, Playlists, Position, Queue, QueuePosition, RefreshFn, SleepTimer, SpeakerId,
     StateManager, StatusLight, TransportActions, TransportStatus,
 };
 
@@ -52,6 +52,7 @@ const FETCHES: &[(&str, Fetch)] = &[
     (Alarms::KEY, fetch_into_store::<Alarms>),
     (Favorites::KEY, fetch_favorites),
     (Playlists::KEY, fetch_playlists),
+    (Queue::KEY, fetch_queue),
 ];
 
 /// The properties events never carry, so a new watch starts from a fresh copy.
@@ -63,6 +64,7 @@ const REFRESHED_ON_WATCH: &[&str] = &[
     Alarms::KEY,
     Favorites::KEY,
     Playlists::KEY,
+    Queue::KEY,
 ];
 
 fn fetch_into_store<P: Fetchable>(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
@@ -84,6 +86,11 @@ fn fetch_favorites(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
 /// Paged, so not `Fetchable`.
 fn fetch_playlists(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
     PropertyHandle::<Playlists>::new(context).fetch().map(drop)
+}
+
+/// Paged, so not `Fetchable`.
+fn fetch_queue(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
+    PropertyHandle::<Queue>::new(context).fetch().map(drop)
 }
 
 fn fetch_for(key: &str) -> Option<Fetch> {
@@ -245,6 +252,7 @@ mod tests {
         assert!(refreshes(Alarms::KEY));
         assert!(refreshes(Favorites::KEY));
         assert!(refreshes(Playlists::KEY));
+        assert!(refreshes(Queue::KEY));
         assert!(!refreshes("no_such_property"));
         assert!(REFRESHED_ON_WATCH
             .iter()

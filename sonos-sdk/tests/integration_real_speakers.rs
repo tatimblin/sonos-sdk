@@ -952,3 +952,38 @@ fn test_playlists() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(handle.get(), Some(fetched), "watch and fetch disagree");
     Ok(())
 }
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_queue() -> Result<(), Box<dyn std::error::Error>> {
+    let system = require_real_speakers()?;
+
+    // Read-only. The watch reads Q:0 when it starts.
+    let speaker = system.speakers().into_iter().next().ok_or("no speakers")?;
+    let iter = system.iter();
+    let _watch = speaker.queue.watch()?;
+    let notified = iter
+        .timeout_iter(Duration::from_secs(5))
+        .find_map(|event| match event.change {
+            PropertyChange::Queue(queue) => Some(queue),
+            _ => None,
+        });
+    let fetched = speaker.queue.fetch()?;
+    assert!(notified == Some(fetched), "watch and fetch disagree");
+
+    // Every member of a group reads its coordinator's queue.
+    for group in system.groups() {
+        let coordinator = group.coordinator().ok_or("no coordinator")?;
+        let queue = coordinator.queue.fetch()?;
+        println!(
+            "  {}: {} tracks (version {})",
+            coordinator.name,
+            queue.len(),
+            queue.update_id()
+        );
+        for member in group.members() {
+            assert!(member.queue.fetch()? == queue, "{}", member.name);
+        }
+    }
+    Ok(())
+}

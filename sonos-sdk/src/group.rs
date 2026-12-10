@@ -697,6 +697,28 @@ mod tests {
         (group, member)
     }
 
+    /// The group plays its coordinator's queue; a member's own `Q:0` is not it.
+    #[test]
+    fn test_a_member_reads_its_coordinators_queue() {
+        use sonos_state::{Queue, QueueItem};
+
+        let (group, member) = create_test_group_with_member();
+        group.state_manager.initialize(sonos_state::Topology {
+            speakers: vec![],
+            groups: vec![GroupInfo::new(
+                group.id.clone(),
+                group.coordinator_id.clone(),
+                group.member_ids.clone(),
+            )],
+        });
+        let queue = Queue::new(vec![QueueItem::new(1)], 4);
+        group
+            .state_manager
+            .set_property(&SpeakerId::new("RINCON_111"), queue.clone());
+
+        assert_eq!(member.queue.get(), Some(queue));
+    }
+
     #[test]
     fn test_add_speaker_rejects_coordinator_self_add() {
         let (group, _) = create_test_group_with_member();

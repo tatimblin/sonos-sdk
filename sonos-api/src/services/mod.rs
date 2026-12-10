@@ -29,6 +29,7 @@ pub(crate) mod events;
 pub mod group_management;
 pub mod group_rendering_control;
 pub mod ht_control;
+pub mod queue;
 pub mod rendering_control;
 pub mod zone_group_topology;
 

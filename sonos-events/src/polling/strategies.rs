@@ -9,7 +9,7 @@
 
 use sonos_api::services::{
     alarm_clock, audio_in, av_transport, content_directory, device_properties,
-    group_management::state::GroupManagementState, group_rendering_control, ht_control,
+    group_management::state::GroupManagementState, group_rendering_control, ht_control, queue,
     rendering_control, zone_group_topology,
 };
 use std::net::IpAddr;
@@ -102,6 +102,9 @@ async fn poll_sonos(
         // One request (GetLineInLevel). LineInConnected has no Get action and polls
         // as `None`.
         Service::AudioIn => |client, ip| audio_in::state::poll(client, ip).map(EventData::AudioIn),
+        // One request: a one-object ContentDirectory Browse of Q:0, whose UpdateID
+        // is the queue version a NOTIFY carries.
+        Service::Queue => |client, ip| queue::state::poll(client, ip).map(EventData::Queue),
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an arm above; until then no request goes out, and
         // the registration task logs the error at `debug` and backs off.

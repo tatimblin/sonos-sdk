@@ -24,7 +24,7 @@ use crate::property::{
     Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
     HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
     MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackState, Playlists, Position, QueuePosition, RoomName, SleepTimer,
+    PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName, SleepTimer,
     SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
     SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
@@ -141,6 +141,7 @@ pub enum PropertyChange {
     LineInConnected(LineInConnected),
     LineInLevel(LineInLevel),
     Playlists(Playlists),
+    Queue(Queue),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -213,6 +214,7 @@ impl PropertyChange {
             PropertyChange::LineInConnected(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::LineInLevel(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::Playlists(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::Queue(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -303,6 +305,7 @@ impl PropertyChange {
             PropertyChange::LineInConnected(_) => LineInConnected::KEY,
             PropertyChange::LineInLevel(_) => LineInLevel::KEY,
             PropertyChange::Playlists(_) => Playlists::KEY,
+            PropertyChange::Queue(_) => Queue::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -358,6 +361,7 @@ impl PropertyChange {
             PropertyChange::LineInConnected(_) => LineInConnected::SCOPE,
             PropertyChange::LineInLevel(_) => LineInLevel::SCOPE,
             PropertyChange::Playlists(_) => Playlists::SCOPE,
+            PropertyChange::Queue(_) => Queue::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -413,6 +417,7 @@ impl PropertyChange {
             PropertyChange::LineInConnected(_) => LineInConnected::SERVICE,
             PropertyChange::LineInLevel(_) => LineInLevel::SERVICE,
             PropertyChange::Playlists(_) => Playlists::SERVICE,
+            PropertyChange::Queue(_) => Queue::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -441,6 +446,9 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // the event worker asks for it to be fetched.
         EventData::ContentDirectory(_) => vec![],
         EventData::AudioIn(audio_in) => decode_audio_in(audio_in),
+        // The tracks are not evented: the queue's version moving makes a
+        // watched queue stale, and the event worker asks for it to be fetched.
+        EventData::Queue(_) => vec![],
         // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
         // a new service here. Give it an arm above; until then its events decode to
         // nothing.
@@ -906,7 +914,7 @@ fn extract_ip_from_location(location: &str) -> Option<IpAddr> {
 }
 
 /// Parse duration string (HH:MM:SS or H:MM:SS) to milliseconds
-fn parse_duration_ms(duration: Option<&str>) -> Option<u64> {
+pub(crate) fn parse_duration_ms(duration: Option<&str>) -> Option<u64> {
     let d = duration?;
 
     // Handle NOT_IMPLEMENTED or empty strings

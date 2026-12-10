@@ -36,6 +36,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `MediaSource` | `media_source` | AVTransport | `speaker.media_source` | yes (`GetMediaInfo`) | yes |
 | `NextTrack` | `next_track` | AVTransport | `speaker.next_track` | **no** | yes |
 | `QueuePosition` | `queue_position` | AVTransport | `speaker.queue_position` | yes (`GetPositionInfo` + `GetMediaInfo`) | yes |
+| `Queue` | `queue` | Queue | `speaker.queue` | yes (`Browse` of `Q:0` on the coordinator, paged) | yes (read when the queue's `UpdateID` moves) |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |
@@ -107,6 +108,13 @@ These rows are the exceptions worth knowing:
   each DeviceProperties event from that speaker, and once when the watch starts. A NOTIFY
   that only bumps the household's `SettingsReplicationState` is dropped first and fetches
   nothing. Under polling, the poll reads both values itself.
+- **`Queue` is the coordinator's, and read on change.** A group plays its coordinator's
+  queue (`Q:0`); a member's own `Q:0` is not it (live: members of a 224-track group held 0
+  tracks, or a stale copy), so every speaker reads the coordinator's copy and a watch
+  subscribes the coordinator's Queue service. Its events carry only the queue's `UpdateID`;
+  when that moves, the SDK reads every track again with `Browse`, 100 at a time, and a new
+  watch reads them too. Each `ChangeEvent` carries the whole queue. Under polling, a
+  one-track `Browse` reads the same `UpdateID`. Read-only.
 - **`Alarms`, `Favorites` and `Playlists` belong to the household.** They are the
   system-scoped properties: every speaker reports the same list, so each hangs off
   `SonosSystem` (`alarms()`, `favorites()`, `playlists()`, handles on the speaker with the
