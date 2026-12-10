@@ -175,7 +175,8 @@ pub struct Speaker {
     /// Left/right balance, the LF and RF channel volumes (Master untouched)
     pub balance: BalanceHandle,
     /// Whether the line-out is fixed: the speaker then ignores volume changes
-    /// and leaves volume to the amplifier it feeds. Read-only
+    /// and leaves volume to the amplifier it feeds. Read-only. While watched,
+    /// a known `true` makes the volume setters refuse instead of sending
     pub output_fixed: OutputFixedHandle,
     /// Whether the speaker applies its Trueplay (room calibration) tuning. A
     /// speaker with no calibration (`trueplay_available` false) has none to apply
@@ -896,17 +897,32 @@ impl Speaker {
     ///
     /// Updates the state cache to the new `Volume` on success. Equivalent to
     /// `speaker.volume.set(Volume(volume))`.
+    ///
+    /// A speaker whose line-out is fixed ignores volume changes. While
+    /// [`output_fixed`](Self::output_fixed) is watched and the speaker's live
+    /// RenderingControl subscription reports it `true`, this fails with
+    /// [`SdkError::InvalidOperation`] and nothing is sent. Otherwise
+    /// (unwatched, or not yet known) the volume is sent as is.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let _fixed = speaker.output_fixed.watch()?; // opt in to the check
+    /// speaker.set_volume(30)?;
+    /// ```
     pub fn set_volume(&self, volume: u8) -> Result<(), SdkError> {
         self.volume.set(Volume(volume))
     }
 
     /// Adjust volume relative to current level
     ///
-    /// Returns the new absolute volume.
+    /// Returns the new absolute volume. Refused like
+    /// [`set_volume`](Self::set_volume) while the line-out is known to be fixed.
     pub fn set_relative_volume(
         &self,
         adjustment: i8,
     ) -> Result<SetRelativeVolumeResponse, SdkError> {
+        self.context.check_volume_writable()?;
         let response = self.exec(
             rendering_control::set_relative_volume("Master".to_string(), adjustment).build(),
         )?;
@@ -985,7 +1001,7 @@ mod tests {
     use super::*;
     use sonos_discovery::Device;
     #[cfg(feature = "test-support")]
-    use sonos_state::ValidPlayModes;
+    use sonos_state::{OutputFixed, ValidPlayModes};
 
     fn create_test_speaker() -> Speaker {
         let manager = StateManager::new();
@@ -1011,7 +1027,7 @@ mod tests {
         )
     }
 
-    /// A speaker for the play-mode check, with events started, and the id of a
+    /// A speaker for the play-mode and volume checks, with events started, and the id of a
     /// second speaker to group it with. TEST-NET-1 addresses: nothing answers
     /// there, so no real SUBSCRIBE or poll can race the deliveries a test records.
     #[cfg(feature = "test-support")]
@@ -1111,6 +1127,63 @@ mod tests {
             Some(ValidPlayModes::from_upnp(""))
         );
         assert!(speaker.check_play_mode(PlayMode::Shuffle).is_ok());
+    }
+
+    /// Every Master volume write refuses, before anything is sent, while a
+    /// watched `output_fixed` delivered by the live subscription is `true`.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_volume_writes_refuse_while_the_line_out_is_fixed() {
+        let (speaker, _) = play_mode_test_speakers();
+        let manager = &speaker.context.state_manager;
+        let _watch = speaker.output_fixed.watch().unwrap();
+        manager.record_test_delivery(speaker.context.speaker_ip, Service::RenderingControl, false);
+        manager.set_property(&speaker.id, OutputFixed(true));
+
+        let refused = |result: Result<(), SdkError>| matches!(&result, Err(SdkError::InvalidOperation(msg)) if msg.contains("fixed"));
+        assert!(refused(speaker.set_volume(30)), "set_volume");
+        assert!(refused(speaker.volume.set(Volume(30))), "volume.set");
+        assert!(
+            refused(speaker.set_relative_volume(5).map(|_| ())),
+            "set_relative_volume"
+        );
+        assert_eq!(speaker.volume.get(), None, "the cache is untouched");
+        assert!(
+            matches!(
+                speaker.bass.set(sonos_state::Bass(15)),
+                Err(SdkError::ValidationFailed(_))
+            ),
+            "other settings are not checked"
+        );
+    }
+
+    /// The check refuses only on a value it can trust: watched, and from this
+    /// speaker's RenderingControl subscription while it delivers updates.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_volume_check_trusts_only_a_live_watched_value() {
+        let (speaker, _) = play_mode_test_speakers();
+        let manager = &speaker.context.state_manager;
+        let ip = speaker.context.speaker_ip;
+        let refuses = || speaker.context.check_volume_writable().is_err();
+
+        manager.set_property(&speaker.id, OutputFixed(true));
+        let fixed_watch = speaker.output_fixed.watch().unwrap();
+        assert!(!refuses(), "watched, but no update yet: an old value");
+
+        manager.record_test_delivery(ip, Service::RenderingControl, true);
+        assert!(refuses(), "polled: a poll carries OutputFixed");
+
+        manager.record_test_delivery(ip, Service::RenderingControl, false);
+        assert!(refuses(), "delivered by NOTIFY");
+
+        manager.set_property(&speaker.id, OutputFixed(false));
+        assert!(!refuses(), "not fixed");
+
+        manager.set_property(&speaker.id, OutputFixed(true));
+        let _volume_watch = speaker.volume.watch().unwrap(); // keeps the subscription live
+        drop(fixed_watch);
+        assert!(!refuses(), "unwatched, though the subscription delivers");
     }
 
     /// Model names as the device descriptions give them.

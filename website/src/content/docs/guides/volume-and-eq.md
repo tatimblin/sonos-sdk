@@ -79,6 +79,21 @@ if speaker.output_fixed.fetch()?.is_fixed() {
 }
 ```
 
+While `output_fixed` is watched, `set_volume`, `set_relative_volume` and
+`volume.set()` return an error for a fixed line-out instead of sending a change
+the speaker would ignore. Until the first event arrives, or without the watch,
+the volume is sent as before:
+
+```rust
+let _fixed = speaker.output_fixed.watch()?;
+// ...once the first event has arrived:
+match speaker.set_volume(30) {
+    Ok(()) => {}
+    Err(SdkError::InvalidOperation(why)) => println!("{why}"),
+    Err(e) => return Err(e.into()),
+}
+```
+
 ## Trueplay
 
 Trueplay is Sonos's room calibration, made in the Sonos app. `trueplay_available`
