@@ -121,7 +121,7 @@ pub use property::{
 // Re-export response types for action methods
 pub use sonos_api::services::av_transport::{
     AddURIToQueueResponse, BecomeCoordinatorOfStandaloneGroupResponse, CreateSavedQueueResponse,
-    GetDeviceCapabilitiesResponse, GetMediaInfoResponse, GetRunningAlarmPropertiesResponse,
+    GetDeviceCapabilitiesResponse, GetRunningAlarmPropertiesResponse,
     RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
 };
 pub use sonos_api::services::group_rendering_control::SetRelativeGroupVolumeResponse;
