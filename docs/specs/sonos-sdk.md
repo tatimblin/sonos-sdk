@@ -921,8 +921,8 @@ watched while standalone follows the group it joins, and one watched as a member
 events again once it leaves. The handle's `mode()` asks the watch where its subscription is
 now. Dropping the handle releases the pair and whichever lease the watch holds then.
 
-The move needs a topology event, so the state layer holds a `ZoneGroupTopology` subscription
-of its own while any such watch lives; it emits no `group_membership` events unless that is
+The move needs a topology event, so each such watch also holds the `ZoneGroupTopology`
+subscription of its own speaker (shared by that speaker's watches); it emits no `group_membership` events unless that is
 watched. On joining, the speaker's watchers are told the coordinator's values once the
 topology event or the coordinator's fetch brings them, after the `x-rincon:` values of the
 speaker's own join NOTIFY. Group handles (`GroupPropertyHandle`) keep the coordinator their

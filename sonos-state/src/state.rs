@@ -514,6 +514,12 @@ impl StateStore {
         self.speakers.values().cloned().collect()
     }
 
+    /// `speaker_id`'s IP as the store knows it, else `fallback_ip`.
+    pub(crate) fn speaker_ip(&self, speaker_id: &SpeakerId, fallback_ip: IpAddr) -> IpAddr {
+        self.speaker(speaker_id)
+            .map_or(fallback_ip, |s| s.ip_address)
+    }
+
     /// The speaker whose `PerCoordinator` subscriptions serve `speaker_id`
     /// (its coordinator, itself when standalone) and that speaker's IP, or
     /// `fallback_ip` when the store does not know it.

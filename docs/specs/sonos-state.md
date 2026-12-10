@@ -686,11 +686,15 @@ keeps the `CoordinatorWatch` and asks it where its subscription is now, for `mod
 must not keep the manager alive (3.1), and `Weak` references to the watches, which their
 handles own.
 
-A watch moves only when a topology event arrives, so while any `CoordinatorWatch` lives the
-watches share one lease on a `ZoneGroupTopology` subscription, taken on the speaker of the
-first watch and released with the last. One is enough: every speaker's view describes the whole
-household (per-member attributes such as battery still follow `view_speaks_for`). The lease
-registers under the private key `TOPOLOGY_KEY`, which no property has, so it marks no property
+A watch moves only when a topology event arrives, so each `CoordinatorWatch` also leases the
+`ZoneGroupTopology` subscription of its own speaker; watches of one speaker share it, and it is
+released with the last of them. Any one speaker's view describes the whole household (per-member
+attributes such as battery still follow `view_speaks_for`), but a single lease shared by every
+watch would sit on whichever speaker was watched first, even after that speaker's watches
+dropped, and once that speaker went away (powered off, a Roam asleep off its charger, a new IP)
+no watch would follow a regroup again. Held per watched speaker, a watch follows regroups for as
+long as its own speaker answers. `retarget` moves the topology lease too when a topology event
+reports the speaker at a new IP. The lease registers under the private key `TOPOLOGY_KEY`, which no property has, so it marks no property
 watched: a regroup emits a `GroupMembership` event only where `group_membership` is watched.
 Before this a watch followed a regroup only if something else, such as a `group_membership`
 watch, held a topology subscription; without one the store never learned of the regroup.

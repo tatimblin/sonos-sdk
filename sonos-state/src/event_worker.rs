@@ -3060,6 +3060,11 @@ mod tests {
 
     /// A topology NOTIFY: the Basement in the Roam's group, or on its own.
     fn topology(basement_joined: bool) -> EnrichedEvent {
+        topology_with_basement_at(basement_joined, BASEMENT_IP)
+    }
+
+    /// [`topology`], with the Basement at `basement_ip`.
+    fn topology_with_basement_at(basement_joined: bool, basement_ip: &str) -> EnrichedEvent {
         use sonos_api::services::zone_group_topology::events::{
             ZoneGroupInfo, ZoneGroupMemberInfo,
         };
@@ -3070,7 +3075,7 @@ mod tests {
             ZoneGroupMemberInfo::new(uuid, &location, uuid)
         };
         let roam = member("RINCON_ROAM", ROAM_IP);
-        let basement = member("RINCON_BASEMENT", BASEMENT_IP);
+        let basement = member("RINCON_BASEMENT", basement_ip);
         let groups = if basement_joined {
             vec![ZoneGroupInfo::new(
                 "RINCON_ROAM",
@@ -3418,11 +3423,11 @@ mod tests {
     }
 
     /// Only a topology event moves a watch, and nothing else may subscribe to
-    /// one, so the watches hold a topology subscription for as long as any
-    /// lives. It marks no property watched: with no `group_membership` watch,
-    /// a regroup emits no `GroupMembership` event.
+    /// one, so each watch holds its own speaker's topology subscription. It
+    /// marks no property watched: with no `group_membership` watch, a regroup
+    /// emits no `GroupMembership` event.
     #[test]
-    fn test_coordinator_watches_hold_a_topology_subscription_while_they_live() {
+    fn test_a_coordinator_watch_holds_its_own_speakers_topology_subscription() {
         let group = Regrouping::new();
         let basement = group.watch_basement();
         let events = group.fanout.subscribe().1;
@@ -3434,13 +3439,23 @@ mod tests {
         group.deliver(topology(true), &basement);
         assert_eq!(told(&events), vec![]);
 
-        let WatchedBasement {
-            _manager,
-            registry,
-            watches,
-            watch,
-        } = basement;
-        let roam = watches
+        drop(basement.watch);
+        assert!(torn_down(
+            &basement.registry,
+            BASEMENT_IP,
+            Service::ZoneGroupTopology
+        ));
+    }
+
+    /// A topology lease is not left on a speaker nobody watches: if it were
+    /// shared and stayed on the first watched speaker, that speaker going away
+    /// would stop every other watch from following regroups.
+    #[test]
+    fn test_a_topology_subscription_is_released_with_its_speakers_watches() {
+        let group = Regrouping::new();
+        let basement = group.watch_basement();
+        let roam = basement
+            .watches
             .acquire(
                 &group.store,
                 &group.watched,
@@ -3450,16 +3465,35 @@ mod tests {
                 Service::AVTransport,
             )
             .unwrap();
-        drop(watch);
-        assert!(
-            !torn_down(&registry, BASEMENT_IP, Service::ZoneGroupTopology),
-            "another watch still holds it"
-        );
-        drop(roam);
+        let roam_ip: IpAddr = ROAM_IP.parse().unwrap();
+        assert!(basement
+            .registry
+            .is_live(roam_ip, Service::ZoneGroupTopology));
+
+        drop(basement.watch);
         assert!(torn_down(
-            &registry,
+            &basement.registry,
             BASEMENT_IP,
             Service::ZoneGroupTopology
         ));
+        assert!(basement
+            .registry
+            .is_live(roam_ip, Service::ZoneGroupTopology));
+        drop(roam);
+    }
+
+    /// A speaker that topology reports at a new IP has its topology lease
+    /// moved there, so the watch keeps hearing about regroups.
+    #[test]
+    fn test_a_topology_subscription_follows_its_speakers_new_ip() {
+        const NEW_BASEMENT_IP: &str = "192.0.2.90";
+        let group = Regrouping::new();
+        let basement = group.watch_basement();
+
+        group.deliver(topology_with_basement_at(false, NEW_BASEMENT_IP), &basement);
+        assert_eq!(
+            basement.watch.topology_ip(),
+            NEW_BASEMENT_IP.parse::<IpAddr>().unwrap()
+        );
     }
 }
