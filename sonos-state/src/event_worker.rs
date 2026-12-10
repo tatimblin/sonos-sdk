@@ -21,8 +21,8 @@ use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
-    CrossfadeMode, CurrentTrack, PlayMode, PlaybackState, Position, Property, Scope, SleepTimer,
-    TransportActions,
+    CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position, Property, Scope,
+    SleepTimer, TransportActions,
 };
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
@@ -556,6 +556,7 @@ const COORDINATOR_OWNED: &[&str] = &[
     CrossfadeMode::KEY,
     TransportActions::KEY,
     SleepTimer::KEY,
+    MediaSource::KEY,
 ];
 
 /// The `(speaker, property key)` pairs to fetch again after `speaker_id`
@@ -3033,6 +3034,20 @@ mod tests {
                 (group.basement.clone(), PlaybackState::KEY),
                 (group.basement.clone(), CurrentTrack::KEY),
             ]
+        );
+    }
+
+    /// The media source is the coordinator's too: a speaker that left a group
+    /// fetches its own again rather than wait for a NOTIFY.
+    #[test]
+    fn test_a_speaker_leaving_a_group_refetches_its_watched_media_source() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.basement, MediaSource::KEY);
+
+        assert_eq!(
+            group.run(topology(false)),
+            vec![(group.basement.clone(), MediaSource::KEY)]
         );
     }
 

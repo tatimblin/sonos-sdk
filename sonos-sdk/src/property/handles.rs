@@ -969,7 +969,8 @@ use sonos_api::services::{
     av_transport::{
         self, GetCrossfadeModeOperation, GetCrossfadeModeResponse,
         GetCurrentTransportActionsOperation, GetCurrentTransportActionsResponse,
-        GetPositionInfoOperation, GetPositionInfoResponse, GetRemainingSleepTimerDurationOperation,
+        GetMediaInfoOperation, GetMediaInfoResponse, GetPositionInfoOperation,
+        GetPositionInfoResponse, GetRemainingSleepTimerDurationOperation,
         GetRemainingSleepTimerDurationResponse, GetTransportInfoOperation,
         GetTransportInfoResponse, GetTransportSettingsOperation, GetTransportSettingsResponse,
     },
@@ -990,10 +991,10 @@ use sonos_api::services::{
 };
 use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
-    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
-    OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume,
+    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MediaSource, MusicSurroundLevel, Mute,
+    NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer,
+    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1214,6 +1215,20 @@ impl Fetchable for TransportActions {
 
     fn from_response(response: GetCurrentTransportActionsResponse) -> Self {
         TransportActions::from_upnp(&response.actions)
+    }
+}
+
+impl Fetchable for MediaSource {
+    type Operation = GetMediaInfoOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        av_transport::get_media_info_operation()
+            .build()
+            .map_err(|e| build_error("GetMediaInfo", e))
+    }
+
+    fn from_response(response: GetMediaInfoResponse) -> Self {
+        MediaSource::from_upnp(&response.current_uri, &response.current_uri_meta_data)
     }
 }
 
@@ -1517,6 +1532,9 @@ pub type SleepTimerHandle = PropertyHandle<SleepTimer>;
 
 /// Handle for the transport actions the current source allows
 pub type TransportActionsHandle = PropertyHandle<TransportActions>;
+
+/// Handle for what the group plays from: the transport URI and the source's name
+pub type MediaSourceHandle = PropertyHandle<MediaSource>;
 
 /// Handle for the play modes the current source allows (event-only, no fetch)
 pub type ValidPlayModesHandle = PropertyHandle<ValidPlayModes>;
@@ -2582,6 +2600,31 @@ mod tests {
         assert_fetchable::<CrossfadeMode>();
         assert_fetchable::<SleepTimer>();
         assert_fetchable::<TransportActions>();
+        assert_fetchable::<MediaSource>();
+    }
+
+    #[test]
+    fn test_media_source_from_response() {
+        // The Roam's GetMediaInfo while Spotify Connect played, shortened.
+        let response = GetMediaInfoResponse {
+            nr_tracks: 1,
+            media_duration: "NOT_IMPLEMENTED".to_string(),
+            current_uri: "x-sonos-vli:RINCON_C43875CA135801400:2,spotify:f72f".to_string(),
+            current_uri_meta_data:
+                r#"<DIDL-Lite><item id="spotify"><dc:title>Spotify</dc:title></item></DIDL-Lite>"#
+                    .to_string(),
+            next_uri: String::new(),
+            next_uri_meta_data: String::new(),
+            play_medium: "NETWORK".to_string(),
+            record_medium: "NOT_IMPLEMENTED".to_string(),
+            write_status: "NOT_IMPLEMENTED".to_string(),
+        };
+        let source = MediaSource::from_response(response);
+        assert_eq!(
+            source.source(),
+            Some(sonos_state::PlaybackSource::VirtualLineIn)
+        );
+        assert_eq!(source.title.as_deref(), Some("Spotify"));
     }
 
     #[test]

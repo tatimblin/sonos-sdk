@@ -77,9 +77,9 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
     CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle,
-    MusicSurroundLevelHandle, MuteHandle, NightModeHandle, OutputFixedHandle, PlayModeHandle,
-    PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle, SleepTimerHandle,
-    SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
+    MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle, OutputFixedHandle,
+    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle,
+    SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
     SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
     TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
@@ -228,6 +228,12 @@ pub struct Speaker {
     /// [`set_play_mode`](Self::set_play_mode) refuse a mode the source
     /// does not allow
     pub valid_play_modes: ValidPlayModesHandle,
+    /// What the group plays from: the transport URI, classified by
+    /// [`MediaSource::source`](crate::MediaSource::source) (queue, TV, line-in,
+    /// Spotify Connect or AirPlay, radio...), and the source's name, such as a
+    /// radio station. Owned by the group coordinator; a member reads the
+    /// coordinator's copy
+    pub media_source: MediaSourceHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -293,6 +299,7 @@ impl Speaker {
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
             transport_actions: PropertyHandle::new(Arc::clone(&context)),
             valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
+            media_source: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
@@ -513,10 +520,10 @@ impl Speaker {
     ///
     /// Asks this speaker itself, so a group member reports its own
     /// `x-rincon:` link to the coordinator rather than the group's source.
-    /// Kept because no property handle carries these fields yet; for play
-    /// mode, crossfade and the sleep timer use the handles
-    /// (`speaker.play_mode`, `speaker.crossfade_mode`, `speaker.sleep_timer`),
-    /// which read the group coordinator.
+    /// For the source URI and its title use
+    /// [`media_source`](Self::media_source), which reads the group
+    /// coordinator. Kept because no property handle carries the track count
+    /// (`nr_tracks`) yet.
     pub fn get_media_info(&self) -> Result<GetMediaInfoResponse, SdkError> {
         self.exec(av_transport::get_media_info().build())
     }

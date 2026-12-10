@@ -100,6 +100,18 @@ pub struct AVTransportState {
     /// member reports `"CROSSFADE"`. No action returns it, so it comes only
     /// from events and a poll leaves it `None`.
     pub current_valid_play_modes: Option<String>,
+
+    /// Transport URI (`AVTransportURI`, `GetMediaInfo`'s `CurrentURI`): what
+    /// the group plays from, such as `x-rincon-queue:` for the queue,
+    /// `x-sonos-vli:` for Spotify Connect or AirPlay, and `""` when nothing is
+    /// loaded. A group member reports `x-rincon:{coordinator}`. Evented only
+    /// when it changes, together with its metadata.
+    pub av_transport_uri: Option<String>,
+
+    /// The transport URI's DIDL-Lite metadata (`AVTransportURIMetaData`,
+    /// `GetMediaInfo`'s `CurrentURIMetaData`). Its `dc:title` names the
+    /// source, such as a radio station or `"Spotify"`; often `""`.
+    pub av_transport_uri_metadata: Option<String>,
 }
 
 /// Poll a speaker for complete AVTransport state.
@@ -149,6 +161,8 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
             .and_then(|p| u32::try_from(p.abs_count).ok()),
         play_mode: settings.map(|s| s.play_mode),
         crossfade_mode: crossfade.map(|c| c.crossfade_mode),
+        av_transport_uri: media.as_ref().map(|m| m.current_uri.clone()),
+        av_transport_uri_metadata: media.as_ref().map(|m| m.current_uri_meta_data.clone()),
         next_track_uri: media.as_ref().map(|m| m.next_uri.clone()),
         next_track_metadata: media.as_ref().map(|m| m.next_uri_meta_data.clone()),
         queue_length: media.map(|m| m.nr_tracks),

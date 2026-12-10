@@ -890,9 +890,9 @@ impl Default for CurrentTrack {
 ///
 /// Sonos encodes the source in the URI scheme: a grouped follower reports
 /// `x-rincon:{coordinator}`, a TV input `x-sonos-htastream:`, and so on.
-/// [`CurrentTrack::source`] classifies the current track's URI; pass the
-/// transport URI (`GetMediaInfo`'s `CurrentURI`) to [`PlaybackSource::from_uri`]
-/// to distinguish queue playback, which the track URI does not show.
+/// [`CurrentTrack::source`] classifies the current track's URI;
+/// [`MediaSource::source`] classifies the transport URI, which also shows
+/// queue playback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PlaybackSource {
@@ -1298,6 +1298,102 @@ impl std::fmt::Display for ValidPlayModes {
     /// The comma list as Sonos writes it
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.modes.join(","))
+    }
+}
+
+/// What the group is playing from: the transport URI and the source's name
+///
+/// Carried as `AVTransportURI` and `AVTransportURIMetaData` in AVTransport
+/// `LastChange` events, which send both together when the source changes, and
+/// read by `GetMediaInfo` (`CurrentURI`, `CurrentURIMetaData`). Unlike the
+/// track URI, the transport URI shows queue playback; [`MediaSource::source`]
+/// classifies it.
+///
+/// The source is the group coordinator's. A group member reports
+/// `x-rincon:{coordinator}` for itself, so a member reads the coordinator's
+/// copy, as it does for [`PlaybackState`].
+///
+/// `#[non_exhaustive]`: build one with [`MediaSource::new`] and
+/// [`MediaSource::with_title`], or parse the device's values with
+/// [`MediaSource::from_upnp`].
+///
+/// ```
+/// # use sonos_state::{MediaSource, PlaybackSource};
+/// let queue = MediaSource::new("x-rincon-queue:RINCON_000E58A0123401400#0");
+/// assert_eq!(queue.source(), Some(PlaybackSource::Queue));
+///
+/// let nothing = MediaSource::new("");
+/// assert!(nothing.is_empty() && nothing.source().is_none());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MediaSource {
+    /// The transport URI as the device reports it, such as
+    /// `x-rincon-queue:RINCON_...#0`; `""` when nothing is loaded
+    pub uri: String,
+    /// The source's name from the URI's metadata (`dc:title`), such as a radio
+    /// station or `"Spotify"`; `None` when the metadata names none, as for the
+    /// queue
+    pub title: Option<String>,
+}
+
+impl Property for MediaSource {
+    const KEY: &'static str = "media_source";
+}
+
+impl SonosProperty for MediaSource {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::MediaSource(self.clone()))
+    }
+}
+
+impl MediaSource {
+    /// A source with this transport URI and no title.
+    pub fn new(uri: impl Into<String>) -> Self {
+        Self {
+            uri: uri.into(),
+            title: None,
+        }
+    }
+
+    /// Set [`title`](Self::title).
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Parse the transport URI and its DIDL-Lite metadata as the device sends
+    /// them. Never fails: metadata that is empty, `NOT_IMPLEMENTED` or will
+    /// not parse gives no title.
+    ///
+    /// ```
+    /// # use sonos_state::MediaSource;
+    /// let source = MediaSource::from_upnp(
+    ///     "x-sonosapi-stream:s1?sid=254",
+    ///     r#"<DIDL-Lite><item id="R:0"><dc:title>KEXP</dc:title></item></DIDL-Lite>"#,
+    /// );
+    /// assert_eq!(source.title.as_deref(), Some("KEXP"));
+    /// ```
+    pub fn from_upnp(uri: &str, metadata: &str) -> Self {
+        let (title, ..) = crate::decoder::parse_track_metadata(Some(metadata));
+        Self {
+            uri: uri.to_string(),
+            title,
+        }
+    }
+
+    /// Classify the transport URI. `None` when nothing is loaded. See
+    /// [`PlaybackSource`].
+    pub fn source(&self) -> Option<PlaybackSource> {
+        PlaybackSource::from_uri(&self.uri)
+    }
+
+    /// Whether nothing is loaded (the transport URI is empty)
+    pub fn is_empty(&self) -> bool {
+        self.uri.trim().is_empty()
     }
 }
 

@@ -97,10 +97,11 @@ pub use iter::ChangeIterator;
 // Properties
 pub use property::{
     AudioDelay, Balance, Bass, Battery, ChargingState, CrossfadeMode, CurrentTrack, GroupInfo,
-    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel,
-    Mute, NightMode, OutputFixed, PlayMode, PlaybackSource, PlaybackState, Position, Property,
-    RoomName, SleepTimer, SonosProperty, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, Topology, TransportActions, Treble, ValidPlayModes, Volume,
+    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MediaSource,
+    MusicSurroundLevel, Mute, NightMode, OutputFixed, PlayMode, PlaybackSource, PlaybackState,
+    Position, Property, RoomName, SleepTimer, SonosProperty, SpeechEnhancement, SubEnabled,
+    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Topology, TransportActions, Treble,
+    ValidPlayModes, Volume,
 };
 
 // Model types

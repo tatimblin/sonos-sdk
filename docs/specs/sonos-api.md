@@ -770,6 +770,9 @@ pub struct AVTransportEvent {
 //   sent only when it changes
 // - current_valid_play_modes(): the raw comma list ("SHUFFLE,REPEAT,REPEATONE,CROSSFADE",
 //   "" for none). Event-only: no action returns it, so `poll` leaves it None
+// - av_transport_uri(), av_transport_uri_metadata(): the transport URI ("x-rincon-queue:...",
+//   "" when nothing is loaded) and its DIDL-Lite, sent together only when the source changes;
+//   `poll` reads them from GetMediaInfo (CurrentURI, CurrentURIMetaData)
 ```
 
 **Memory considerations**: Events contain String fields for flexibility. For high-frequency event processing, consider reusing allocations.
