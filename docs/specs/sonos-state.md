@@ -736,10 +736,11 @@ as a member stayed subscribed to its old coordinator after it left.
 `StateManager::initialize` retargets too, so a topology installed by hand moves watches the
 same way.
 
-A member that moves from one group to another is not a flip, so nothing is dropped or fetched
-for it; its watch moves, and its reads resolve to the new coordinator's copy at once. A watched
-pair is told that copy as above when the store has it, or by the new subscription's first
-NOTIFY when it does not; if that SUBSCRIBE fails, nothing fetches it.
+A member that moves from one group to another is not a flip, so nothing is dropped for it; its
+watch moves, and its reads resolve to the new coordinator's copy at once. A watched pair is told
+that copy as above when the store has it. Its coordinator changed, so the fetch above also asks
+the new coordinator for each watched coordinator-owned key, which fills the copy when the store
+lacks it, even if the new subscription's SUBSCRIBE fails.
 
 **Why `boot_seq` is stored**: GroupManagement's `AddMember` requires it, and topology events
 are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it to the SDK.
