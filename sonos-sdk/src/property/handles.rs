@@ -905,7 +905,7 @@ impl PropertyHandle<Balance> {
     ///
     /// Two `SetVolume` calls, one per channel; Master volume is untouched.
     /// The channel with the higher target is written first (see
-    /// [`balance_write_order`]), so crossing from one side to the other never
+    /// `balance_write_order`), so crossing from one side to the other never
     /// passes through both channels at 0. If the second call fails the first
     /// has already been applied, and the cache is left alone: the device's next
     /// event reports what it holds. Use [`Balance::from_position`] to set the
