@@ -9,7 +9,6 @@ description: Sleep timers and alarm management.
 |--------|-----------|-------------|
 | `configure_sleep_timer` | `configure_sleep_timer(duration: &str)` | Set timer (format: `"HH:MM:SS"`) |
 | `cancel_sleep_timer` | `cancel_sleep_timer()` | Cancel active timer |
-| `get_remaining_sleep_timer` | `get_remaining_sleep_timer()` | Check time remaining |
 
 ## Set a sleep timer
 
@@ -41,10 +40,16 @@ Equivalent to `speaker.configure_sleep_timer("")`.
 ## Check remaining time
 
 ```rust
-let remaining = speaker.get_remaining_sleep_timer()?;
-println!("Time left: {}", remaining.remaining_sleep_timer_duration);
-// Returns empty string if no timer is active
+let timer = speaker.sleep_timer.fetch()?;
+match timer.remaining_ms {
+    Some(ms) => println!("Time left: {}s", ms / 1000),
+    None => println!("No sleep timer"),
+}
 ```
+
+The timer belongs to the group, so a group member reports its coordinator's
+timer. `speaker.sleep_timer.watch()` follows every set, change and cancel; see
+[Properties](/sonos-sdk/guides/properties/) for why `remaining_ms` is a snapshot.
 
 ## Alarm methods
 

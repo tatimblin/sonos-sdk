@@ -25,10 +25,8 @@ use sonos_api::operation::{ComposableOperation, UPnPOperation, ValidationError};
 use sonos_api::services::{
     av_transport::{
         self, AddURIToQueueResponse, BecomeCoordinatorOfStandaloneGroupResponse,
-        CreateSavedQueueResponse, GetCrossfadeModeResponse, GetDeviceCapabilitiesResponse,
-        GetMediaInfoResponse, GetRemainingSleepTimerDurationResponse,
-        GetRunningAlarmPropertiesResponse, GetTransportSettingsResponse,
-        RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
+        CreateSavedQueueResponse, GetDeviceCapabilitiesResponse, GetMediaInfoResponse,
+        GetRunningAlarmPropertiesResponse, RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
     },
     rendering_control::{self, SetRelativeVolumeResponse},
 };
@@ -471,13 +469,15 @@ impl Speaker {
     // ========================================================================
 
     /// Get media info (number of tracks, duration, URI, etc.)
+    ///
+    /// Asks this speaker itself, so a group member reports its own
+    /// `x-rincon:` link to the coordinator rather than the group's source.
+    /// Kept because no property handle carries these fields yet; for play
+    /// mode, crossfade and the sleep timer use the handles
+    /// (`speaker.play_mode`, `speaker.crossfade_mode`, `speaker.sleep_timer`),
+    /// which read the group coordinator.
     pub fn get_media_info(&self) -> Result<GetMediaInfoResponse, SdkError> {
         self.exec(av_transport::get_media_info().build())
-    }
-
-    /// Get transport settings (play mode, recording quality)
-    pub fn get_transport_settings(&self) -> Result<GetTransportSettingsResponse, SdkError> {
-        self.exec(av_transport::get_transport_settings().build())
     }
 
     // ========================================================================
@@ -500,11 +500,6 @@ impl Speaker {
             .state_manager
             .set_property(&self.context.speaker_id, mode);
         Ok(())
-    }
-
-    /// Get crossfade mode
-    pub fn get_crossfade_mode(&self) -> Result<GetCrossfadeModeResponse, SdkError> {
-        self.exec(av_transport::get_crossfade_mode().build())
     }
 
     /// Set crossfade mode
@@ -537,13 +532,6 @@ impl Speaker {
     /// Cancel an active sleep timer
     pub fn cancel_sleep_timer(&self) -> Result<(), SdkError> {
         self.configure_sleep_timer("")
-    }
-
-    /// Get remaining sleep timer duration
-    pub fn get_remaining_sleep_timer(
-        &self,
-    ) -> Result<GetRemainingSleepTimerDurationResponse, SdkError> {
-        self.exec(av_transport::get_remaining_sleep_timer_duration().build())
     }
 
     // ========================================================================
@@ -850,15 +838,10 @@ mod tests {
         assert_void(speaker.set_av_transport_uri("", ""));
         assert_void(speaker.set_next_av_transport_uri("", ""));
         assert_response::<GetMediaInfoResponse>(speaker.get_media_info());
-        assert_response::<GetTransportSettingsResponse>(speaker.get_transport_settings());
         assert_void(speaker.set_play_mode(PlayMode::Normal));
-        assert_response::<GetCrossfadeModeResponse>(speaker.get_crossfade_mode());
         assert_void(speaker.set_crossfade_mode(true));
         assert_void(speaker.configure_sleep_timer(""));
         assert_void(speaker.cancel_sleep_timer());
-        assert_response::<GetRemainingSleepTimerDurationResponse>(
-            speaker.get_remaining_sleep_timer(),
-        );
         assert_response::<AddURIToQueueResponse>(speaker.add_uri_to_queue("", "", 0, false));
         assert_void(speaker.remove_track_from_queue("", 0));
         assert_void(speaker.remove_all_tracks_from_queue());

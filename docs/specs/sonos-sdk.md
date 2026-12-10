@@ -1630,6 +1630,18 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 
 **Current deprecations**: none.
 
+0.15 removed the `Speaker` getters that duplicated a property handle, with their response
+re-exports: `get_crossfade_mode()` (`GetCrossfadeModeResponse`), `get_transport_settings()`
+(`GetTransportSettingsResponse`) and `get_remaining_sleep_timer()`
+(`GetRemainingSleepTimerDurationResponse`). Use `speaker.crossfade_mode.fetch()`,
+`speaker.play_mode.fetch()` and `speaker.sleep_timer.fetch()`. The handles ask the group
+coordinator, which owns these values; the getters asked the speaker itself, and a group member
+answers `GetRemainingSleepTimerDuration` with UPnP error 800. The dropped fields carry nothing:
+`RecQualityMode` is always `NOT_IMPLEMENTED`, and `CurrentSleepTimerGeneration` is the change
+counter the SDK reads from events. The rule is one API per value: a getter stays only while it
+returns something no handle has (`get_media_info()`, `get_device_capabilities()`,
+`get_running_alarm_properties()`).
+
 0.12 removed the `get_*` aliases deprecated since 0.2.0 (`get_speaker_by_name` → `speaker`,
 `get_speaker_by_id` → `speaker_by_id`, `get_group_by_id` → `group_by_id`, `get_group_by_name` →
 `group`, `get_group_for_speaker` → `group_for_speaker` or `speaker.group()`), along with
