@@ -272,6 +272,7 @@ These live on `Group`, not `Speaker`, and follow the same get/fetch/watch patter
 | `volume` | `GroupVolume` (u16) | Group master volume |
 | `mute` | `GroupMute` (bool) | Group mute state |
 | `volume_changeable` | `GroupVolumeChangeable` (bool) | Whether group volume can be set |
+| `name` | `GroupName` | Group name as the Sonos app shows it (`"Bedroom + 3"`), from ZoneGroupTopology; follows a rename or regroup |
 
 ## Speaker Lookup
 
@@ -319,7 +320,8 @@ speaker.leave_group()?;
 
 System-level group access mirrors speaker lookup: `system.groups()`, `system.group(name)`,
 `system.group_by_id(&id)`, `system.group_for_speaker(&speaker_id)` and
-`system.create_group(...)`.
+`system.create_group(...)`. `system.group(name)` matches the coordinator's room name, the
+live one first, so it follows a rename like `system.speaker(name)`.
 
 ## Speaker Actions
 

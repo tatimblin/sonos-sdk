@@ -621,13 +621,27 @@ member's `RoomName` (its `ZoneName`; satellites carry their main speaker's and a
 each member's `SoftwareVersion` (satellites and members with no `SoftwareVersion` are skipped),
 each member's `BondedSet` (from its `HTSatChanMapSet`, else its `ChannelMapSet`; standalone when
 both are empty; satellites are skipped),
+each group's `GroupName` keyed by its coordinator (`GroupName::from_zone_group`: the
+coordinator's `ZoneName`, plus `+ N` for the other members not marked `Invisible`),
 current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and each
 main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`).
 
 Before applying, `handle_event` drops the per-member attributes (`Battery`, `RoomName`,
 `SoftwareVersion`, `BondedSet`) that this view gives for any *other* speaker whose own
 ZoneGroupTopology subscription is live and has delivered (`view_speaks_for`, via
-`TopologyChanges::retain_member_values`).
+`TopologyChanges::retain_member_values`). A `GroupName` is dropped the same way when the view
+does not speak for the group's coordinator, because it is built from the coordinator's
+`ZoneName`.
+
+**Why `GroupName` is built rather than read**: Sonos sends the group name as the top-level
+`ZoneGroupName` variable, but only in the coordinator's own view (members and satellites send
+`''`), so reading it would need a subscription on every coordinator and a fetch through
+`GetZoneGroupAttributes`, which sonos-api does not have. Every view carries `ZoneGroupState`,
+from which the same string follows. Live on 2026-12-09 the built name equalled
+`GetZoneGroupAttributes`' `CurrentZoneGroupName` on all three coordinators (`Bedroom + 3`,
+`Basement`, `Office / Roam`), and the audit saw `Office / Roam + 1` while the Basement was
+grouped with the Roam. Stereo-pair halves (`Invisible="1"` members) are not counted; no pair
+exists in the test household, so that rule follows the Sonos app and a fixture.
 
 **Why a member's own view wins**: every speaker's subscription delivers that speaker's own view
 of the whole household, and the SDK holds one per speaker with a ZoneGroupTopology property
@@ -641,14 +655,15 @@ filtered in `retain_member_values`.
 
 `apply_topology_changes()` (`src/event_worker.rs:272`) then, under one write lock:
 `clear_groups()`, re-add every group, `set` each `GroupMembership`, `Battery`, `RoomName`,
-`SoftwareVersion` and `BondedSet` while
+`SoftwareVersion` and `BondedSet`, and each group's `GroupName` (stored in the group's bag and
+emitted on its coordinator, where a group watch holds its pair), while
 recording which actually changed, update `boot_seq`, apply IP changes, and replace `home_theaters`. It
 releases the store lock before touching `ip_to_speaker` and before emitting, so the two
 `RwLock`s are never held at once in that order.
 
 **Why replace instead of diff**: a topology event is a full snapshot. Rebuilding is
 straightforwardly correct; diffing would risk stale groups surviving a regrouping. The cost of
-correctness is bounded — `GroupMembership`, `Battery`, `RoomName`, `SoftwareVersion` and `BondedSet` emissions are still gated on real change
+correctness is bounded — `GroupMembership`, `Battery`, `RoomName`, `SoftwareVersion`, `BondedSet` and `GroupName` emissions are still gated on real change
 (`src/event_worker.rs:373`), so rebuilding does not spam the consumer.
 
 **Why an empty snapshot is ignored** (`src/event_worker.rs:294`): "replace" is only correct

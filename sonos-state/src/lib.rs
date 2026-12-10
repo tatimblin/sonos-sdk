@@ -99,7 +99,7 @@ pub use iter::ChangeIterator;
 pub use property::{
     Alarm, AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember,
     BondedSet, ButtonLock, ChannelRole, ChargingState, CrossfadeMode, CurrentTrack, Favorite,
-    FavoriteKind, Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume,
+    FavoriteKind, Favorites, GroupInfo, GroupMembership, GroupMute, GroupName, GroupVolume,
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackSource, PlaybackState, Playlist, Playlists, Position, Property,

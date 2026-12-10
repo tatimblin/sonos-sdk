@@ -1147,7 +1147,7 @@ use sonos_api::services::{
 };
 use sonos_state::{
     AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode,
-    CurrentTrack, Favorites, GroupId, GroupMembership, GroupMute, GroupVolume,
+    CurrentTrack, Favorites, GroupId, GroupMembership, GroupMute, GroupName, GroupVolume,
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
@@ -2309,6 +2309,49 @@ impl GroupFetchable for GroupMute {
     }
 }
 
+impl GroupPropertyHandle<GroupName> {
+    /// Fetch the group's name from the zone group topology + update group cache (sync)
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::FetchFailed`] when the topology no longer lists this group:
+    /// a regroup dissolved its id.
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<GroupName, SdkError> {
+        let operation = get_zone_group_state()?;
+        let (coordinator_id, coordinator_ip) = self.context.current_coordinator();
+
+        // Stamped before the request — see `Fetchable::fetch`.
+        let observed_at = Instant::now();
+
+        let response = self
+            .context
+            .api_client
+            .execute_enhanced(&coordinator_ip.to_string(), operation)
+            .map_err(SdkError::ApiError)?;
+        let name = parse_zone_groups(&response, &coordinator_id)
+            .and_then(|groups| {
+                let group = groups
+                    .iter()
+                    .find(|group| group.id == self.context.group_id.as_str())?;
+                GroupName::from_zone_group(group)
+            })
+            .ok_or_else(|| {
+                SdkError::FetchFailed(format!(
+                    "Group {} not found in topology response",
+                    self.context.group_id
+                ))
+            })?;
+
+        self.context.state_manager.set_group_property_stamped(
+            &self.context.group_id,
+            name.clone(),
+            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
+        );
+        Ok(name)
+    }
+}
+
 // ============================================================================
 // GroupSettable implementations
 // ============================================================================
@@ -2341,6 +2384,9 @@ pub type GroupMuteHandle = GroupPropertyHandle<GroupMute>;
 
 /// Handle for group volume changeable flag (event-only, no fetch)
 pub type GroupVolumeChangeableHandle = GroupPropertyHandle<GroupVolumeChangeable>;
+
+/// Handle for the group's name (`"Bedroom + 3"`)
+pub type GroupNameHandle = GroupPropertyHandle<GroupName>;
 
 #[cfg(test)]
 mod tests {

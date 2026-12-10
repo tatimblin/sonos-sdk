@@ -285,6 +285,7 @@ pub struct Group {
     pub volume: GroupVolumeHandle,
     pub mute: GroupMuteHandle,
     pub volume_changeable: GroupVolumeChangeableHandle,
+    pub name: GroupNameHandle,                // "Bedroom + 3"; from ZoneGroupTopology
 
     context: Arc<GroupContext>,
     state_manager: Arc<StateManager>,
@@ -338,6 +339,13 @@ implementation of each verb regardless of property.
 same method and those properties are `FetchableWithContext` rather than `Fetchable`. All five read
 `GetZoneGroupState` and pick this speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
 is a speaker with no battery.
+
+`GroupName` is the group counterpart: `GroupPropertyHandle<GroupName>` has a concrete
+`fetch()` that reads `GetZoneGroupState` from the current coordinator and builds the name of
+the group whose id is the handle's (`GroupName::from_zone_group`: the coordinator's `ZoneName`,
+plus `+ N` for the other members not marked `Invisible`). It returns `SdkError::FetchFailed`
+when the topology no longer lists the group. It is not `GroupFetchable`, so it has no
+`watch_or_fetch()`; the startup topology read seeds it instead.
 
 `Balance` gets a concrete `fetch()` and `set()` too: it spans two SOAP calls, `GetVolume` or
 `SetVolume` on the `LF` and `RF` channels, which neither `Fetchable` nor `Settable` can
@@ -551,9 +559,10 @@ construct(devices, offline = false, seed = noop)      src/system.rs
 3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
    the known speaker IPs until one answers, applies the IP updates it reports, and calls
    `StateManager::initialize(topology)`. It also stores each member's `RoomName`,
-   `SoftwareVersion` and `BondedSet`, stamped as a fetch, so `speaker(name)` follows a rename
-   from the first lookup even when the discovery cache is stale, and `software_version.get()`
-   and `bonded_set.get()` have a value with no watch. Doing this *before* any subscription exists means group
+   `SoftwareVersion` and `BondedSet`, and each group's `GroupName`, stamped as a fetch, so
+   `speaker(name)` and `group(name)` follow a rename from the first lookup even when the
+   discovery cache is stale, and `software_version.get()`, `bonded_set.get()` and
+   `group.name.get()` have a value with no watch. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
@@ -1212,6 +1221,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `PlaybackState`, `TransportStatus`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition`, `AlarmRunning`, `SnoozeRunning` | Transport state and errors, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes, whether an alarm is playing or snoozed |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
+| `GroupName` | The group name as the Sonos app shows it (`"Bedroom + 3"`), built from the topology |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |
 | `BondedSet`, `BondKind`, `BondedMember`, `ChannelRole` | The stereo pair or home theater a speaker belongs to, each member's channels and its role (`HTSatChanMapSet`, `ChannelMapSet`). A satellite's `ChannelRole` converts to and from the `SatelliteRole` that `Speaker::satellites()` reports (`satellite_role()`, `From<SatelliteRole>`), and both parse the map with one parser |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
@@ -1417,7 +1427,8 @@ A bare `cargo test -p sonos-sdk` fails to compile `tests/property_tests.rs`.
 **What is covered**:
 - [x] Name-keyed registry behaviour: satellite exclusion, duplicate room-name disambiguation,
       case-insensitive lookup, lookup by the live room name after a rename, including the name seeded by the
-      startup topology read
+      startup topology read; `group(name)` by the coordinator's live room name, and the group name
+      seeded by the startup topology read
 - [x] Group navigation: `coordinator()`, `members()`, `speaker()`, `is_coordinator()`,
       `member_count()`, `is_standalone()`
 - [x] Validation and guard clauses that return before any network call —

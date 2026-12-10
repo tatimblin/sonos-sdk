@@ -730,10 +730,10 @@ fn view_speaks_for(
 /// 1. Clears existing groups from the store
 /// 2. Adds new groups from the TopologyChanges
 /// 3. Updates GroupMembership, Battery, RoomName, SoftwareVersion and
-///    BondedSet for each speaker
+///    BondedSet for each speaker, and each group's GroupName
 /// 4. Updates boot_seq, speaker IPs, and home theaters
 /// 5. Emits change events for watched GroupMembership, Battery, RoomName,
-///    SoftwareVersion and BondedSet properties
+///    SoftwareVersion, BondedSet and GroupName properties
 /// 6. Forgets the coordinator-owned values and counters of every speaker that
 ///    became or stopped being a coordinator (see
 ///    [`StateStore::forget_coordinator_values`])
@@ -865,7 +865,7 @@ fn apply_topology_changes(
             .collect();
 
         // 3. Update GroupMembership, Battery, RoomName, SoftwareVersion and
-        //    BondedSet for each speaker and track
+        //    BondedSet for each speaker, and GroupName for each group, and track
         //    which ones changed. The value is kept alongside the flag because
         //    the change event carries it, and re-reading it afterwards would
         //    race a subsequent topology event. Every snapshot repeats both, so
@@ -898,6 +898,13 @@ fn apply_topology_changes(
         for (speaker_id, set) in changes.bonded_sets {
             let outcome = store.set(&speaker_id, set.clone(), stamp);
             speaker_writes.push((speaker_id, outcome, PropertyChange::BondedSet(set)));
+        }
+        // Stored on the coordinator's group, and emitted where a group watch
+        // holds its pair: on the coordinator.
+        for (coordinator_id, name) in changes.group_names {
+            let change = PropertyChange::GroupName(name);
+            let outcome = change.apply(&mut store, &coordinator_id, stamp);
+            speaker_writes.push((coordinator_id, outcome, change));
         }
 
         // 4. Update boot_seq for each speaker
@@ -1069,8 +1076,8 @@ mod tests {
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
     use crate::property::{
-        Battery, BondKind, BondedSet, ChargingState, GroupInfo, GroupMembership, MicEnabled, Mute,
-        Property, RoomName, SoftwareVersion, Volume,
+        Battery, BondKind, BondedSet, ChargingState, GroupInfo, GroupMembership, GroupName,
+        MicEnabled, Mute, Property, RoomName, SoftwareVersion, Volume,
     };
     use crate::state::retain_direct_watch;
 
@@ -1306,6 +1313,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1355,6 +1363,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let apply = |changes| {
@@ -1423,6 +1432,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1500,6 +1510,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1552,6 +1563,7 @@ mod tests {
                 room_names: vec![],
                 software_versions: vec![],
                 bonded_sets: vec![],
+                group_names: vec![],
             };
             apply_topology_changes(
                 &store,
@@ -1776,6 +1788,78 @@ mod tests {
         );
     }
 
+    /// The group names a watcher of the Roam's group's name was told.
+    fn told_group_names(changes: &ChangeIterator) -> Vec<String> {
+        std::iter::from_fn(|| changes.try_recv())
+            .filter_map(|event| match event.change {
+                PropertyChange::GroupName(name) => Some(name.0),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Renaming the coordinator's room renames its group, once. Another
+    /// speaker's view still showing the old room name cannot rename it back.
+    #[test]
+    fn test_group_name_follows_a_rename_in_the_coordinators_own_view() {
+        let views = TwoViews::new();
+        let changes = ChangeIterator::new(&views.fanout);
+        let roam = SpeakerId::new("RINCON_ROAM");
+        views
+            .registry
+            .register_watch(&roam, GroupName::KEY, Service::ZoneGroupTopology);
+
+        views.run(view_naming_roam(ROAM_IP, "Office / Roam"));
+        views.run(view_naming_roam(ROAM_IP, "Office / Roam"));
+        views.run(view_naming_roam(ROAM_IP, "Den"));
+        views.run(view_naming_roam(OFFICE_IP, "Office / Roam"));
+
+        assert_eq!(told_group_names(&changes), ["Office / Roam + 1", "Den + 1"]);
+        assert_eq!(
+            views
+                .store
+                .read()
+                .get_group::<GroupName>(&GroupId::new("RINCON_ROAM:1")),
+            Some(GroupName::new("Den + 1"))
+        );
+    }
+
+    /// The Office leaves the Roam's group, which keeps its id, and joins it
+    /// again: the name drops and regains its `+ 1`.
+    #[test]
+    fn test_group_name_follows_a_regroup() {
+        let views = TwoViews::new();
+        let changes = ChangeIterator::new(&views.fanout);
+        views.registry.register_watch(
+            &SpeakerId::new("RINCON_ROAM"),
+            GroupName::KEY,
+            Service::ZoneGroupTopology,
+        );
+        let office_alone = || {
+            let mut event = view(ROAM_IP, "RINCON_ROAM:1", 99);
+            if let EventData::ZoneGroupTopology(state) = &mut event.event_data {
+                let office = state.zone_groups[0].members.pop().unwrap();
+                state.zone_groups.push(
+                    sonos_api::services::zone_group_topology::events::ZoneGroupInfo::new(
+                        "RINCON_OFFICE",
+                        "RINCON_OFFICE:7",
+                        vec![office],
+                    ),
+                );
+            }
+            event
+        };
+
+        views.run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+        views.run(office_alone());
+        views.run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+
+        assert_eq!(
+            told_group_names(&changes),
+            ["RINCON_ROAM + 1", "RINCON_ROAM", "RINCON_ROAM + 1"]
+        );
+    }
+
     /// `view` with the Roam running firmware `version`.
     fn view_with_roam_version(from_ip: &str, version: &str) -> EnrichedEvent {
         let mut event = view(from_ip, "RINCON_ROAM:1", 99);
@@ -1930,6 +2014,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1994,6 +2079,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -2054,6 +2140,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -2119,6 +2206,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
         apply_topology_changes(
@@ -2526,6 +2614,7 @@ mod tests {
             room_names: vec![],
             software_versions: vec![],
             bonded_sets: vec![],
+            group_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
