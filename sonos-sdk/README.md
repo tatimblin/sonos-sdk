@@ -225,6 +225,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 |----------|------|-------------|
 | `status_light` | `StatusLight` (bool) | Status light on. Not evented: a watch fetches it after every DeviceProperties event |
 | `button_lock` | `ButtonLock` (bool) | Physical buttons locked. Not evented: a watch fetches it after every DeviceProperties event |
+| `mic_enabled` | `MicEnabled` (bool) | Microphone on. Read-only and event-only (no `fetch()`); stays `None` on a speaker without a microphone |
 
 ### Household Properties (AlarmClock)
 

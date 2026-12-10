@@ -1010,7 +1010,7 @@ use sonos_api::services::{
 use sonos_state::{
     Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
-    MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
+    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
     PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
     SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
     ValidPlayModes, Volume,
@@ -1574,10 +1574,11 @@ impl FetchableWithContext for SoftwareVersion {
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
 //
-// GroupVolumeChangeable, ValidPlayModes and NextTrack have no fetch(): no
-// Sonos UPnP action returns GroupVolumeChangeable, CurrentValidPlayModes or
-// NextTrackURI (GetMediaInfo's NextURI is NextAVTransportURI), so their
-// values come only from GroupRenderingControl and AVTransport events.
+// GroupVolumeChangeable, ValidPlayModes, NextTrack and MicEnabled have no
+// fetch(): no Sonos UPnP action returns GroupVolumeChangeable,
+// CurrentValidPlayModes, NextTrackURI (GetMediaInfo's NextURI is
+// NextAVTransportURI) or MicEnabled, so their values come only from
+// GroupRenderingControl, AVTransport and DeviceProperties events.
 //
 // All other properties have fetch() via Fetchable, FetchableWithContext,
 // GroupFetchable or a concrete impl.
@@ -1633,6 +1634,9 @@ pub type StatusLightHandle = PropertyHandle<StatusLight>;
 
 /// Handle for the physical button lock (fetched after every DeviceProperties event)
 pub type ButtonLockHandle = PropertyHandle<ButtonLock>;
+
+/// Handle for whether the microphone is on (read-only, event-only, no fetch)
+pub type MicEnabledHandle = PropertyHandle<MicEnabled>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;

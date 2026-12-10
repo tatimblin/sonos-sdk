@@ -24,13 +24,13 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 
 **Footnotes:**
 
-1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as are AVTransport's `ValidPlayModes` and `NextTrack`
+1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as are AVTransport's `ValidPlayModes` and `NextTrack` and DeviceProperties' `MicEnabled`
 2. `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
 3. GroupManagement is action-only (`AddMember`, `RemoveMember`, `ReportTrackBufferingResult`, `SetSourceAreaIds` — no Get operations); poller returns stable empty state so polling never emits spurious change events
 4. The GroupManagement UPnP operations are unexposed in the SDK. The ergonomic group-lifecycle API is implemented over AVTransport instead: `Group::add_speaker` (`x-rincon:` via `SetAVTransportURI`), `Group::remove_speaker` and `Group::dissolve` (`BecomeCoordinatorOfStandaloneGroup`) in `sonos-sdk/src/group.rs`
 5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and five operations: `GetZoneAttributes`, `GetLEDState`/`SetLEDState` and `GetButtonLockState`/`SetButtonLockState`. Other DeviceProperties actions are not added
 6. Polls `GetZoneAttributes` (zone name, icon, configuration), `GetLEDState` and `GetButtonLockState`; the other modelled variables have no Get action and change only through NOTIFYs
-7. `StatusLight` and `ButtonLock` on Speaker (`status_light`, `button_lock`: get, fetch, watch, set). Neither is evented: a change sends a NOTIFY in which nothing changed, so each watched one is fetched again after every DeviceProperties event. The other variables reach consumers only as diagnostics. sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`
+7. `StatusLight` and `ButtonLock` on Speaker (`status_light`, `button_lock`: get, fetch, watch, set). Neither is evented: a change sends a NOTIFY in which nothing changed, so each watched one is fetched again after every DeviceProperties event. `MicEnabled` on Speaker (`mic_enabled`: get, watch) is read-only and event-only: no action returns or sets it, so it has no fetch, and a speaker without a microphone never sends it, so its value stays `None`. The other variables reach consumers only as diagnostics. sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`
 8. `Service::AlarmClock` (per-network), `AlarmClockEvent`/`AlarmClockState` (`AlarmListVersion` only) and one operation, `ListAlarms`. `CreateAlarm`, `UpdateAlarm`, `DestroyAlarm` and the clock and time-zone actions are not added yet
 9. Polls `ListAlarms` for `CurrentAlarmListVersion`
 10. `Alarms` is the first system-scoped property (`Scope::System`): the store keeps one household copy. Events never carry the list; a moved `AlarmListVersion` counter refetches it (`Trigger::Counter`). The clock variables (time zone, time server, formats) reach consumers only as diagnostics
@@ -118,7 +118,8 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 
 - [x] DeviceProperties plumbing: API service, events, polling, diagnostics (no typed properties)
 - [x] DeviceProperties properties: status light, button lock
-- [ ] DeviceProperties properties: microphone, stereo pair
+- [x] DeviceProperties properties: microphone (`mic_enabled`, read-only, event-only)
+- [ ] DeviceProperties properties: stereo pair
 - [ ] Queue — high user value for playlist management
 - [ ] ContentDirectory — browse media libraries
 - [x] AlarmClock: household alarm list on `SonosSystem::alarms()` (read-only)

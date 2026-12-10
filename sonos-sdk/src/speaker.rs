@@ -77,12 +77,13 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
     CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
-    HeightChannelLevelHandle, LoudnessHandle, MediaSourceHandle, MusicSurroundLevelHandle,
-    MuteHandle, NextTrackHandle, NightModeHandle, OutputFixedHandle, PlayModeHandle,
-    PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle, SleepTimerHandle,
-    SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle, StatusLightHandle,
-    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    HeightChannelLevelHandle, LoudnessHandle, MediaSourceHandle, MicEnabledHandle,
+    MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle, OutputFixedHandle,
+    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle,
+    SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
+    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
+    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
+    ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -270,6 +271,11 @@ pub struct Speaker {
     /// Whether the physical buttons are locked. Not evented: a watch fetches
     /// it again after every DeviceProperties event, which a change always sends.
     pub button_lock: ButtonLockHandle,
+    /// Whether the microphone is on. Read-only: most models switch it with a
+    /// physical button. No action returns it, so it has no `fetch()`:
+    /// `watch()` it and the subscription's first NOTIFY fills it. A speaker
+    /// without a microphone never sends it, so `get()` stays `None` there
+    pub mic_enabled: MicEnabledHandle,
 
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
@@ -333,6 +339,7 @@ impl Speaker {
             // DeviceProperties properties
             status_light: PropertyHandle::new(Arc::clone(&context)),
             button_lock: PropertyHandle::new(Arc::clone(&context)),
+            mic_enabled: PropertyHandle::new(Arc::clone(&context)),
             // Internal
             context,
         }

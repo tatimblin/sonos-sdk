@@ -240,6 +240,7 @@ pub struct Speaker {
     // DeviceProperties
     pub status_light: StatusLightHandle,      // not evented: fetched after every DP event (§4.7)
     pub button_lock: ButtonLockHandle,        // not evented: fetched after every DP event (§4.7)
+    pub mic_enabled: MicEnabledHandle,        // read-only, event-only; None without a microphone
 
     context: Arc<SpeakerContext>,
 }
@@ -319,8 +320,11 @@ express. `set()` writes the channel with the higher target first, so moving from
 to the other never passes through `0`/`0` (a silent speaker), even if the second call fails. It is not in the refresh table, so it has no `watch_or_fetch()`;
 the first RenderingControl NOTIFY after `watch()` carries it.
 
-`GroupVolumeChangeable`, `ValidPlayModes` and `NextTrack` have no `fetch()` at all (explained at
-`src/property/handles.rs`): no action returns them, so the value only ever arrives on an event.
+`GroupVolumeChangeable`, `ValidPlayModes`, `NextTrack` and `MicEnabled` have no `fetch()` at all
+(explained at `src/property/handles.rs`): no action returns them, so the value only ever arrives
+on an event. `MicEnabled` has no `set()` either: no action sets it, and most models switch the
+microphone with a physical button. A speaker without a microphone never sends it, so `get()`
+stays `None` there rather than reading `false`.
 
 `Speaker::set_play_mode` checks `valid_play_modes` first, but only when the value can be
 trusted: it is watched and `StateManager::is_notified(coordinator_ip, AVTransport)` says the
@@ -1126,6 +1130,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |
+| `MicEnabled` | Whether the microphone is on (read-only, event-only) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
