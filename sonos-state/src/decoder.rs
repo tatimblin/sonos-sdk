@@ -17,7 +17,7 @@ use std::net::IpAddr;
 use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
-    AudioDelay, Bass, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership, GroupMute,
+    AudioDelay, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership, GroupMute,
     GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode, PlayMode,
     PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
     SurroundLevel, SurroundMode, Treble, Volume,
@@ -30,7 +30,12 @@ use sonos_api::services::rendering_control::HomeTheaterState;
 /// This struct contains the complete topology update including:
 /// - All groups with their coordinator and members
 /// - GroupMembership for each speaker in the topology
+/// - Battery for each speaker that reports one
+///
+/// `#[non_exhaustive]` because each newly exposed topology attribute adds a
+/// field. Only [`decode_topology_event`] builds one outside this crate.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TopologyChanges {
     /// Updated group information
     pub groups: Vec<GroupInfo>,
@@ -44,6 +49,9 @@ pub struct TopologyChanges {
     /// surrounds, subs), and those satellites with their roles in display
     /// order. Speakers without satellites are absent.
     pub home_theaters: Vec<(SpeakerId, Vec<SatelliteMember>)>,
+    /// Battery state of each member whose `MoreInfo` carries `BattPct`.
+    /// Speakers without a battery are absent.
+    pub batteries: Vec<(SpeakerId, Battery)>,
 }
 
 /// A single property change
@@ -76,6 +84,7 @@ pub enum PropertyChange {
     CrossfadeMode(CrossfadeMode),
     SleepTimer(SleepTimer),
     GroupMembership(GroupMembership),
+    Battery(Battery),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -122,6 +131,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SleepTimer(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -189,6 +199,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::KEY,
             PropertyChange::SleepTimer(_) => SleepTimer::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
+            PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -221,6 +232,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::SCOPE,
             PropertyChange::SleepTimer(_) => SleepTimer::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
+            PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -253,6 +265,7 @@ impl PropertyChange {
             PropertyChange::CrossfadeMode(_) => CrossfadeMode::SERVICE,
             PropertyChange::SleepTimer(_) => SleepTimer::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
+            PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -497,6 +510,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     let mut boot_seqs = Vec::new();
     let mut speaker_ips = Vec::new();
     let mut home_theaters = Vec::new();
+    let mut batteries = Vec::new();
 
     for zone_group in &event.zone_groups {
         let group_id = GroupId::new(&zone_group.id);
@@ -521,6 +535,9 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
             let membership = GroupMembership::new(group_id.clone(), is_coordinator);
             memberships.push((speaker_id.clone(), membership));
             boot_seqs.push((speaker_id.clone(), member.boot_seq));
+            if let Some(battery) = Battery::from_more_info(&member.more_info) {
+                batteries.push((speaker_id.clone(), battery));
+            }
 
             if let Some(ip) = extract_ip_from_location(&member.location) {
                 speaker_ips.push((speaker_id, ip));
@@ -555,6 +572,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         boot_seqs,
         speaker_ips,
         home_theaters,
+        batteries,
     }
 }
 
@@ -764,6 +782,7 @@ fn character_reference_len(tail: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::property::ChargingState;
 
     #[test]
     fn test_parse_duration_ms() {
@@ -1289,6 +1308,30 @@ mod tests {
         member.software_version = "79.1-56030".to_string();
         member.boot_seq = boot_seq;
         member
+    }
+
+    #[test]
+    fn test_decode_topology_batteries_only_for_batt_pct() {
+        let mut roam = make_member("RINCON_111", "Office");
+        roam.more_info = "RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35".to_string();
+        let mut amp = make_member("RINCON_222", "Bathroom");
+        amp.more_info = "TargetRoomName:Bathroom".to_string();
+        let one = make_member("RINCON_333", "Basement");
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111",
+            "RINCON_111:1",
+            vec![roam, amp, one],
+        )]);
+
+        let result = decode_topology_event(&event);
+
+        assert_eq!(
+            result.batteries,
+            vec![(
+                SpeakerId::new("RINCON_111"),
+                Battery::new(99, ChargingState::Charging, Some(35))
+            )]
+        );
     }
 
     #[test]

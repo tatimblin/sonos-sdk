@@ -210,6 +210,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | Property | Type | Description |
 |----------|------|-------------|
 | `group_membership` | `GroupMembership` | Group ID and coordinator status |
+| `battery` | `Battery` | Level, charging state and temperature; Roam and Move only, `fetch()` returns `Ok(None)` elsewhere |
 
 ### Group Properties (GroupRenderingControl)
 

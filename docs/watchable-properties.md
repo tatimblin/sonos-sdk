@@ -29,6 +29,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `CrossfadeMode` | `crossfade_mode` | AVTransport | `speaker.crossfade_mode` | yes (`GetCrossfadeMode`) | yes |
 | `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | yes (fetched when `SleepTimerGeneration` moves) |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
+| `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
@@ -45,6 +46,12 @@ Three rows are the exceptions worth knowing:
   generation makes the SDK fetch `GetRemainingSleepTimerDuration` from the coordinator.
   `remaining_ms` is a snapshot from that fetch; it does not count down in the cache, and a
   timer that runs out sends no event, so the last snapshot stays until the next fetch.
+- **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
+  member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
+  fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`
+  stays `None` and `fetch()` returns `Ok(None)`. It changes only when a topology NOTIFY
+  is sent for some reason: a Roam 2 charging at 99% sent none in 30 minutes, so treat
+  the value as minutes old, not live.
 - **`Topology` emits no change events.** It is the one property whose `to_change()` is not
   overridden, because it is written wholesale by `initialize()` rather than per property.
   It updates the store but cannot ride in a `ChangeEvent`, so it is not watchable.

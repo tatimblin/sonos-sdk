@@ -1008,6 +1008,84 @@ impl SleepTimer {
     }
 }
 
+/// Battery state of a portable speaker (Roam, Move)
+///
+/// Read from the speaker's `MoreInfo` attribute in the ZoneGroupTopology
+/// state, which a battery speaker fills with
+/// `RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35`. Speakers without a
+/// battery never have this property: their `MoreInfo` is empty, or on a
+/// Connect:Amp `TargetRoomName:<room>`.
+///
+/// `#[non_exhaustive]` so a new battery attribute is not a breaking change.
+/// Build one with [`Battery::new`] or [`Battery::from_more_info`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Battery {
+    /// Charge level, 0-100 (`BattPct`)
+    pub level: u8,
+    /// Whether the battery is charging (`BattChg`)
+    pub charging: ChargingState,
+    /// Battery temperature in degrees Celsius (`BattTmp`), if reported
+    pub temperature_c: Option<i16>,
+}
+
+/// Charging state of a [`Battery`], from its `BattChg` value
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChargingState {
+    /// `CHARGING`: on the charger and taking charge
+    Charging,
+    /// `NOT_CHARGING`: off the charger, or on it with the battery full
+    NotCharging,
+    /// `BattChg` was absent or held a value this SDK does not know
+    Unknown,
+}
+
+impl Property for Battery {
+    const KEY: &'static str = "battery";
+}
+
+impl SonosProperty for Battery {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::ZoneGroupTopology;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Battery(self.clone()))
+    }
+}
+
+impl Battery {
+    pub fn new(level: u8, charging: ChargingState, temperature_c: Option<i16>) -> Self {
+        Self {
+            level,
+            charging,
+            temperature_c,
+        }
+    }
+
+    /// Parse a topology member's `MoreInfo` attribute
+    ///
+    /// Returns `None` unless it carries a numeric `BattPct`, so speakers
+    /// without a battery have no `Battery`.
+    pub fn from_more_info(more_info: &str) -> Option<Self> {
+        let value = |key: &str| {
+            more_info
+                .split(',')
+                .filter_map(|pair| pair.split_once(':'))
+                .find(|(k, _)| k.trim() == key)
+                .map(|(_, v)| v.trim())
+        };
+        let level: u8 = value("BattPct")?.parse().ok()?;
+        let charging = match value("BattChg") {
+            Some("CHARGING") => ChargingState::Charging,
+            Some("NOT_CHARGING") => ChargingState::NotCharging,
+            _ => ChargingState::Unknown,
+        };
+        let temperature_c = value("BattTmp").and_then(|t| t.parse().ok());
+        Some(Self::new(level, charging, temperature_c))
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.
@@ -1344,6 +1422,37 @@ mod tests {
             <GroupVolume as SonosProperty>::SERVICE,
             Service::GroupRenderingControl
         );
+    }
+
+    #[test]
+    fn test_battery_from_roam_more_info() {
+        let battery =
+            Battery::from_more_info("RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35");
+        assert_eq!(
+            battery,
+            Some(Battery::new(99, ChargingState::Charging, Some(35)))
+        );
+
+        let battery = Battery::from_more_info("BattPct:40,BattChg:NOT_CHARGING");
+        assert_eq!(
+            battery,
+            Some(Battery::new(40, ChargingState::NotCharging, None))
+        );
+    }
+
+    #[test]
+    fn test_battery_keys_on_batt_pct() {
+        // Connect:Amp, then the Playbar and Ones.
+        assert_eq!(Battery::from_more_info("TargetRoomName:Bathroom"), None);
+        assert_eq!(Battery::from_more_info(""), None);
+        // RawBattPct alone is not BattPct.
+        assert_eq!(Battery::from_more_info("RawBattPct:89"), None);
+    }
+
+    #[test]
+    fn test_battery_unknown_charging_state() {
+        let battery = Battery::from_more_info("BattPct:50,BattChg:FULL").unwrap();
+        assert_eq!(battery.charging, ChargingState::Unknown);
     }
 
     #[test]

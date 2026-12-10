@@ -503,19 +503,20 @@ handle_event                       src/event_worker.rs:118
 describes every speaker at once rather than the one that sent it.
 
 `decode_topology_event()` (`src/decoder.rs:355`) returns a `TopologyChanges`
-(`src/decoder.rs:38`) carrying groups, per-speaker `GroupMembership`, `boot_seq` values,
+(`src/decoder.rs:38`) carrying groups, per-speaker `GroupMembership`, `boot_seq` values, each battery speaker's
+`Battery` (parsed from the member's `MoreInfo`, present only when it has `BattPct`),
 current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and each
 main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`).
 
 `apply_topology_changes()` (`src/event_worker.rs:272`) then, under one write lock:
-`clear_groups()`, re-add every group, `set` each `GroupMembership` while recording which
-actually changed, update `boot_seq`, apply IP changes, and replace `home_theaters`. It
+`clear_groups()`, re-add every group, `set` each `GroupMembership` and `Battery` while
+recording which actually changed, update `boot_seq`, apply IP changes, and replace `home_theaters`. It
 releases the store lock before touching `ip_to_speaker` and before emitting, so the two
 `RwLock`s are never held at once in that order.
 
 **Why replace instead of diff**: a topology event is a full snapshot. Rebuilding is
 straightforwardly correct; diffing would risk stale groups surviving a regrouping. The cost of
-correctness is bounded — `GroupMembership` emissions are still gated on real change
+correctness is bounded — `GroupMembership` and `Battery` emissions are still gated on real change
 (`src/event_worker.rs:373`), so rebuilding does not spam the consumer.
 
 **Why an empty snapshot is ignored** (`src/event_worker.rs:294`): "replace" is only correct
@@ -1534,6 +1535,8 @@ should depend on `sonos-sdk`.
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
 | `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): call `CurrentTrack::new()` and assign fields, or `Position::new(position_ms, duration_ms)` |
 | `Scope` | Internal | `#[non_exhaustive]` since 0.15, so a household-wide scope can be added; a downstream `match` needs a wildcard arm |
+| `Battery`, `ChargingState` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `Battery::new(level, charging, temperature_c)` or `Battery::from_more_info`; a `match` on `ChargingState` needs a wildcard arm |
+| `TopologyChanges` | Internal | `#[non_exhaustive]` since 0.15: each newly exposed topology attribute adds a field. Only `decode_topology_event` builds one outside this crate |
 | `decoder::*` | Internal | Grows with each new service |
 
 ### 13.2 Breaking Changes

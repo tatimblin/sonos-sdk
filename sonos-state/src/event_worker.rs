@@ -18,7 +18,7 @@ use crate::decoder::{decode_event, decode_topology_event, PropertyChange, Topolo
 use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
-use crate::property::{GroupMembership, Position, Property, Scope, SleepTimer};
+use crate::property::{Position, Property, Scope, SleepTimer};
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource,
     PolledSubscriptions, RefreshFn, StateStore, WatchCounts, WriteStamp,
@@ -479,9 +479,9 @@ fn refresh_targets(
 /// This function:
 /// 1. Clears existing groups from the store
 /// 2. Adds new groups from the TopologyChanges
-/// 3. Updates GroupMembership for each speaker
+/// 3. Updates GroupMembership and Battery for each speaker
 /// 4. Updates boot_seq, speaker IPs, and home theaters
-/// 5. Emits change events for watched GroupMembership properties
+/// 5. Emits change events for watched GroupMembership and Battery properties
 ///
 /// A topology event with no groups is treated as a *partial* event and ignored,
 /// not as "the household has no groups" — see the early return below.
@@ -526,7 +526,7 @@ fn apply_topology_changes(
     }
 
     // Apply all changes within a single write lock
-    let (membership_changes, ip_updates) = {
+    let (speaker_writes, ip_updates) = {
         let mut store = store.write();
 
         // 1. Clear existing groups, keeping the cached properties (volume, mute)
@@ -550,14 +550,23 @@ fn apply_topology_changes(
             store.group_props.insert(group_id, props);
         }
 
-        // 3. Update GroupMembership for each speaker and track which ones
-        //    changed. The membership value is kept alongside the flag because
-        //    the change event now carries it, and re-reading it afterwards would
-        //    race a subsequent topology event.
-        let mut changed_memberships = Vec::new();
+        // 3. Update GroupMembership and Battery for each speaker and track
+        //    which ones changed. The value is kept alongside the flag because
+        //    the change event carries it, and re-reading it afterwards would
+        //    race a subsequent topology event. Every snapshot repeats both, so
+        //    most of these writes are no-ops that emit nothing.
+        let mut speaker_writes = Vec::new();
         for (speaker_id, membership) in changes.memberships {
             let outcome = store.set(&speaker_id, membership.clone(), stamp);
-            changed_memberships.push((speaker_id, outcome, membership));
+            speaker_writes.push((
+                speaker_id,
+                outcome,
+                PropertyChange::GroupMembership(membership),
+            ));
+        }
+        for (speaker_id, battery) in changes.batteries {
+            let outcome = store.set(&speaker_id, battery.clone(), stamp);
+            speaker_writes.push((speaker_id, outcome, PropertyChange::Battery(battery)));
         }
 
         // 4. Update boot_seq for each speaker
@@ -584,7 +593,7 @@ fn apply_topology_changes(
         // 6. Store each main speaker's satellites
         store.home_theaters = changes.home_theaters.into_iter().collect();
 
-        (changed_memberships, changed_ips)
+        (speaker_writes, changed_ips)
     };
 
     // Update ip_to_speaker reverse map (outside store lock)
@@ -599,17 +608,14 @@ fn apply_topology_changes(
     // Emit change events for watched properties (outside write locks)
     let watched_set = watched.read();
 
-    for (speaker_id, outcome, membership) in membership_changes {
-        if outcome.changed() && is_pair_watched(&watched_set, &speaker_id, GroupMembership::KEY) {
+    for (speaker_id, outcome, change) in speaker_writes {
+        if outcome.changed() && is_pair_watched(&watched_set, &speaker_id, change.key()) {
             tracing::debug!(
-                "GroupMembership changed for {}, emitting event",
+                "{} changed for {}, emitting event",
+                change.key(),
                 speaker_id.as_str()
             );
-            fanout.send(ChangeEvent::new(
-                speaker_id,
-                PropertyChange::GroupMembership(membership),
-                stamp,
-            ));
+            fanout.send(ChangeEvent::new(speaker_id, change, stamp));
         }
     }
 }
@@ -710,7 +716,7 @@ mod tests {
     use super::*;
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
-    use crate::property::{GroupInfo, Property, Volume};
+    use crate::property::{Battery, ChargingState, GroupInfo, GroupMembership, Property, Volume};
     use crate::state::retain_direct_watch;
     use sonos_api::Service;
 
@@ -939,6 +945,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -984,6 +991,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters,
+            batteries: vec![],
         };
 
         let apply = |changes| {
@@ -1048,6 +1056,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1121,6 +1130,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1141,6 +1151,60 @@ mod tests {
 
         // No more events (speaker2 is not watched)
         assert!(iter.try_recv().is_none());
+    }
+
+    #[test]
+    fn test_apply_topology_changes_stores_battery_and_emits_on_change() {
+        let store = Arc::new(RwLock::new(StateStore::new()));
+        let watched = Arc::new(RwLock::new(WatchCounts::new()));
+        let fanout = Arc::new(EventFanout::new());
+        let iter = ChangeIterator::new(&fanout);
+        let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
+
+        let roam = SpeakerId::new("RINCON_111");
+        store
+            .write()
+            .add_speaker(make_speaker_info("RINCON_111", "Office", "192.168.1.101"));
+        retain_direct_watch(&watched, &roam, Battery::KEY);
+
+        let group_id = GroupId::new("RINCON_111:1");
+        let apply = |battery: Battery| {
+            let changes = TopologyChanges {
+                groups: vec![GroupInfo::new(
+                    group_id.clone(),
+                    roam.clone(),
+                    vec![roam.clone()],
+                )],
+                memberships: vec![],
+                boot_seqs: vec![],
+                speaker_ips: vec![],
+                home_theaters: vec![],
+                batteries: vec![(roam.clone(), battery)],
+            };
+            apply_topology_changes(
+                &store,
+                &watched,
+                &fanout,
+                &ip_to_speaker,
+                changes,
+                test_stamp(),
+            );
+        };
+
+        let full = Battery::new(99, ChargingState::Charging, Some(35));
+        apply(full.clone());
+        assert_eq!(store.read().get::<Battery>(&roam), Some(full.clone()));
+        let event = iter.try_recv().unwrap();
+        assert!(matches!(event.change, PropertyChange::Battery(ref b) if *b == full));
+
+        // Sonos re-sends the whole topology for unrelated changes.
+        apply(full);
+        assert!(iter.try_recv().is_none());
+
+        let warmer = Battery::new(99, ChargingState::Charging, Some(36));
+        apply(warmer.clone());
+        let event = iter.try_recv().unwrap();
+        assert!(matches!(event.change, PropertyChange::Battery(ref b) if *b == warmer));
     }
 
     #[test]
@@ -1199,6 +1263,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1259,6 +1324,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1315,6 +1381,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1376,6 +1443,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
         apply_topology_changes(
@@ -1763,6 +1831,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            batteries: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));

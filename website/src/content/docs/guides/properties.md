@@ -21,6 +21,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `crossfade_mode` | `CrossfadeMode(bool)` | `.is_enabled() -> bool` |
 | `sleep_timer` | `SleepTimer` | `.remaining_ms: Option<u64>`, `.is_active()` — a snapshot, see below |
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
+| `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
@@ -33,6 +34,17 @@ a cancel reads as no timer at once, and a set or change makes the SDK fetch the
 remaining time. `remaining_ms` is a snapshot from that fetch and does not count
 down. A timer that runs out sends nothing, so the last snapshot stays until you
 `fetch()` again.
+
+`battery` has a value only on a battery speaker (Roam, Move). On any other
+speaker `get()` stays `None` and `fetch()` returns `Ok(None)`. It arrives with
+topology events, which a speaker does not send just because its charge moved,
+so a watched level can be minutes old.
+
+```rust
+if let Some(battery) = speaker.battery.fetch()? {
+    println!("{}% {:?}", battery.level, battery.charging);
+}
+```
 
 ## Group properties
 

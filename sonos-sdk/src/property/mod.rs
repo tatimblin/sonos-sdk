@@ -16,9 +16,10 @@ pub use handles::{DiagnosticsHandle, WatchHandle, WatchMode};
 
 // Re-export type aliases for all property handles
 pub use handles::{
-    AudioDelayHandle, BassHandle, CrossfadeModeHandle, CurrentTrackHandle, GroupMembershipHandle,
-    GroupMuteHandle, GroupVolumeChangeableHandle, GroupVolumeHandle, LoudnessHandle,
-    MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
-    PositionHandle, SleepTimerHandle, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
-    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TrebleHandle, VolumeHandle,
+    AudioDelayHandle, BassHandle, BatteryHandle, CrossfadeModeHandle, CurrentTrackHandle,
+    GroupMembershipHandle, GroupMuteHandle, GroupVolumeChangeableHandle, GroupVolumeHandle,
+    LoudnessHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle,
+    PlaybackStateHandle, PositionHandle, SleepTimerHandle, SpeechEnhancementHandle,
+    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
+    SurroundModeHandle, TrebleHandle, VolumeHandle,
 };
