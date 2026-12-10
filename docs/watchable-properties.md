@@ -42,6 +42,8 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `StatusLight` | `status_light` | DeviceProperties | `speaker.status_light` | yes (`GetLEDState`) | yes (fetched after every DeviceProperties event) |
 | `ButtonLock` | `button_lock` | DeviceProperties | `speaker.button_lock` | yes (`GetButtonLockState`) | yes (fetched after every DeviceProperties event) |
 | `MicEnabled` | `mic_enabled` | DeviceProperties | `speaker.mic_enabled` | **no** | yes |
+| `OpticalConnected` | `optical_connected` | HTControl | `speaker.optical_connected` (`Option`) | **no** | yes |
+| `IrRepeater` | `ir_repeater` | HTControl | `speaker.ir_repeater` (`Option`) | yes (`GetIRRepeaterState`) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
@@ -71,6 +73,14 @@ These rows are the exceptions worth knowing:
   Connect:Amp does not), so on a speaker without one `get()` stays `None`, not `false`.
   The topology's `MicEnabled` attribute is not used: it says `0` for every speaker, with a
   microphone or without.
+- **`OpticalConnected` and `IrRepeater` exist only on a home-theater speaker.** HTControl is
+  served by soundbars (Playbar, Playbase, Beam, Arc, Ray) and the Amp; every other speaker
+  answers its SUBSCRIBE with 503. So `speaker.optical_connected` and `speaker.ir_repeater`
+  are `Option`s, `None` on any other model, and there is nothing to watch there.
+  `OpticalConnected` (`TOSLinkConnected`) has no `fetch()`: no action returns it, so the
+  first HTControl NOTIFY after `watch()` fills it and polling leaves it `None`. It reports
+  the optical input only; a TV on an HDMI input leaves it `false`. `IrRepeater` is evented
+  and fetchable (`GetIRRepeaterState`). Both are read-only for now.
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
   or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero

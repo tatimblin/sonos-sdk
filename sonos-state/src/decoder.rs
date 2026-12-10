@@ -7,6 +7,7 @@ use serde::Deserialize;
 use sonos_api::services::av_transport::state::AVTransportState;
 use sonos_api::services::device_properties::state::DevicePropertiesState;
 use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
+use sonos_api::services::ht_control::state::HTControlState;
 use sonos_api::services::rendering_control::state::RenderingControlState;
 use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
 use sonos_api::Service;
@@ -19,11 +20,11 @@ use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
     Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
-    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
-    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
-    PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater,
+    Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position, QueuePosition, RoomName,
+    SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -125,6 +126,8 @@ pub enum PropertyChange {
     ButtonLock(ButtonLock),
     MicEnabled(MicEnabled),
     Alarms(Alarms),
+    OpticalConnected(OpticalConnected),
+    IrRepeater(IrRepeater),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -188,6 +191,8 @@ impl PropertyChange {
             // System-scoped: the store keeps one household copy, whichever
             // speaker reported it.
             PropertyChange::Alarms(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::OpticalConnected(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::IrRepeater(v) => store.set(speaker_id, *v, stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -270,6 +275,8 @@ impl PropertyChange {
             PropertyChange::ButtonLock(_) => ButtonLock::KEY,
             PropertyChange::MicEnabled(_) => MicEnabled::KEY,
             PropertyChange::Alarms(_) => Alarms::KEY,
+            PropertyChange::OpticalConnected(_) => OpticalConnected::KEY,
+            PropertyChange::IrRepeater(_) => IrRepeater::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -317,6 +324,8 @@ impl PropertyChange {
             PropertyChange::ButtonLock(_) => ButtonLock::SCOPE,
             PropertyChange::MicEnabled(_) => MicEnabled::SCOPE,
             PropertyChange::Alarms(_) => Alarms::SCOPE,
+            PropertyChange::OpticalConnected(_) => OpticalConnected::SCOPE,
+            PropertyChange::IrRepeater(_) => IrRepeater::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -364,6 +373,8 @@ impl PropertyChange {
             PropertyChange::ButtonLock(_) => ButtonLock::SERVICE,
             PropertyChange::MicEnabled(_) => MicEnabled::SERVICE,
             PropertyChange::Alarms(_) => Alarms::SERVICE,
+            PropertyChange::OpticalConnected(_) => OpticalConnected::SERVICE,
+            PropertyChange::IrRepeater(_) => IrRepeater::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -387,6 +398,7 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // The alarm list is not evented: its version moving makes a watched
         // list stale, and the event worker asks for it to be fetched.
         EventData::AlarmClock(_) => vec![],
+        EventData::HTControl(ht) => decode_ht_control(ht),
         // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
         // a new service here. Give it an arm above; until then its events decode to
         // nothing.
@@ -681,6 +693,27 @@ fn decode_device_properties(event: &DevicePropertiesState) -> Vec<PropertyChange
 
     if let Some(enabled) = event.mic_enabled {
         changes.push(PropertyChange::MicEnabled(MicEnabled(enabled)));
+    }
+
+    changes
+}
+
+/// Decode HTControl event data
+///
+/// Every NOTIFY carries both variables, so an unchanged one repeats and the
+/// store's dedup keeps it from emitting again. A poll carries only the IR
+/// repeater: no action returns `TOSLinkConnected`.
+fn decode_ht_control(event: &HTControlState) -> Vec<PropertyChange> {
+    let mut changes = vec![];
+
+    if let Some(connected) = event.toslink_connected {
+        changes.push(PropertyChange::OpticalConnected(OpticalConnected(
+            connected,
+        )));
+    }
+
+    if let Some(mode) = event.ir_repeater_state.as_deref() {
+        changes.push(PropertyChange::IrRepeater(IrRepeater::from_value(mode)));
     }
 
     changes
@@ -1354,6 +1387,28 @@ mod tests {
         let mut notified = DevicePropertiesState::default();
         notified.zone_name = Some("Basement".to_string());
         assert!(decode_device_properties(&notified).is_empty());
+    }
+
+    #[test]
+    fn test_decode_ht_control_notify_and_poll() {
+        let mut notified = HTControlState::default();
+        notified.toslink_connected = Some(true);
+        notified.ir_repeater_state = Some("Disabled".to_string());
+        assert!(matches!(
+            decode_ht_control(&notified)[..],
+            [
+                PropertyChange::OpticalConnected(OpticalConnected(true)),
+                PropertyChange::IrRepeater(IrRepeater::Disabled)
+            ]
+        ));
+
+        // A poll has no TOSLinkConnected.
+        let mut polled = HTControlState::default();
+        polled.ir_repeater_state = Some("Off".to_string());
+        assert!(matches!(
+            decode_ht_control(&polled)[..],
+            [PropertyChange::IrRepeater(IrRepeater::Off)]
+        ));
     }
 
     #[test]

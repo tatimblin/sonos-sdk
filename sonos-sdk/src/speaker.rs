@@ -77,11 +77,11 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
     CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
-    HeightChannelLevelHandle, LoudnessHandle, MediaSourceHandle, MicEnabledHandle,
-    MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle, OutputFixedHandle,
-    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, QueuePositionHandle,
-    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
-    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
+    HeightChannelLevelHandle, IrRepeaterHandle, LoudnessHandle, MediaSourceHandle,
+    MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle,
+    OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle,
+    PropertyHandle, QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle,
+    SpeakerContext, SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
     SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
     TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
@@ -283,6 +283,20 @@ pub struct Speaker {
     /// without a microphone never sends it, so `get()` stays `None` there
     pub mic_enabled: MicEnabledHandle,
 
+    // ========================================================================
+    // HTControl (home-theater speakers only)
+    // ========================================================================
+    //
+    // `None` on a speaker that is not a soundbar or an Amp: those refuse the
+    // HTControl subscription and its actions, so there is nothing to watch.
+    /// Whether an optical (TOSLINK) cable is plugged into the optical input.
+    /// Read-only. No action returns it, so it has no `fetch()`: `watch()` it
+    /// and the subscription's first NOTIFY fills it. A TV on an HDMI input
+    /// leaves it `false`
+    pub optical_connected: Option<OpticalConnectedHandle>,
+    /// IR repeater mode (on, off or disabled). Read-only
+    pub ir_repeater: Option<IrRepeaterHandle>,
+
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
 }
@@ -301,6 +315,7 @@ impl Speaker {
         api_client: SonosClient,
     ) -> Self {
         let context = SpeakerContext::new(id.clone(), ip, state_manager, api_client);
+        let ht_control = serves_ht_control(&model_name);
 
         Self {
             id,
@@ -347,6 +362,9 @@ impl Speaker {
             status_light: PropertyHandle::new(Arc::clone(&context)),
             button_lock: PropertyHandle::new(Arc::clone(&context)),
             mic_enabled: PropertyHandle::new(Arc::clone(&context)),
+            // HTControl properties
+            optical_connected: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
+            ir_repeater: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
             // Internal
             context,
         }
@@ -884,6 +902,18 @@ impl Speaker {
     }
 }
 
+/// Whether a speaker of this model serves HTControl: the soundbars and the
+/// Amp. Every other speaker answers the HTControl SUBSCRIBE with 503 and its
+/// actions with HTTP 500, so it gets no HTControl handles. An unknown model
+/// counts as not serving it: a missing handle costs less than a subscription
+/// the speaker refuses forever.
+fn serves_ht_control(model_name: &str) -> bool {
+    let model = model_name.trim().to_ascii_lowercase();
+    let model = model.strip_prefix("sonos ").unwrap_or(&model);
+    let family = model.split_whitespace().next().unwrap_or_default();
+    matches!(family, "playbar" | "playbase" | "beam" | "arc" | "ray") || model == "amp"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1015,6 +1045,48 @@ mod tests {
             Some(ValidPlayModes::from_upnp(""))
         );
         assert!(speaker.check_play_mode(PlayMode::Shuffle).is_ok());
+    }
+
+    /// Model names as the device descriptions give them.
+    #[test]
+    fn test_only_soundbars_and_the_amp_serve_ht_control() {
+        for model in [
+            "Sonos Playbar",
+            "Sonos Playbase",
+            "Sonos Beam",
+            "Sonos Arc Ultra",
+            "Sonos Ray",
+            "Sonos Amp",
+        ] {
+            assert!(serves_ht_control(model), "{model}");
+        }
+        for model in [
+            "Sonos Connect:Amp",
+            "Sonos Roam 2",
+            "Sonos One",
+            "Sonos Port",
+            "",
+        ] {
+            assert!(!serves_ht_control(model), "{model}");
+        }
+    }
+
+    #[test]
+    fn test_ht_control_handles_only_on_a_home_theater_speaker() {
+        let one = create_test_speaker();
+        assert!(one.optical_connected.is_none());
+        assert!(one.ir_repeater.is_none());
+
+        let playbar = Speaker::new(
+            one.id.clone(),
+            one.name.clone(),
+            one.ip,
+            "Sonos Playbar".to_string(),
+            Arc::clone(&one.context.state_manager),
+            SonosClient::new(),
+        );
+        assert!(playbar.optical_connected.is_some());
+        assert!(playbar.ir_repeater.is_some());
     }
 
     #[test]

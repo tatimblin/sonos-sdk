@@ -83,6 +83,13 @@
 //!   restores and reads back the original level
 //! - Needs a soundbar, found the same way as `test_home_theater_settings`
 //!
+//! ### test_ht_control
+//! **Purpose:** Validates the HTControl handles, read-only
+//! - Only soundbars and the Amp have `optical_connected` / `ir_repeater`
+//! - Fetches the soundbar's IR repeater mode, watches both, and waits for the
+//!   first NOTIFY to fill `optical_connected` and agree with the fetch
+//! - Needs a soundbar, found the same way as `test_home_theater_settings`
+//!
 //! ## Error Handling
 //!
 //! Tests fail loudly when requirements aren't met:
@@ -766,5 +773,57 @@ fn test_height_channel_level() -> Result<(), Box<dyn std::error::Error>> {
         "height channel level not restored"
     );
     assert!(evented, "the change never arrived as an event");
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_ht_control() -> Result<(), Box<dyn std::error::Error>> {
+    let system = require_real_speakers()?;
+
+    // Only soundbars and the Amp get HTControl handles; the others refuse
+    // the service, so they must not be offered a watch.
+    for speaker in system.speakers() {
+        println!(
+            "  {} ({}): HTControl handles {}",
+            speaker.name,
+            speaker.model_name,
+            speaker.optical_connected.is_some()
+        );
+        assert_eq!(
+            speaker.optical_connected.is_some(),
+            speaker.ir_repeater.is_some()
+        );
+    }
+
+    let bar = find_home_theater(&system)?;
+    let (Some(optical), Some(ir_repeater)) = (&bar.optical_connected, &bar.ir_repeater) else {
+        return Err(format!("{} ({}) has no HTControl handles", bar.name, bar.model_name).into());
+    };
+
+    // Read-only: the subscription's first NOTIFY carries both variables.
+    let iter = system.iter();
+    let _optical = optical.watch()?;
+    let _ir = ir_repeater.watch()?;
+    let optical_evented = await_event(&iter, &bar.id, "optical_connected", |c| {
+        matches!(c, PropertyChange::OpticalConnected(_))
+    });
+    let ir_evented = await_event(&iter, &bar.id, "ir_repeater", |c| {
+        matches!(c, PropertyChange::IrRepeater(_))
+    });
+    let notified = ir_repeater.get();
+    let fetched = ir_repeater.fetch()?;
+    println!(
+        "{} • {}: optical {:?}, IR repeater {notified:?} (fetched {fetched:?})",
+        bar.name,
+        bar.model_name,
+        optical.get()
+    );
+    assert!(
+        optical_evented,
+        "TOSLinkConnected never arrived as an event"
+    );
+    assert!(ir_evented, "IRRepeaterState never arrived as an event");
+    assert_eq!(notified, Some(fetched), "event and fetch disagree");
     Ok(())
 }
