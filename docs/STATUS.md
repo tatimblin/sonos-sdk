@@ -79,6 +79,7 @@ Services that are started but have gaps across layers.
 - [x] AVTransport polling: add `GetPositionInfo` call for position/track data
 - [x] AVTransport events: sleep timer follows `SleepTimerGeneration` (fetched on change; polled too)
 - [x] RenderingControl: `balance` from the `LF`/`RF` channel volumes (evented and polled; the dead `<Balance>` field is gone)
+- [x] RenderingControl: `output_fixed` from `OutputFixed` (evented; fetched and polled with the new `GetOutputFixed`). Read-only: the SDK has no `SetOutputFixed`
 - [x] AVTransport events: `transport_actions` from `CurrentTransportActions` (evented; polled with `GetCurrentTransportActions`)
 - [x] AVTransport events: `valid_play_modes` from `CurrentValidPlayModes` (event-only: no action returns it). While watched and delivered by NOTIFY, `set_play_mode` refuses a mode it leaves out instead of the Spotify Connect silent no-op
 

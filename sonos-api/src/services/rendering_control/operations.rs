@@ -10,6 +10,7 @@
 //! - `get_bass` / `set_bass` - Get/set bass level (-10 to +10)
 //! - `get_treble` / `set_treble` - Get/set treble level (-10 to +10)
 //! - `get_loudness` / `set_loudness` - Get/set loudness compensation
+//! - `get_output_fixed` - Whether the line-out is fixed (volume changes ignored)
 //! - `get_eq` / `set_eq` - Get/set a home theater setting ([`EqType`]): sub and
 //!   surround levels, night mode, speech enhancement, audio delay
 
@@ -397,6 +398,53 @@ impl Validate for SetLoudnessOperationRequest {
 }
 
 pub use set_loudness_operation as set_loudness;
+
+// =============================================================================
+// GET OUTPUT FIXED
+// =============================================================================
+
+// Manual implementation for bool "0"/"1" parsing (same reason as GetMute).
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct GetOutputFixedOperationRequest {
+    pub instance_id: u32,
+}
+
+#[derive(serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct GetOutputFixedResponse {
+    /// `true` when the line-out is fixed: the speaker ignores volume changes
+    /// and leaves volume to the amplifier it feeds.
+    pub current_fixed: bool,
+}
+
+pub struct GetOutputFixedOperation;
+
+impl crate::operation::UPnPOperation for GetOutputFixedOperation {
+    type Request = GetOutputFixedOperationRequest;
+    type Response = GetOutputFixedResponse;
+
+    const SERVICE: crate::service::Service = crate::service::Service::RenderingControl;
+    const ACTION: &'static str = "GetOutputFixed";
+
+    fn build_payload(request: &Self::Request) -> Result<String, crate::operation::ValidationError> {
+        request.validate(crate::operation::ValidationLevel::Basic)?;
+        Ok(format!("<InstanceID>{}</InstanceID>", request.instance_id))
+    }
+
+    fn parse_response(xml: &str) -> Result<Self::Response, crate::error::ApiError> {
+        Ok(GetOutputFixedResponse {
+            current_fixed: parse_sonos_bool(xml, "CurrentFixed"),
+        })
+    }
+}
+
+pub fn get_output_fixed_operation() -> crate::operation::OperationBuilder<GetOutputFixedOperation> {
+    let request = GetOutputFixedOperationRequest { instance_id: 0 };
+    crate::operation::OperationBuilder::new(request)
+}
+
+impl Validate for GetOutputFixedOperationRequest {}
+
+pub use get_output_fixed_operation as get_output_fixed;
 
 // =============================================================================
 // GET / SET EQ (home theater settings)
@@ -1042,6 +1090,28 @@ mod tests {
             channel: "Invalid".to_string(),
         };
         assert!(request.validate_basic().is_err());
+    }
+
+    #[test]
+    fn test_get_output_fixed_payload() {
+        let op = get_output_fixed_operation().build().unwrap();
+        let payload = GetOutputFixedOperation::build_payload(op.request()).unwrap();
+        assert_eq!(payload, "<InstanceID>0</InstanceID>");
+    }
+
+    /// The response element is `CurrentFixed`, as a Playbar answered live.
+    #[test]
+    fn test_get_output_fixed_parse_response() {
+        let fixed = |val: &str| {
+            let xml = format!(
+                "<u:GetOutputFixedResponse><CurrentFixed>{val}</CurrentFixed></u:GetOutputFixedResponse>"
+            );
+            GetOutputFixedOperation::parse_response(&xml)
+                .unwrap()
+                .current_fixed
+        };
+        assert!(fixed("1"));
+        assert!(!fixed("0"));
     }
 
     #[test]

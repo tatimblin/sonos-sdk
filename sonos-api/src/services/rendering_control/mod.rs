@@ -13,6 +13,7 @@
 //! | `get_bass` / `set_bass` | Get/set bass level (-10 to +10) |
 //! | `get_treble` / `set_treble` | Get/set treble level (-10 to +10) |
 //! | `get_loudness` / `set_loudness` | Get/set loudness compensation |
+//! | `get_output_fixed` | Whether the line-out is fixed (volume changes ignored) |
 //!
 //! # Examples
 //! ```rust,ignore

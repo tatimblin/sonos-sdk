@@ -23,6 +23,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `Treble` | `treble` | RenderingControl | `speaker.treble` | yes (`GetTreble`) | yes |
 | `Loudness` | `loudness` | RenderingControl | `speaker.loudness` | yes (`GetLoudness`) | yes |
 | `Balance` | `balance` | RenderingControl | `speaker.balance` | yes (`GetVolume` on `LF` and `RF`) | yes |
+| `OutputFixed` | `output_fixed` | RenderingControl | `speaker.output_fixed` | yes (`GetOutputFixed`) | yes |
 | `PlaybackState` | `playback_state` | AVTransport | `speaker.playback_state` | yes (`GetTransportInfo`) | yes |
 | `Position` | `position` | AVTransport | `speaker.position` | yes (`GetPositionInfo`) | yes |
 | `CurrentTrack` | `current_track` | AVTransport | `speaker.current_track` | yes (`GetPositionInfo`) | yes |
@@ -39,7 +40,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
 | `Topology` | `topology` | ZoneGroupTopology | `SonosSystem` | — | **no** |
 
-Four rows are the exceptions worth knowing:
+These rows are the exceptions worth knowing:
 
 - **`GroupVolumeChangeable` has no `fetch()`.** GroupRenderingControl exposes no
   `GetGroupVolumeChangeable`, so the property implements none of the fetch traits. `get()`
@@ -68,6 +69,12 @@ Four rows are the exceptions worth knowing:
   every volume NOTIFY and keeps apart from it. Centred is 100/100; the app's slider
   lowers the far side, so `left: 0, right: 100` is panned fully right
   (`position()` 100). There is no `<Balance>` state variable.
+- **`OutputFixed` is read-only.** While `true` the line-out runs at full level and the
+  speaker ignores volume changes. Only line-out devices (Connect, Port) can turn it on; a
+  Connect:Amp, Amp, Roam 2 and Playbar each answered `GetSupportsOutputFixed` with `0`
+  and reported `false`. Satellites answer `GetOutputFixed`
+  with error 803. The SDK does not wrap `SetOutputFixed`: switching it on sends full-level
+  audio to whatever amplifier is connected.
 - **`Topology` emits no change events.** It is the one property whose `to_change()` is not
   overridden, because it is written wholesale by `initialize()` rather than per property.
   It updates the store but cannot ride in a `ChangeEvent`, so it is not watchable.

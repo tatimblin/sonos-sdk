@@ -980,9 +980,9 @@ use sonos_api::services::{
     rendering_control::{
         self, EqType, GetBassOperation, GetBassResponse, GetEQOperation, GetEQResponse,
         GetLoudnessOperation, GetLoudnessResponse, GetMuteOperation, GetMuteResponse,
-        GetTrebleOperation, GetTrebleResponse, GetVolumeOperation, GetVolumeResponse,
-        SetBassOperation, SetEQOperation, SetLoudnessOperation, SetMuteOperation,
-        SetTrebleOperation, SetVolumeOperation,
+        GetOutputFixedOperation, GetOutputFixedResponse, GetTrebleOperation, GetTrebleResponse,
+        GetVolumeOperation, GetVolumeResponse, SetBassOperation, SetEQOperation,
+        SetLoudnessOperation, SetMuteOperation, SetTrebleOperation, SetVolumeOperation,
     },
     zone_group_topology::{
         self, GetZoneGroupStateOperation, GetZoneGroupStateResponse, ZoneGroupInfo,
@@ -991,8 +991,8 @@ use sonos_api::services::{
 use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
-    PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement, SubEnabled,
-    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
     ValidPlayModes, Volume,
 };
 
@@ -1106,6 +1106,20 @@ impl Fetchable for Loudness {
 
     fn from_response(response: GetLoudnessResponse) -> Self {
         Loudness::new(response.current_loudness)
+    }
+}
+
+impl Fetchable for OutputFixed {
+    type Operation = GetOutputFixedOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        rendering_control::get_output_fixed_operation()
+            .build()
+            .map_err(|e| build_error("GetOutputFixed", e))
+    }
+
+    fn from_response(response: GetOutputFixedResponse) -> Self {
+        OutputFixed::new(response.current_fixed)
     }
 }
 
@@ -1470,6 +1484,9 @@ pub type TrebleHandle = PropertyHandle<Treble>;
 
 /// Handle for loudness compensation setting
 pub type LoudnessHandle = PropertyHandle<Loudness>;
+
+/// Handle for whether the line-out is fixed (volume changes ignored). Read-only
+pub type OutputFixedHandle = PropertyHandle<OutputFixed>;
 
 /// Handle for left/right balance (the LF and RF channel volumes)
 pub type BalanceHandle = PropertyHandle<Balance>;
@@ -2559,6 +2576,7 @@ mod tests {
         assert_fetchable::<Bass>();
         assert_fetchable::<Treble>();
         assert_fetchable::<Loudness>();
+        assert_fetchable::<OutputFixed>();
         assert_fetchable::<CurrentTrack>();
         assert_fetchable::<PlayMode>();
         assert_fetchable::<CrossfadeMode>();

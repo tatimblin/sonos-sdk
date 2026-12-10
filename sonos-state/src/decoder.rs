@@ -19,8 +19,8 @@ use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, Speake
 use crate::property::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
-    PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement, SubEnabled,
-    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
     ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
@@ -86,6 +86,7 @@ pub enum PropertyChange {
     Bass(Bass),
     Treble(Treble),
     Loudness(Loudness),
+    OutputFixed(OutputFixed),
     Balance(Balance),
     SubEnabled(SubEnabled),
     SubLevel(SubLevel),
@@ -137,6 +138,7 @@ impl PropertyChange {
             PropertyChange::Bass(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Treble(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Loudness(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::OutputFixed(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::Balance(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SubEnabled(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SubLevel(v) => store.set(speaker_id, *v, stamp),
@@ -209,6 +211,7 @@ impl PropertyChange {
             PropertyChange::Bass(_) => Bass::KEY,
             PropertyChange::Treble(_) => Treble::KEY,
             PropertyChange::Loudness(_) => Loudness::KEY,
+            PropertyChange::OutputFixed(_) => OutputFixed::KEY,
             PropertyChange::Balance(_) => Balance::KEY,
             PropertyChange::SubEnabled(_) => SubEnabled::KEY,
             PropertyChange::SubLevel(_) => SubLevel::KEY,
@@ -246,6 +249,7 @@ impl PropertyChange {
             PropertyChange::Bass(_) => Bass::SCOPE,
             PropertyChange::Treble(_) => Treble::SCOPE,
             PropertyChange::Loudness(_) => Loudness::SCOPE,
+            PropertyChange::OutputFixed(_) => OutputFixed::SCOPE,
             PropertyChange::Balance(_) => Balance::SCOPE,
             PropertyChange::SubEnabled(_) => SubEnabled::SCOPE,
             PropertyChange::SubLevel(_) => SubLevel::SCOPE,
@@ -283,6 +287,7 @@ impl PropertyChange {
             PropertyChange::Bass(_) => Bass::SERVICE,
             PropertyChange::Treble(_) => Treble::SERVICE,
             PropertyChange::Loudness(_) => Loudness::SERVICE,
+            PropertyChange::OutputFixed(_) => OutputFixed::SERVICE,
             PropertyChange::Balance(_) => Balance::SERVICE,
             PropertyChange::SubEnabled(_) => SubEnabled::SERVICE,
             PropertyChange::SubLevel(_) => SubLevel::SERVICE,
@@ -371,6 +376,12 @@ fn decode_rendering_control(event: &RenderingControlState) -> Vec<PropertyChange
     if let Some(loudness_str) = &event.loudness {
         let loudness = loudness_str == "1" || loudness_str.eq_ignore_ascii_case("true");
         changes.push(PropertyChange::Loudness(Loudness(loudness)));
+    }
+
+    // OutputFixed
+    if let Some(fixed_str) = &event.output_fixed {
+        let fixed = fixed_str.trim() == "1" || fixed_str.trim().eq_ignore_ascii_case("true");
+        changes.push(PropertyChange::OutputFixed(OutputFixed(fixed)));
     }
 
     // Balance: Sonos sends LF and RF together in every volume NOTIFY. A lone
@@ -1180,6 +1191,23 @@ mod tests {
         } else {
             panic!("Expected Mute change");
         }
+    }
+
+    #[test]
+    fn test_decode_rendering_control_output_fixed() {
+        let decode = |val: &str| {
+            let mut event = RenderingControlState::default();
+            event.output_fixed = Some(val.to_string());
+            decode_rendering_control(&event)
+        };
+        assert!(matches!(
+            decode("1")[..],
+            [PropertyChange::OutputFixed(OutputFixed(true))]
+        ));
+        assert!(matches!(
+            decode("0")[..],
+            [PropertyChange::OutputFixed(OutputFixed(false))]
+        ));
     }
 
     #[test]

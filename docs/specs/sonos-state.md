@@ -891,7 +891,7 @@ The cache always updates; the channel only fires for `(speaker_id, property_key)
 
 #### Why
 
-A speaker emits `RenderingControl` events for volume, mute, bass, treble, loudness and balance
+A speaker emits `RenderingControl` events for volume, mute, bass, treble, loudness, balance and output-fixed
 together. An application watching only volume should not be woken four extra times. Gating on
 the watched set means the cache stays warm for `get()` while the notification channel stays
 quiet.

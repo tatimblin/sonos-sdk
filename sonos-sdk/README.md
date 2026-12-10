@@ -199,6 +199,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `treble` | `Treble` (i8) | Treble EQ (-10 to +10) |
 | `loudness` | `Loudness` (bool) | Loudness compensation |
 | `balance` | `Balance` (`left`, `right`: u8) | Left/right channel volumes, 100/100 when centred; `.position()` gives -100..=100 |
+| `output_fixed` | `OutputFixed` (bool) | Line-out fixed (Connect, Port): volume changes are ignored. Read-only |
 
 ### Playback (AVTransport)
 | Property | Type | Description |

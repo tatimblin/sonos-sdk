@@ -77,11 +77,11 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
     CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle,
-    MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
-    PositionHandle, PropertyHandle, RoomNameHandle, SleepTimerHandle, SpeakerContext,
-    SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
-    ValidPlayModesHandle, VolumeHandle,
+    MusicSurroundLevelHandle, MuteHandle, NightModeHandle, OutputFixedHandle, PlayModeHandle,
+    PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle, SleepTimerHandle,
+    SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
+    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
+    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -170,6 +170,9 @@ pub struct Speaker {
     pub loudness: LoudnessHandle,
     /// Left/right balance, the LF and RF channel volumes (Master untouched)
     pub balance: BalanceHandle,
+    /// Whether the line-out is fixed: the speaker then ignores volume changes
+    /// and leaves volume to the amplifier it feeds. Read-only
+    pub output_fixed: OutputFixedHandle,
 
     // ========================================================================
     // Home theater settings (RenderingControl GetEQ/SetEQ)
@@ -270,6 +273,7 @@ impl Speaker {
             treble: PropertyHandle::new(Arc::clone(&context)),
             loudness: PropertyHandle::new(Arc::clone(&context)),
             balance: PropertyHandle::new(Arc::clone(&context)),
+            output_fixed: PropertyHandle::new(Arc::clone(&context)),
             // Home theater settings
             sub_enabled: PropertyHandle::new(Arc::clone(&context)),
             sub_level: PropertyHandle::new(Arc::clone(&context)),

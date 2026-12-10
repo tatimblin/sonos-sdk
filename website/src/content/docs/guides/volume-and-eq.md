@@ -67,6 +67,18 @@ println!("L {} R {} (position {})", balance.left, balance.right, balance.positio
 speaker.balance.set(Balance::new(100, 100))?;
 ```
 
+## Fixed line-out
+
+A Connect or Port feeding an external amplifier can fix its line-out at full
+level. The speaker then ignores volume changes and the amplifier sets the
+volume. `output_fixed` reports it, and is read-only:
+
+```rust
+if speaker.output_fixed.fetch()?.is_fixed() {
+    println!("{} has a fixed line-out: set the volume on the amplifier", speaker.name);
+}
+```
+
 ## Read EQ values
 
 ```rust

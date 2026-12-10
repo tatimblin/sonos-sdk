@@ -209,6 +209,7 @@ pub struct Speaker {
     pub treble: TrebleHandle,
     pub loudness: LoudnessHandle,
     pub balance: BalanceHandle,               // LF/RF volumes; concrete fetch()/set()
+    pub output_fixed: OutputFixedHandle,      // read-only: no set()
 
     // AVTransport
     pub playback_state: PlaybackStateHandle,
@@ -1103,6 +1104,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
+| `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |
