@@ -2730,7 +2730,8 @@ impl LineInConnected {
 ///
 /// The gain Sonos applies to the analog source, which the app sets with its
 /// "Line-In Source Level" choice. Every speaker seen reports 1 on both sides by
-/// default. Both values always arrive in the same NOTIFY.
+/// default, and the app offers 1 to 10. Both values always arrive in the same
+/// NOTIFY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineInLevel {
     pub left: i32,

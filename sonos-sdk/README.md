@@ -254,7 +254,7 @@ Only speakers with a line-in jack (Connect, Connect:Amp, Amp, Port, Play:5, Five
 | Property | Type | Description |
 |----------|------|-------------|
 | `line_in_connected` | `LineInConnected` (bool) | A cable is plugged into the line-in jack. Read-only and event-only (no `fetch()`) |
-| `line_in_level` | `LineInLevel` | Line-in input level, `left` and `right` (`i32`). Read-only |
+| `line_in_level` | `LineInLevel` | Line-in input level, `left` and `right` (`i32`, 1 to 10). Settable |
 
 ### Household Properties (AlarmClock, ContentDirectory, ZoneGroupTopology)
 

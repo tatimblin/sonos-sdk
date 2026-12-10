@@ -62,7 +62,7 @@ service-specific and belongs here.
 | `AlarmClock` | `alarm_clock` | Per-network | The household's alarm list; events for its version |
 | `HTControl` | `ht_control` | Per-speaker | IR repeater mode and LED feedback (get and set); events for the optical input and IR repeater. Home-theater speakers only |
 | `ContentDirectory` | `content_directory` | Per-network | `Browse` (paged by `browse_children`) and a DIDL-Lite reader for the queue, favorites and playlists; events for their versions. Not on satellites |
-| `AudioIn` | `audio_in` | Per-speaker | Line-in level; events for the line-in cable and level. Line-in speakers only |
+| `AudioIn` | `audio_in` | Per-speaker | Get and set the line-in level; events for the line-in cable and level. Line-in speakers only |
 | `Queue` | `queue` | Per-coordinator | Events only: the version of each queue (`Q:0` is the one the transport plays). `content_directory::browse_children(.., "Q:0")` reads the tracks. Not on satellites |
 
 Each module also exposes `subscribe()` and `subscribe_with_timeout()` helpers for UPnP eventing,

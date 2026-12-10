@@ -44,7 +44,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `ir_repeater` | `Option` of `IrRepeater` | `On`, `Off`, `Disabled` — soundbars and the Amp only, see below |
 | `led_feedback` | `Option` of `LedFeedback(bool)` | `.is_on() -> bool` — soundbars and the Amp only, not evented, see below |
 | `line_in_connected` | `Option` of `LineInConnected(bool)` | `.is_connected() -> bool` — line-in speakers only, read-only, events only, no `fetch()`, see below |
-| `line_in_level` | `Option` of `LineInLevel` | `.left`, `.right` (`i32`) — line-in speakers only, read-only, see below |
+| `line_in_level` | `Option` of `LineInLevel` | `.left`, `.right` (`i32`) — line-in speakers only, settable (1 to 10), see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
@@ -187,7 +187,8 @@ and the Era 100 and 300 (through the line-in adapter). On any other speaker the
 fields are `None`. `line_in_connected` says whether a cable is plugged in, not
 whether the line-in is playing (that is `PlaybackSource::LineIn`). No action
 returns it, so `watch()` it and the first event fills it. `line_in_level` is the
-input gain the Sonos app sets as the line-in source level.
+input gain the Sonos app sets as the line-in source level, 1 to 10 per channel;
+`set()` refuses any other level before sending anything.
 
 ```rust
 if let Some(cable) = &speaker.line_in_connected {
@@ -198,6 +199,9 @@ if let Some(cable) = &speaker.line_in_connected {
 if let Some(level) = &speaker.line_in_level {
     let level = level.fetch()?;
     println!("line-in level: {} / {}", level.left, level.right);
+}
+if let Some(level) = &speaker.line_in_level {
+    level.set(LineInLevel::new(4, 4))?;
 }
 ```
 
@@ -382,8 +386,8 @@ group.volume.set(GroupVolume::new(40))?;
 group.mute.set(GroupMute::new(false))?;
 ```
 
-`set()` exists on `volume`, `mute`, `bass`, `treble`, `loudness` and `balance` on a
-speaker, and on `volume` and `mute` on a group. Other handles have no `set()`,
+`set()` exists on `volume`, `mute`, `bass`, `treble`, `loudness`, `balance` and
+`line_in_level` on a speaker, and on `volume` and `mute` on a group. Other handles have no `set()`,
 so calling it on one is a compile error, not a runtime failure. Code that is
 generic over properties can bound on `P: Settable` (or `GroupSettable`).
 

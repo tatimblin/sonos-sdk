@@ -1125,7 +1125,7 @@ fn balance_write_order(value: Balance) -> [(&'static str, u8); 2] {
 
 use sonos_api::services::{
     alarm_clock::{self, ListAlarmsOperation, ListAlarmsResponse},
-    audio_in::{self, GetLineInLevelOperation, GetLineInLevelResponse},
+    audio_in::{self, GetLineInLevelOperation, GetLineInLevelResponse, SetLineInLevelOperation},
     av_transport::{
         self, GetCrossfadeModeOperation, GetCrossfadeModeResponse,
         GetCurrentTransportActionsOperation, GetCurrentTransportActionsResponse,
@@ -1600,6 +1600,14 @@ impl Settable for StatusLight {
 
     fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
         Ok(device_properties::set_led_state(self.0).build()?)
+    }
+}
+
+impl Settable for LineInLevel {
+    type Operation = SetLineInLevelOperation;
+
+    fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Ok(audio_in::set_line_in_level(self.left, self.right).build()?)
     }
 }
 
@@ -3496,6 +3504,7 @@ mod tests {
         assert_settable::<ButtonLock>();
         assert_settable::<IrRepeater>();
         assert_settable::<LedFeedback>();
+        assert_settable::<LineInLevel>();
         assert_settable::<SubEnabled>();
         assert_settable::<SubLevel>();
         assert_settable::<SurroundEnabled>();
@@ -3609,6 +3618,40 @@ mod tests {
         assert_eq!(read::<SubLevel>(300), SubLevel(15));
         assert_eq!(read::<AudioDelay>(-1), AudioDelay(0));
         assert_eq!(read::<HeightChannelLevel>(-11), HeightChannelLevel(-10));
+    }
+
+    /// Left goes to the left argument and right to the right one, and a
+    /// value read back from `GetLineInLevel` builds the same write.
+    #[test]
+    fn test_line_in_level_round_trips_through_set_and_get() {
+        let payload = LineInLevel::new(2, 7)
+            .build_set_operation()
+            .unwrap()
+            .build_payload()
+            .unwrap();
+        assert!(payload.ends_with(
+            "<DesiredLeftLineInLevel>2</DesiredLeftLineInLevel>\
+             <DesiredRightLineInLevel>7</DesiredRightLineInLevel>"
+        ));
+
+        let read = LineInLevel::from_response(GetLineInLevelResponse {
+            current_left_line_in_level: 2,
+            current_right_line_in_level: 7,
+        });
+        assert_eq!(read, LineInLevel::new(2, 7));
+    }
+
+    #[test]
+    fn test_line_in_level_set_rejects_out_of_range_values() {
+        let state_manager = create_test_state_manager();
+        let speaker_id = SpeakerId::new("RINCON_TEST123");
+        state_manager.set_property(&speaker_id, LineInLevel::new(1, 1));
+        let level: LineInLevelHandle = PropertyHandle::new(create_test_context(state_manager));
+
+        for bad in [LineInLevel::new(0, 1), LineInLevel::new(1, 11)] {
+            assert!(matches!(level.set(bad), Err(SdkError::ValidationFailed(_))));
+        }
+        assert_eq!(level.get(), Some(LineInLevel::new(1, 1)));
     }
 
     #[test]

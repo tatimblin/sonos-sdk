@@ -346,7 +346,8 @@ pub struct Speaker {
     /// action returns it, so it has no `fetch()`: `watch()` it and the
     /// subscription's first NOTIFY fills it
     pub line_in_connected: Option<LineInConnectedHandle>,
-    /// The line-in input level, left and right. Read-only
+    /// The line-in input level, left and right. `set()` takes 1 to 10 per
+    /// channel and refuses anything else before sending
     pub line_in_level: Option<LineInLevelHandle>,
 
     // Internal context shared with property handles

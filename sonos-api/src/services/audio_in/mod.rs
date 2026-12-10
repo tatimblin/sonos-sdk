@@ -11,6 +11,10 @@
 //! let op = audio_in::get_line_in_level().build()?;
 //! let level = client.execute_enhanced("192.168.1.100", op)?;
 //! println!("{} / {}", level.current_left_line_in_level, level.current_right_line_in_level);
+//!
+//! // Each level must be 1 to 10; anything else fails before a request is sent.
+//! let op = audio_in::set_line_in_level(4, 4).build()?;
+//! client.execute_enhanced("192.168.1.100", op)?;
 //! ```
 //!
 //! # Event Subscriptions

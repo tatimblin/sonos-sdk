@@ -1,6 +1,6 @@
 //! AudioIn service operations
 
-use crate::operation::define_operation_with_response;
+use crate::operation::{define_operation_with_response, define_upnp_operation, ValidationError};
 use crate::Validate;
 
 // =============================================================================
@@ -25,6 +25,59 @@ define_operation_with_response! {
 impl Validate for GetLineInLevelOperationRequest {}
 
 pub use get_line_in_level_operation as get_line_in_level;
+
+// =============================================================================
+// SET LINE IN LEVEL
+// =============================================================================
+
+/// The line-in levels the Sonos app offers ("Line-In Source Level" 1 to 10).
+/// The service description gives no range, so this is the app's.
+pub const LINE_IN_LEVEL_RANGE: std::ops::RangeInclusive<i32> = 1..=10;
+
+define_upnp_operation! {
+    operation: SetLineInLevelOperation,
+    action: "SetLineInLevel",
+    service: AudioIn,
+    request: {
+        desired_left_line_in_level: i32,
+        desired_right_line_in_level: i32,
+    },
+    response: (),
+    payload: |req| {
+        format!(
+            "<InstanceID>{}</InstanceID><DesiredLeftLineInLevel>{}</DesiredLeftLineInLevel><DesiredRightLineInLevel>{}</DesiredRightLineInLevel>",
+            req.instance_id, req.desired_left_line_in_level, req.desired_right_line_in_level
+        )
+    },
+    parse: |_xml| Ok(()),
+}
+
+impl Validate for SetLineInLevelOperationRequest {
+    fn validate_basic(&self) -> Result<(), ValidationError> {
+        for (parameter, level) in [
+            (
+                "desired_left_line_in_level",
+                self.desired_left_line_in_level,
+            ),
+            (
+                "desired_right_line_in_level",
+                self.desired_right_line_in_level,
+            ),
+        ] {
+            if !LINE_IN_LEVEL_RANGE.contains(&level) {
+                return Err(ValidationError::range_error(
+                    parameter,
+                    LINE_IN_LEVEL_RANGE.start(),
+                    LINE_IN_LEVEL_RANGE.end(),
+                    level,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub use set_line_in_level_operation as set_line_in_level;
 
 // =============================================================================
 // SERVICE CONSTANT AND SUBSCRIPTION HELPERS
@@ -74,5 +127,27 @@ mod tests {
         assert_eq!(op.action(), "GetLineInLevel");
         assert_eq!(GetLineInLevelOperation::SERVICE, SERVICE);
         assert_eq!(SERVICE, crate::Service::AudioIn);
+    }
+
+    #[test]
+    fn set_line_in_level_sends_both_channels() {
+        let op = set_line_in_level(2, 10).build().unwrap();
+
+        assert_eq!(op.action(), "SetLineInLevel");
+        assert_eq!(
+            SetLineInLevelOperation::build_payload(op.request()).unwrap(),
+            "<InstanceID>0</InstanceID><DesiredLeftLineInLevel>2</DesiredLeftLineInLevel><DesiredRightLineInLevel>10</DesiredRightLineInLevel>"
+        );
+    }
+
+    #[test]
+    fn set_line_in_level_refuses_a_level_outside_1_to_10() {
+        for (left, right) in [(0, 1), (1, 0), (11, 1), (1, 11)] {
+            assert!(
+                set_line_in_level(left, right).build().is_err(),
+                "{left}/{right} should be refused"
+            );
+        }
+        assert!(set_line_in_level(1, 10).build().is_ok());
     }
 }

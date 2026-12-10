@@ -36,7 +36,7 @@ Sonos devices expose multiple UPnP services, each handling a specific domain:
 | [`alarm_clock`](alarm_clock/) | Household alarms and clock | ListAlarms, CreateAlarm, UpdateAlarm, DestroyAlarm | Alarm-list version (the list itself is not evented) |
 | [`ht_control`](ht_control/) | Home-theater TV input and IR remote (soundbars, Amp) | Get/SetIRRepeaterState, Get/SetLEDFeedbackState | Optical cable connected, IR repeater mode |
 | [`content_directory`](content_directory/) | Queue, Sonos favorites and Sonos playlists | Browse, GetSystemUpdateID | Versions of the favorites, playlists and changed containers (the lists themselves are not evented) |
-| [`audio_in`](audio_in/) | Analog line-in (Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300) | GetLineInLevel | Line-in cable connected, line-in level |
+| [`audio_in`](audio_in/) | Analog line-in (Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300) | Get/SetLineInLevel | Line-in cable connected, line-in level |
 | [`queue`](queue/) | The queue's version (read it with `content_directory` `Browse` of `Q:0`) | none | Queue version per queue (the tracks are not evented) |
 
 ### Service Mapping
