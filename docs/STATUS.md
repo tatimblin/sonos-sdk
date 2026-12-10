@@ -83,6 +83,7 @@ Services that are started but have gaps across layers.
 - [x] AVTransport events: sleep timer follows `SleepTimerGeneration` (fetched on change; polled too)
 - [x] RenderingControl: `balance` from the `LF`/`RF` channel volumes (evented and polled; the dead `<Balance>` field is gone)
 - [x] RenderingControl: `output_fixed` from `OutputFixed` (evented; fetched and polled with the new `GetOutputFixed`). Read-only: the SDK has no `SetOutputFixed`
+- [x] RenderingControl: `height_channel_level` from `HeightChannelLevel` (-10 to +10; evented by home theater players; fetched and set with `GetEQ`/`SetEQ` like the other home theater settings, and not polled)
 - [x] AVTransport events: `transport_actions` from `CurrentTransportActions` (evented; polled with `GetCurrentTransportActions`)
 - [x] AVTransport events: `valid_play_modes` from `CurrentValidPlayModes` (event-only: no action returns it). While watched and delivered by NOTIFY, `set_play_mode` refuses a mode it leaves out instead of the Spotify Connect silent no-op
 - [x] AVTransport events: `media_source` from `AVTransportURI` and `AVTransportURIMetaData` (evented; polled with `GetMediaInfo`): what the group plays from (queue, TV, line-in, Spotify Connect...) and the source's name

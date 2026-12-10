@@ -117,6 +117,7 @@ pub struct HomeTheaterState {
     pub night_mode: Option<String>,
     pub dialog_level: Option<String>,
     pub audio_delay: Option<String>,
+    pub height_channel_level: Option<String>,
 }
 
 /// Poll a speaker for complete RenderingControl state.

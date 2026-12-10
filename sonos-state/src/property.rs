@@ -464,6 +464,15 @@ home_theater_level!(
     0,
     5
 );
+home_theater_level!(
+    /// Height (Atmos) channel level (-10 to +10). Meaningful on Atmos
+    /// soundbars and the Era 300, but other players report it too.
+    HeightChannelLevel,
+    i8,
+    "height_channel_level",
+    -10,
+    10
+);
 
 /// How the surrounds play music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

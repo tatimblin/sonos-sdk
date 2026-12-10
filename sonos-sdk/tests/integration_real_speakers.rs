@@ -75,6 +75,14 @@
 //! - Needs a soundbar: set `SONOS_HOME_THEATER` to its room name, or the first
 //!   Playbar, Playbase, Beam, Arc or Ray found is used
 //!
+//! ### test_height_channel_level
+//! **Purpose:** Validates the height (Atmos) channel level reads, writes and
+//! arrives as an event
+//! - Fetches it on every speaker, and checks the soundbar's satellites refuse it
+//! - Nudges it on the soundbar with a raw `SetEQ`, waits for the event, then
+//!   restores and reads back the original level
+//! - Needs a soundbar, found the same way as `test_home_theater_settings`
+//!
 //! ## Error Handling
 //!
 //! Tests fail loudly when requirements aren't met:
@@ -688,5 +696,75 @@ fn test_home_theater_settings() -> Result<(), Box<dyn std::error::Error>> {
         if night_evented { "ok" } else { "MISSING" },
         if level_evented { "ok" } else { "MISSING" },
     );
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_height_channel_level() -> Result<(), Box<dyn std::error::Error>> {
+    use sonos_api::services::rendering_control::{self, EqType};
+    use sonos_sdk::HeightChannelLevel;
+
+    let system = require_real_speakers()?;
+
+    // Read-only on every speaker: a speaker that has no such setting must
+    // answer with an error, not a made-up level.
+    for speaker in system.speakers() {
+        println!(
+            "  {} ({}): {:?}",
+            speaker.name,
+            speaker.model_name,
+            speaker.height_channel_level.fetch()
+        );
+    }
+
+    let bar = find_home_theater(&system)?;
+    let original = bar.height_channel_level.fetch()?;
+    println!("{} • {}: {original:?}", bar.name, bar.model_name);
+
+    // Satellites have no speaker handle; they refuse GetEQ (UPnP 803).
+    let client = sonos_api::SonosClient::new();
+    for satellite in bar.satellites() {
+        if let Some(ip) = satellite.ip {
+            let answer = client.execute_enhanced(
+                &ip.to_string(),
+                rendering_control::get_eq(EqType::HeightChannelLevel).build()?,
+            );
+            println!("  satellite {:?} at {ip}: {answer:?}", satellite.role);
+            assert!(answer.is_err(), "a satellite reported a height level");
+        }
+    }
+
+    let iter = system.iter();
+    let _watch = bar.height_channel_level.watch()?;
+    // Let the subscription's initial event land before changing anything.
+    thread::sleep(Duration::from_secs(2));
+
+    // A raw SetEQ, as another controller would send it, so the change can
+    // only reach the SDK as an event.
+    let nudged = HeightChannelLevel::new(if original.0 < HeightChannelLevel::MAX {
+        original.0 + 1
+    } else {
+        original.0 - 1
+    });
+    println!("  setting height channel level to {nudged:?}");
+    client.execute_enhanced(
+        &bar.ip.to_string(),
+        rendering_control::set_eq(EqType::HeightChannelLevel, i32::from(nudged.0)).build()?,
+    )?;
+    let evented = await_event(
+        &iter,
+        &bar.id,
+        "height_channel_level",
+        |c| matches!(c, PropertyChange::HeightChannelLevel(v) if *v == nudged),
+    );
+    bar.height_channel_level.set(original)?;
+
+    assert_eq!(
+        bar.height_channel_level.fetch()?,
+        original,
+        "height channel level not restored"
+    );
+    assert!(evented, "the change never arrived as an event");
     Ok(())
 }

@@ -57,7 +57,8 @@
 //! - `output_fixed` - Whether the line-out is fixed (volume changes ignored)
 //! - `sub_enabled`, `sub_level`, `surround_enabled`, `surround_level`,
 //!   `music_surround_level`, `surround_mode`, `night_mode`,
-//!   `speech_enhancement`, `audio_delay` - Home theater settings
+//!   `speech_enhancement`, `audio_delay`, `height_channel_level` - Home
+//!   theater settings
 //! - `position` - Current track position
 //! - `current_track` - Track metadata
 //! - `play_mode` - Repeat / shuffle mode
@@ -130,11 +131,12 @@ pub mod sonos_discovery {
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{
     AudioDelay, Balance, Bass, Battery, ChangeEvent, ChangeIterator, ChangeSource, ChargingState,
-    CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness,
-    MediaSource, MusicSurroundLevel, Mute, NightMode, OutputFixed, PlaybackSource, PlaybackState,
-    PropertyChange, RawVariable, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId,
-    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, Treble, ValidPlayModes, Volume, WriteOutcome, WriteStamp,
+    CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable,
+    HeightChannelLevel, Loudness, MediaSource, MusicSurroundLevel, Mute, NightMode, OutputFixed,
+    PlaybackSource, PlaybackState, PropertyChange, RawVariable, RoomName, SatelliteRole,
+    SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

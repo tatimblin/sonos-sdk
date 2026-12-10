@@ -76,12 +76,13 @@ pub use sonos_state::PlayMode;
 
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
-    CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle,
-    MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle, OutputFixedHandle,
-    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle,
-    SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
-    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, HeightChannelLevelHandle,
+    LoudnessHandle, MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle,
+    OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
+    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
+    SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
+    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
+    ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -199,6 +200,8 @@ pub struct Speaker {
     pub speech_enhancement: SpeechEnhancementHandle,
     /// Audio delay for lip sync (0 to 5)
     pub audio_delay: AudioDelayHandle,
+    /// Height (Atmos) channel level (-10 to +10)
+    pub height_channel_level: HeightChannelLevelHandle,
 
     // ========================================================================
     // AVTransport properties
@@ -294,6 +297,7 @@ impl Speaker {
             night_mode: PropertyHandle::new(Arc::clone(&context)),
             speech_enhancement: PropertyHandle::new(Arc::clone(&context)),
             audio_delay: PropertyHandle::new(Arc::clone(&context)),
+            height_channel_level: PropertyHandle::new(Arc::clone(&context)),
             // AVTransport properties
             playback_state: PropertyHandle::new(Arc::clone(&context)),
             position: PropertyHandle::new(Arc::clone(&context)),
