@@ -12,7 +12,7 @@ readme = "README.md"
 name = "sonos_state"
 
 [dependencies]
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
 thiserror = { workspace = true }

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sonos_api::services::content_directory::DidlObject;
 use sonos_api::services::zone_group_topology::ZoneGroupInfo;
 use sonos_api::Service;
+use std::sync::Arc;
 
 use crate::model::{channel_map_entries, GroupId, SatelliteRole, SpeakerId, SpeakerInfo};
 
@@ -2562,7 +2563,7 @@ impl GroupMembership {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alarms {
     /// In the device's order
-    alarms: Vec<Alarm>,
+    alarms: Arc<[Alarm]>,
 }
 
 impl Property for Alarms {
@@ -2581,7 +2582,9 @@ impl SonosProperty for Alarms {
 impl Alarms {
     /// A list of these alarms
     pub fn new(alarms: Vec<Alarm>) -> Self {
-        Self { alarms }
+        Self {
+            alarms: alarms.into(),
+        }
     }
 
     /// Parse `ListAlarms`' `CurrentAlarmList`:
@@ -2847,7 +2850,7 @@ impl Weekday {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Favorites {
     /// In the order the Sonos app shows them
-    favorites: Vec<Favorite>,
+    favorites: Arc<[Favorite]>,
 }
 
 impl Property for Favorites {
@@ -2869,7 +2872,9 @@ impl Favorites {
 
     /// A list of these favorites
     pub fn new(favorites: Vec<Favorite>) -> Self {
-        Self { favorites }
+        Self {
+            favorites: favorites.into(),
+        }
     }
 
     /// The favorites among `objects`, the children `Browse` of `FV:2`
@@ -3003,7 +3008,7 @@ impl FavoriteKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playlists {
     /// In the order the Sonos app shows them
-    playlists: Vec<Playlist>,
+    playlists: Arc<[Playlist]>,
 }
 
 impl Property for Playlists {
@@ -3025,7 +3030,9 @@ impl Playlists {
 
     /// A list of these playlists
     pub fn new(playlists: Vec<Playlist>) -> Self {
-        Self { playlists }
+        Self {
+            playlists: playlists.into(),
+        }
     }
 
     /// The playlists among `objects`, the children `Browse` of `SQ:`
@@ -3109,7 +3116,9 @@ impl Playlist {
 /// Queue events never carry the tracks: each track added, removed or moved
 /// bumps the coordinator's queue version, and `sonos-sdk` reads the queue
 /// again with `Browse`. A new watch reads it too. Every change carries the
-/// whole list, which can run to hundreds of tracks.
+/// whole list, which can run to hundreds of tracks. Its clones share the
+/// tracks rather than copying them, so every watcher's event and the
+/// store hold one copy between them.
 ///
 /// ```
 /// # use sonos_api::services::content_directory::DidlObject;
@@ -3127,7 +3136,7 @@ impl Playlist {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queue {
     /// In play order
-    items: Vec<QueueItem>,
+    items: Arc<[QueueItem]>,
     update_id: u32,
 }
 
@@ -3150,7 +3159,10 @@ impl Queue {
 
     /// A queue of these tracks, at version `update_id`
     pub fn new(items: Vec<QueueItem>, update_id: u32) -> Self {
-        Self { items, update_id }
+        Self {
+            items: items.into(),
+            update_id,
+        }
     }
 
     /// The tracks among `objects`, the children `Browse` of `Q:0` returns,
@@ -4097,6 +4109,47 @@ mod tests {
     fn queue_is_the_coordinators() {
         assert_eq!(Queue::KEY, "queue");
         assert!(crate::state::reads_coordinator::<Queue>());
+    }
+
+    /// A list's change event and the store's copy hold the same items, not
+    /// a copy each: cloning a list does not copy its items.
+    #[test]
+    fn list_changes_share_their_items() {
+        use crate::decoder::PropertyChange;
+
+        fn shares<T>(list: &[T], change: Option<PropertyChange>, items: fn(&PropertyChange) -> &T) {
+            assert!(std::ptr::eq(&list[0], items(&change.unwrap())));
+        }
+
+        let alarms = Alarms::new(vec![Alarm::new(1, SpeakerId::new("RINCON_1"))]);
+        let favorites = Favorites::new(vec![Favorite::new("FV:2/1", "Jazz 24")]);
+        let playlists = Playlists::new(vec![Playlist::new("SQ:0", "Road Trip")]);
+        let queue = Queue::new(vec![QueueItem::new(1)], 1);
+
+        shares(&alarms.alarms, alarms.to_change(), |change| match change {
+            PropertyChange::Alarms(list) => list.iter().next().unwrap(),
+            _ => unreachable!(),
+        });
+        shares(
+            &favorites.favorites,
+            favorites.to_change(),
+            |change| match change {
+                PropertyChange::Favorites(list) => list.iter().next().unwrap(),
+                _ => unreachable!(),
+            },
+        );
+        shares(
+            &playlists.playlists,
+            playlists.to_change(),
+            |change| match change {
+                PropertyChange::Playlists(list) => list.iter().next().unwrap(),
+                _ => unreachable!(),
+            },
+        );
+        shares(&queue.items, queue.to_change(), |change| match change {
+            PropertyChange::Queue(list) => list.iter().next().unwrap(),
+            _ => unreachable!(),
+        });
     }
 
     #[test]

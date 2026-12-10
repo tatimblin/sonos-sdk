@@ -462,13 +462,24 @@ reports `x-rincon:{coordinator}` for itself, so it is coordinator-owned like `Tr
 `NumberOfTracks`; every NOTIFY carries both, and the decoder emits it only when both are present.
 They count the transport's media, so they are the queue's only while the group plays it: a
 member and Spotify Connect report 1 of 1, nothing loaded 0 of 0. It is coordinator-owned and in
-`COORDINATOR_OWNED`. `Queue` is the tracks of `Q:0` (`Vec<QueueItem>`: 1-based position, title,
+`COORDINATOR_OWNED`. `Queue` is the tracks of `Q:0` (`QueueItem`s: 1-based position, title,
 artist, album, album art, URI, duration) with the container's `UpdateID`, built by
 `Queue::from_didl` from sonos-api's `DidlObject`s. Its service is `Service::Queue`, which is
 per-coordinator, so it is coordinator-owned and in `COORDINATOR_OWNED`: a group plays its
 coordinator's queue, and a member's own `Q:0` is not it (live: members of a 224-track group
 held 0 tracks, or a stale copy). No event carries the tracks; every change carries the whole
-list. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+list.
+
+**Lists are shared, not copied**: `Queue`, `Favorites`, `Playlists` and `Alarms` keep their
+items in an `Arc<[T]>`, so a clone is one reference-count bump. The store's copy, the
+`PropertyChange` each reader's event carries, every subscriber's copy of that event and every
+`get_property()` all point at the one list `Browse` or `ListAlarms` built. Measured with a
+counting allocator, writing a 229-track queue (about 96 KB of strings) with 16 iterators
+allocated 1.8 MB in 20,667 allocations when each held a `Vec`, and 39 allocations with no
+per-track copies once shared; `get_property()` fell from 1,147 allocations to 1. The fields
+are private, so `iter()`, `len()` and `is_empty()` are the whole API either way.
+
+`Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track);
@@ -1848,7 +1859,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 |------------|--------|------------|-------------|
 | Properties start as `None` | First `get()` before any event returns nothing | Use the SDK's `fetch()` or `watch_or_fetch()` | — |
 | `GroupManagement` decodes to empty | No properties from that service | — | Tracked in `docs/STATUS.md` |
-| Unbounded notification queues, one per subscriber | A never-draining consumer grows memory, and each extra `iter()` adds its own queue plus a `ChangeEvent` clone (~168 bytes, plus heap strings for `CurrentTrack`) per event. Nothing is dropped, which is the intended tradeoff | Drain, or use `try_iter()` per frame; drop iterators you no longer read | Bounded queues with a *detectable* drop policy — a silent drop is exactly what 4.1b rules out |
+| Unbounded notification queues, one per subscriber | A never-draining consumer grows memory, and each extra `iter()` adds its own queue plus a `ChangeEvent` clone (~168 bytes, plus heap strings for `CurrentTrack`; a list property's items are shared, not cloned) per event. Nothing is dropped, which is the intended tradeoff | Drain, or use `try_iter()` per frame; drop iterators you no longer read | Bounded queues with a *detectable* drop policy — a silent drop is exactly what 4.1b rules out |
 | A `ChangeIterator` receives only events emitted after it was created | Taking an iterator after a write misses that write; there is no replay | Subscribe before the writes you want to observe; read current state from `get_property()` | None planned — see 4.1b trade-offs |
 | An empty `ZoneGroupTopology` snapshot cannot express "no groups" | A hypothetical genuine all-groups-dissolved event would be ignored (`src/event_worker.rs:294`) | None needed — Sonos always reports at least one single-member group per speaker | Diff against the previous snapshot instead of replacing |
 | Contained panics drop the event that caused them | A recurring panic silently loses updates for one service while the rest keep working | Watch the `error!` log; the escalated line names the running total | Fix the panicking decode path; there is deliberately no health-check API |

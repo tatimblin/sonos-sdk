@@ -1741,6 +1741,41 @@ mod tests {
         assert_eq!(event.property_key(), "volume");
     }
 
+    /// A queue can hold hundreds of tracks. Every iterator's event and the
+    /// store share one copy of them rather than each holding its own.
+    #[test]
+    fn list_change_shares_one_copy_across_iterators_and_store() {
+        use crate::property::{Queue, QueueItem};
+
+        let manager = StateManager::new();
+        manager
+            .add_devices(vec![Device {
+                id: "RINCON_123".to_string(),
+                name: "Basement".to_string(),
+                room_name: "Basement".to_string(),
+                ip_address: "192.168.1.100".to_string(),
+                port: 1400,
+                model_name: "Sonos One".to_string(),
+            }])
+            .unwrap();
+        let speaker_id = SpeakerId::new("RINCON_123");
+        manager.register_watch(&speaker_id, Queue::KEY);
+        let iters: Vec<_> = (0..3).map(|_| manager.iter()).collect();
+
+        let items = (1..=229).map(QueueItem::new).collect();
+        manager.set_property(&speaker_id, Queue::new(items, 48));
+
+        let first_track = |queue: &Queue| std::ptr::from_ref(queue.iter().next().unwrap());
+        let stored = first_track(&manager.get_property::<Queue>(&speaker_id).unwrap());
+        for iter in &iters {
+            let event = iter.try_recv().expect("each iterator gets the change");
+            let PropertyChange::Queue(queue) = &event.change else {
+                panic!("expected a queue change, got {:?}", event.change);
+            };
+            assert_eq!(first_track(queue), stored);
+        }
+    }
+
     #[test]
     fn test_set_group_property_emits_change_event() {
         let manager = StateManager::new();
