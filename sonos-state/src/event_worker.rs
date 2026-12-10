@@ -23,7 +23,7 @@ use crate::model::SpeakerId;
 use crate::property::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
     PlaybackState, Position, Property, QueuePosition, Scope, SleepTimer, StatusLight,
-    TransportActions,
+    TransportActions, TransportStatus,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -626,6 +626,7 @@ const COORDINATOR_OWNED: &[&str] = &[
     PlayMode::KEY,
     CrossfadeMode::KEY,
     TransportActions::KEY,
+    TransportStatus::KEY,
     SleepTimer::KEY,
     MediaSource::KEY,
     QueuePosition::KEY,
@@ -3583,6 +3584,20 @@ mod tests {
         assert_eq!(
             group.run(topology(false)),
             vec![(group.basement.clone(), QueuePosition::KEY)]
+        );
+    }
+
+    /// And the transport status: a speaker that left a group would otherwise
+    /// report its old group's error, or miss its own.
+    #[test]
+    fn test_a_speaker_leaving_a_group_refetches_its_watched_transport_status() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.basement, TransportStatus::KEY);
+
+        assert_eq!(
+            group.run(topology(false)),
+            vec![(group.basement.clone(), TransportStatus::KEY)]
         );
     }
 

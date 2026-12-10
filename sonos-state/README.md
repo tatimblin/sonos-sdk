@@ -121,6 +121,7 @@ Sonos-specific property types with UPnP service metadata:
 | `Position` | Speaker | AVTransport | Track position and duration, in milliseconds |
 | `CurrentTrack` | Speaker | AVTransport | Track metadata |
 | `TransportActions` | Speaker | AVTransport | Transport actions the current source allows |
+| `TransportStatus` | Speaker | AVTransport | `OK`, or `ERROR_OCCURRED` after a failed playback |
 | `MediaSource` | Speaker | AVTransport | Transport URI and source name (what the group plays from) |
 | `ValidPlayModes` | Speaker | AVTransport | Play modes the current source allows (event-only) |
 | `NextTrack` | Speaker | AVTransport | Metadata of the track that plays next (event-only) |

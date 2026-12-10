@@ -65,6 +65,7 @@
 //! - `crossfade_mode` - Crossfade between tracks
 //! - `sleep_timer` - Sleep timer state (fetched when an event says it changed)
 //! - `transport_actions` - Which transport actions (play, pause, next...) the source allows
+//! - `transport_status` - Whether the transport is OK or the last playback attempt failed
 //! - `valid_play_modes` - Which play modes (shuffle, repeat, crossfade) the source allows
 //! - `media_source` - What the group plays from (queue, TV, line-in, Spotify Connect...) and its name
 //! - `next_track` - The track that plays after the current one (event-only, no fetch)
@@ -158,8 +159,8 @@ pub use sonos_state::{
     OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, PropertyChange, QueuePosition,
     RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId,
     SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome,
-    WriteStamp,
+    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume, Weekday,
+    WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

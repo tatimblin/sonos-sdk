@@ -83,8 +83,8 @@ use crate::property::{
     PlaybackStateHandle, PositionHandle, PropertyHandle, QueuePositionHandle, RoomNameHandle,
     SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
     StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
-    ValidPlayModesHandle, VolumeHandle,
+    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TransportStatusHandle,
+    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -226,6 +226,10 @@ pub struct Speaker {
     /// previous, seek...), for enabling transport buttons. Owned by the group
     /// coordinator; a member reads the coordinator's copy
     pub transport_actions: TransportActionsHandle,
+    /// Whether the transport is OK or the last playback attempt failed
+    /// (`ERROR_OCCURRED`). Owned by the group coordinator; a member reads
+    /// the coordinator's copy
+    pub transport_status: TransportStatusHandle,
     /// Which play modes the current source allows (shuffle, repeat, repeat
     /// one, crossfade). Owned by the group coordinator. No action returns it,
     /// so it has no `fetch()`: `watch()` it and the subscription's first
@@ -369,6 +373,7 @@ impl Speaker {
             crossfade_mode: PropertyHandle::new(Arc::clone(&context)),
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
             transport_actions: PropertyHandle::new(Arc::clone(&context)),
+            transport_status: PropertyHandle::new(Arc::clone(&context)),
             valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
             media_source: PropertyHandle::new(Arc::clone(&context)),
             next_track: PropertyHandle::new(Arc::clone(&context)),

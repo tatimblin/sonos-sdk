@@ -22,7 +22,7 @@ use sonos_state::property::Property;
 use sonos_state::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
     PlaybackState, Position, QueuePosition, RefreshFn, SleepTimer, SpeakerId, StateManager,
-    StatusLight, TransportActions,
+    StatusLight, TransportActions, TransportStatus,
 };
 
 use crate::property::{Fetchable, PropertyHandle, SpeakerContext};
@@ -44,6 +44,7 @@ const FETCHES: &[(&str, Fetch)] = &[
     (PlayMode::KEY, fetch_into_store::<PlayMode>),
     (CrossfadeMode::KEY, fetch_into_store::<CrossfadeMode>),
     (TransportActions::KEY, fetch_into_store::<TransportActions>),
+    (TransportStatus::KEY, fetch_into_store::<TransportStatus>),
     (MediaSource::KEY, fetch_into_store::<MediaSource>),
     (QueuePosition::KEY, fetch_queue_position),
     (StatusLight::KEY, fetch_into_store::<StatusLight>),
@@ -252,6 +253,7 @@ mod tests {
             PlayMode::KEY,
             CrossfadeMode::KEY,
             TransportActions::KEY,
+            TransportStatus::KEY,
             MediaSource::KEY,
             QueuePosition::KEY,
         ] {
