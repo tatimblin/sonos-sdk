@@ -2217,7 +2217,7 @@ mod tests {
         );
     }
 
-    // =================================================================
+    // ========================================================================
     // Diagnostics: raw NOTIFY variables
     // ========================================================================
 
@@ -2309,7 +2309,7 @@ mod tests {
         emit(rc_notify(ip, 25, 0));
         assert_eq!(diagnostic_lines(&iter).len(), 2);
     }
-=======
+
     #[test]
     fn test_sleep_timer_fetched_once_per_new_timer_generation() {
         let (mut store, watched, coordinator, member) = refresh_fixture();

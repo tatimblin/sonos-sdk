@@ -435,6 +435,12 @@ impl StateStore {
         self.counters.insert((speaker_id.clone(), key), value) != Some(value)
     }
 
+    /// Forget the counter for `key` on `speaker_id`, so the next value recorded
+    /// counts as moved, whatever it is.
+    pub(crate) fn forget_counter(&mut self, speaker_id: &SpeakerId, key: &'static str) {
+        self.counters.remove(&(speaker_id.clone(), key));
+    }
+
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerInfo) {
         let id = speaker.id.clone();
         let ip = speaker.ip_address;
@@ -1331,6 +1337,15 @@ impl StateManager {
         }
     }
 
+    /// Report that a refresh of `key` on `speaker_id` did not land (the fetch
+    /// failed or could not start). A property refreshed when a counter moves
+    /// would otherwise stay stale until the counter moves again, because the
+    /// next events repeat the value already recorded; forgetting it makes the
+    /// next event or poll that carries the counter fetch again.
+    pub fn refresh_failed(&self, speaker_id: &SpeakerId, key: &'static str) {
+        self.store.write().forget_counter(speaker_id, key);
+    }
+
     /// Set the lazy event manager initialization closure.
     ///
     /// Called once by `SonosSystem::from_devices_inner()` after construction.
@@ -1364,6 +1379,23 @@ mod tests {
     /// An event-sourced stamp for "now", for tests that only need a valid one.
     fn test_stamp() -> WriteStamp {
         WriteStamp::now(ChangeSource::Event)
+    }
+
+    #[test]
+    fn test_failed_refresh_makes_the_next_repeat_count_as_moved() {
+        let manager = StateManager::new();
+        let speaker = SpeakerId::new("RINCON_A");
+        let key = crate::property::SleepTimer::KEY;
+        let record = |value| manager.store.write().record_counter(&speaker, key, value);
+        assert!(record(3), "the first value seen");
+        assert!(!record(3), "a repeat");
+
+        manager.refresh_failed(&speaker, key);
+
+        assert!(
+            record(3),
+            "after a failed refresh, the repeat fetches again"
+        );
     }
 
     #[test]

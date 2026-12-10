@@ -967,7 +967,7 @@ the hook nor the worker changes.
 |----------|----------------------|-------------------|
 | One lazily spawned worker thread | Fetch on the event thread | A SOAP round trip on the event path would delay every other event behind it |
 | Worker holds a `Weak<StateManager>`; the hook owns the only `Sender` | Strong references | Dropping the system closes the channel and the thread exits, instead of the thread keeping the manager alive (the §3.1 cycle again) |
-| Failed refetches are logged at `debug` and dropped | Retry | The next jump queues another refetch; a retry loop would hammer an unreachable speaker |
+| Failed refetches are logged at `debug` and not retried by the worker | Retry | For `Position` the next jump queues another refetch. For a counter row (`SleepTimer`) the next event repeats a value already recorded, so the worker calls `StateManager::refresh_failed()`, which forgets it: the next event or poll carrying it (every 5 s while polling) refetches. A retry loop would hammer an unreachable speaker |
 
 ### 4.8 Feature: Diagnostic stream
 

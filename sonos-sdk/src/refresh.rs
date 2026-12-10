@@ -128,6 +128,7 @@ fn fetch(state_manager: &Arc<StateManager>, client: &SonosClient, (speaker_id, k
     };
     let Some(ip) = state_manager.get_speaker_ip(&speaker_id) else {
         tracing::debug!(speaker = %speaker_id, property = key, "refresh skipped: speaker ip unknown");
+        state_manager.refresh_failed(&speaker_id, key);
         return;
     };
     tracing::trace!(speaker = %speaker_id, property = key, "refreshing");
@@ -139,6 +140,7 @@ fn fetch(state_manager: &Arc<StateManager>, client: &SonosClient, (speaker_id, k
     );
     if let Err(e) = fetch(context) {
         tracing::debug!(speaker = %speaker_id, ip = %ip, property = key, error = %e, "refresh failed");
+        state_manager.refresh_failed(&speaker_id, key);
     }
 }
 

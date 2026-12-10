@@ -269,6 +269,7 @@ pub(crate) struct StateStore {
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
     pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
+    counters: HashMap<(SpeakerId, &'static str), u32>,
 }
 ```
 
@@ -284,6 +285,13 @@ group's playback state without any data being copied into its own bag. Group-*sc
 properties are excluded from that redirect because they already live in `group_props`.
 `resolve_write_target()` (`:462`) applies the identical rule to writes, so a write lands where
 the matching read looks.
+
+**Key methods — `record_counter()` / `forget_counter()`**: `counters` holds the last value of
+each change counter a speaker's events carry (`SleepTimerGeneration`), keyed by the property
+it stands for. `record_counter()` stores a value and returns whether it moved (a first value
+counts as moved), which is how a `Trigger::Counter` row tells a new value from a repeat (§3.1
+step 9). `forget_counter()`, reached through the public `StateManager::refresh_failed()`,
+drops the value so the next one recorded counts as moved again.
 
 **Invariants**:
 - Every `member_id` of a group in `groups` has a `speaker_to_group` entry (`add_group`, `:401`)
@@ -480,7 +488,10 @@ handle_event                       src/event_worker.rs:118
    (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
    not `0`. A coordinator sends the same generation twice within about 250 ms, and polling
    repeats it every poll, so comparing with the stored value is what keeps a repeat from
-   costing a fetch; `0` means no timer, which the decoder already stored. For every row the event fires whose key is watched on the speaker
+   costing a fetch; `0` means no timer, which the decoder already stored. Because the value is
+   recorded before the fetch runs, `sonos-sdk` calls `StateManager::refresh_failed()` when a
+   fetch fails or cannot start; that forgets the value, so the next event or poll carrying it
+   fetches again instead of the property staying stale until the next set, change or cancel. For every row the event fires whose key is watched on the speaker
    (or, for a value members read from their coordinator, on a member of its group; the row's
    `reads_coordinator` is the store's own rule), the loop calls the `RefreshFn` hook (`StateManager::set_refresh`) with `(speaker, key)`. `sonos-sdk`
    installs the hook and runs the fetch on its own thread (sonos-sdk spec §4.7). A new row
