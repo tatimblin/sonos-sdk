@@ -244,6 +244,37 @@ impl Loudness {
     }
 }
 
+/// Whether the speaker's line-out is fixed.
+///
+/// While `true`, the speaker sends its line-out at full level and ignores
+/// volume changes, leaving volume to the amplifier it feeds. Only line-out
+/// devices (Connect, Port) can turn it on; every other speaker reports `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputFixed(pub bool);
+
+impl Property for OutputFixed {
+    const KEY: &'static str = "output_fixed";
+}
+
+impl SonosProperty for OutputFixed {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::RenderingControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::OutputFixed(*self))
+    }
+}
+
+impl OutputFixed {
+    pub fn new(fixed: bool) -> Self {
+        Self(fixed)
+    }
+
+    pub fn is_fixed(&self) -> bool {
+        self.0
+    }
+}
+
 /// Left/right balance: the volume of the left (`LF`) and right (`RF`) channels,
 /// 0-100 each.
 ///

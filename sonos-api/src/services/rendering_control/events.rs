@@ -54,6 +54,10 @@ struct RenderingControlInstance {
     #[serde(rename = "Loudness", default)]
     pub loudness: Vec<ChannelValueAttribute>,
 
+    // Sent with no channel attribute (`<OutputFixed val="0"/>`).
+    #[serde(rename = "OutputFixed", default)]
+    pub output_fixed: Vec<ChannelValueAttribute>,
+
     // Home theater settings (see `EqType`). The event names for the two
     // on/off switches are `SubEnabled`/`SurroundEnabled`, while their `EQType`
     // drops the `d`; both spellings are accepted.
@@ -139,6 +143,11 @@ impl RenderingControlEvent {
     /// Get master loudness
     pub fn loudness(&self) -> Option<String> {
         Self::master_value(&self.property.last_change.instance.loudness)
+    }
+
+    /// Get whether the line-out is fixed (`"1"`), so volume changes are ignored
+    pub fn output_fixed(&self) -> Option<String> {
+        Self::master_value(&self.property.last_change.instance.output_fixed)
     }
 
     /// Get other channels as a map of all non-standard channels
@@ -227,6 +236,7 @@ impl RenderingControlEvent {
             bass: self.bass(),
             treble: self.treble(),
             loudness: self.loudness(),
+            output_fixed: self.output_fixed(),
             other_channels: self.other_channels(),
             home_theater: self.home_theater(),
         }
@@ -431,6 +441,26 @@ mod tests {
         assert_eq!(event.master_volume(), Some("42".to_string()));
         assert_eq!(event.master_mute(), Some("0".to_string()));
         assert_eq!(event.loudness(), Some("1".to_string()));
+    }
+
+    /// `OutputFixed` arrives with no channel attribute, next to `Loudness`, as
+    /// in a Roam 2's first NOTIFY.
+    #[test]
+    fn test_output_fixed_parses() {
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/RCS/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;Loudness channel="Master" val="1"/&gt;
+                        &lt;OutputFixed val="1"/&gt;
+                        &lt;SpeakerSize val="5"/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = RenderingControlEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(state.output_fixed, Some("1".to_string()));
     }
 
     #[test]

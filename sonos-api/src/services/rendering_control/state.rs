@@ -64,6 +64,11 @@ pub struct RenderingControlState {
     /// Current loudness setting
     pub loudness: Option<String>,
 
+    /// Whether the line-out is fixed (`"1"`) or variable (`"0"`). While fixed,
+    /// the speaker ignores volume changes and leaves volume to the amplifier it
+    /// feeds. Only line-out devices (Connect, Port) can turn it on.
+    pub output_fixed: Option<String>,
+
     /// Additional channel configurations (can be extended)
     pub other_channels: HashMap<String, String>,
 
@@ -117,8 +122,8 @@ pub struct HomeTheaterState {
 /// Poll a speaker for complete RenderingControl state.
 ///
 /// Calls GetVolume for Master (required), then GetMute, GetBass, GetTreble,
-/// GetLoudness and GetVolume for LF and RF (optional — fall back to None on
-/// failure).
+/// GetLoudness, GetOutputFixed and GetVolume for LF and RF (optional — fall
+/// back to None on failure).
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlState> {
     let volume = client.execute_enhanced(
         ip,
@@ -137,6 +142,8 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlSta
         ip,
         super::get_loudness_operation("Master".to_string()).build(),
     );
+    let output_fixed =
+        crate::services::poll_optional(client, ip, super::get_output_fixed_operation().build());
     let channel_volume = |channel: &str| {
         crate::services::poll_optional(
             client,
@@ -152,6 +159,7 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlSta
         bass: bass.map(|b| b.current_bass.to_string()),
         treble: treble.map(|t| t.current_treble.to_string()),
         loudness: loudness.map(|l| if l.current_loudness { "1" } else { "0" }.to_string()),
+        output_fixed: output_fixed.map(|f| if f.current_fixed { "1" } else { "0" }.to_string()),
         lf_volume: channel_volume("LF"),
         rf_volume: channel_volume("RF"),
         lf_mute: None,
