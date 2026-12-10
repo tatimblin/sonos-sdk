@@ -621,10 +621,11 @@ fn view_speaks_for(
 /// This function:
 /// 1. Clears existing groups from the store
 /// 2. Adds new groups from the TopologyChanges
-/// 3. Updates GroupMembership, Battery and RoomName for each speaker
+/// 3. Updates GroupMembership, Battery, RoomName and SoftwareVersion for each
+///    speaker
 /// 4. Updates boot_seq, speaker IPs, and home theaters
-/// 5. Emits change events for watched GroupMembership, Battery and RoomName
-///    properties
+/// 5. Emits change events for watched GroupMembership, Battery, RoomName and
+///    SoftwareVersion properties
 /// 6. Forgets the coordinator-owned values and counters of every speaker that
 ///    became or stopped being a coordinator (see
 ///    [`StateStore::forget_coordinator_values`])
@@ -729,7 +730,8 @@ fn apply_topology_changes(
             flipped.push((speaker_id, if is { held } else { Vec::new() }));
         }
 
-        // 3. Update GroupMembership, Battery and RoomName for each speaker and track
+        // 3. Update GroupMembership, Battery, RoomName and SoftwareVersion for
+        //    each speaker and track
         //    which ones changed. The value is kept alongside the flag because
         //    the change event carries it, and re-reading it afterwards would
         //    race a subsequent topology event. Every snapshot repeats both, so
@@ -750,6 +752,14 @@ fn apply_topology_changes(
         for (speaker_id, name) in changes.room_names {
             let outcome = store.set(&speaker_id, name.clone(), stamp);
             speaker_writes.push((speaker_id, outcome, PropertyChange::RoomName(name)));
+        }
+        for (speaker_id, version) in changes.software_versions {
+            let outcome = store.set(&speaker_id, version.clone(), stamp);
+            speaker_writes.push((
+                speaker_id,
+                outcome,
+                PropertyChange::SoftwareVersion(version),
+            ));
         }
 
         // 4. Update boot_seq for each speaker
@@ -902,7 +912,8 @@ mod tests {
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
     use crate::property::{
-        Battery, ChargingState, GroupInfo, GroupMembership, Mute, Property, RoomName, Volume,
+        Battery, ChargingState, GroupInfo, GroupMembership, Mute, Property, RoomName,
+        SoftwareVersion, Volume,
     };
     use crate::state::retain_direct_watch;
 
@@ -1136,6 +1147,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1183,6 +1195,7 @@ mod tests {
             home_theaters,
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let apply = |changes| {
@@ -1249,6 +1262,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1324,6 +1338,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1374,6 +1389,7 @@ mod tests {
                 home_theaters: vec![],
                 batteries: vec![(roam.clone(), battery)],
                 room_names: vec![],
+                software_versions: vec![],
             };
             apply_topology_changes(
                 &store,
@@ -1597,6 +1613,44 @@ mod tests {
         );
     }
 
+    /// `view` with the Roam running firmware `version`.
+    fn view_with_roam_version(from_ip: &str, version: &str) -> EnrichedEvent {
+        let mut event = view(from_ip, "RINCON_ROAM:1", 99);
+        if let EventData::ZoneGroupTopology(state) = &mut event.event_data {
+            state.zone_groups[0].members[0].software_version = version.to_string();
+        }
+        event
+    }
+
+    /// A firmware update reaches a software version watcher once. Another
+    /// speaker's view still showing the old version cannot roll it back.
+    #[test]
+    fn test_software_version_follows_an_update_in_the_speakers_own_view() {
+        let views = TwoViews::new();
+        let changes = ChangeIterator::new(&views.fanout);
+        let roam = SpeakerId::new("RINCON_ROAM");
+        views
+            .registry
+            .register_watch(&roam, SoftwareVersion::KEY, Service::ZoneGroupTopology);
+
+        views.run(view_with_roam_version(ROAM_IP, "92.0-71170"));
+        views.run(view_with_roam_version(ROAM_IP, "92.0-71170"));
+        views.run(view_with_roam_version(ROAM_IP, "98.1-83231"));
+        views.run(view_with_roam_version(OFFICE_IP, "92.0-71170"));
+
+        let versions: Vec<String> = std::iter::from_fn(|| changes.try_recv())
+            .filter_map(|event| match event.change {
+                PropertyChange::SoftwareVersion(version) => Some(version.0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(versions, ["92.0-71170", "98.1-83231"]);
+        assert_eq!(
+            views.store.read().get::<SoftwareVersion>(&roam),
+            Some(SoftwareVersion::new("98.1-83231"))
+        );
+    }
+
     /// The watch bookkeeping over `watched` and `ip_to_speaker`, with no
     /// subscription live.
     fn registry(
@@ -1672,6 +1726,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1734,6 +1789,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1792,6 +1848,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1855,6 +1912,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
         apply_topology_changes(
@@ -2260,6 +2318,7 @@ mod tests {
             home_theaters: vec![],
             batteries: vec![],
             room_names: vec![],
+            software_versions: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
