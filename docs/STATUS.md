@@ -49,10 +49,10 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 19. `Favorites` and `Playlists` (system-scoped, like `Alarms`): events never carry the lists; a moved `FavoritesUpdateID` counter reads favorites again with `Browse` of `FV:2`, a moved `SavedQueuesUpdateID` counter reads Sonos playlists again with `Browse` of `SQ:` (`Trigger::Counter`). The queue (`Q:0`) is modelled through the Queue service (footnote 28); the other variables reach consumers only as diagnostics
 20. `SonosSystem::favorites()` and `SonosSystem::playlists()`, handles on the speaker with the lowest id, like `alarms()`. A `Playlist` has no track count: `Browse` of `SQ:` does not give one
 21. Read-only: no adding, renaming or removing favorites or playlists
-22. `Service::AudioIn` (per-speaker), `AudioInEvent`/`AudioInState` (`LineInConnected`, `LeftLineInLevel`, `RightLineInLevel`) and one operation, `GetLineInLevel`. `GetAudioInputAttributes`, `SetAudioInputAttributes`, `SetLineInLevel`, `SelectAudio` and `Start`/`StopTransmissionToGroup` are not added. Only speakers with a line-in jack serve AudioIn; others answer SUBSCRIBE with 503 and actions with HTTP 500
+22. `Service::AudioIn` (per-speaker), `AudioInEvent`/`AudioInState` (`LineInConnected`, `LeftLineInLevel`, `RightLineInLevel`) and two operations, `GetLineInLevel` and `SetLineInLevel` (each level 1 to 10, the range the Sonos app offers; the service description gives none). `GetAudioInputAttributes`, `SetAudioInputAttributes`, `SelectAudio` and `Start`/`StopTransmissionToGroup` are not added. Only speakers with a line-in jack serve AudioIn; others answer SUBSCRIBE with 503 and actions with HTTP 500
 23. Polls `GetLineInLevel`. No action returns `LineInConnected`, so `LineInConnected` has no fetch and polls as `None`
-24. `line_in_connected` (`LineInConnected`, get and watch) and `line_in_level` (`LeftLineInLevel`/`RightLineInLevel`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model has a line-in (`serves_audio_in` in `sonos-sdk/src/speaker.rs`: Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300). `AudioInputName` and `Icon` reach consumers only as diagnostics. `Playing` is in the service description but no speaker has been seen to send it, so it is not modelled
-25. Read-only: no `SetLineInLevel` or input-name setter yet
+24. `line_in_connected` (`LineInConnected`, get and watch) and `line_in_level` (`LeftLineInLevel`/`RightLineInLevel`, get, fetch, watch, set) on Speaker, as `Option`s: `None` unless the model has a line-in (`serves_audio_in` in `sonos-sdk/src/speaker.rs`: Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300). `AudioInputName` and `Icon` reach consumers only as diagnostics. `Playing` is in the service description but no speaker has been seen to send it, so it is not modelled
+25. `line_in_level.set()` sends `SetLineInLevel` and refuses a level outside 1 to 10 before any network call. There is no input-name setter: `AudioInputName` and `Icon` are not typed properties, so `SetAudioInputAttributes` has nothing to hang on
 26. `Service::Queue` (per-coordinator: a group plays its coordinator's queue), `QueueEvent`/`QueueState` (the `UpdateID` of `QueueID` 0, the queue the transport plays) and no operations: ContentDirectory `Browse` of `Q:0` reads the tracks, and the AVTransport queue operations, sent to the coordinator, edit them. `Curated`, `QueueOwnerID` and `QueueID` 1 reach consumers only as diagnostics. Satellites do not serve Queue
 27. Polls a one-object ContentDirectory `Browse` of `Q:0`, whose `UpdateID` is the one Queue events carry
 28. `Queue` and `QueueItem` (coordinator-owned, in `COORDINATOR_OWNED`): events never carry the tracks; a moved Queue `UpdateID` on the coordinator reads them again with `Browse` of `Q:0` (`Trigger::Counter`). A member's own `Q:0` is not the group's (live: 0 tracks, or a stale copy), so its Queue events are held like any per-coordinator event
@@ -156,8 +156,9 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers
 - [x] HTControl: `ir_repeater.set()` and `led_feedback` (not evented: fetched when a watch starts)
 - [ ] HTControl: remote configured
-- [x] AudioIn: `line_in_connected` and `line_in_level` on line-in speakers (read-only)
-- [ ] AudioIn: line-in level and input name setters, line-in playing
+- [x] AudioIn: `line_in_connected` and `line_in_level` on line-in speakers
+- [x] AudioIn: `line_in_level.set()` (`SetLineInLevel`)
+- [ ] AudioIn: input name and icon (property plus `SetAudioInputAttributes`), line-in playing
 - [ ] MusicServices, ConnectionManager, SystemProperties, VirtualLineIn
 
 - [x] Diagnostic stream: `Speaker::watch_diagnostics()` reports every evented variable of a

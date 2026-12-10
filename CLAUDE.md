@@ -98,8 +98,8 @@ cargo check
   LEDState, Get/Set ButtonLockState), AlarmClock (4 ops: ListAlarms, CreateAlarm, UpdateAlarm, DestroyAlarm), HTControl (4 ops:
   Get/Set IRRepeaterState, Get/Set LEDFeedbackState; home-theater speakers only), ContentDirectory (2 ops: Browse,
   GetSystemUpdateID; `browse_children()` pages Browse and `DidlObject::parse_list()` reads
-  its DIDL-Lite for any container: queue, favorites, playlists), AudioIn (1 op:
-  GetLineInLevel; line-in speakers only), Queue (no ops: its events carry the queue's
+  its DIDL-Lite for any container: queue, favorites, playlists), AudioIn (2 ops:
+  Get/SetLineInLevel; line-in speakers only), Queue (no ops: its events carry the queue's
   version; Browse of `Q:0` reads the tracks)
 - Stateless design - no device state; each operation is independent
 - Owns the HTTP transport as the private `soap` module (`sonos-api/src/soap/`): one

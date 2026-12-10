@@ -276,7 +276,7 @@ pub struct Speaker {
 
     // AudioIn: Some only on a speaker with a line-in (serves_audio_in)
     pub line_in_connected: Option<LineInConnectedHandle>, // LineInConnected; event-only
-    pub line_in_level: Option<LineInLevelHandle>,         // Left/RightLineInLevel; read-only
+    pub line_in_level: Option<LineInLevelHandle>,         // Left/RightLineInLevel; settable (1-10)
 
     context: Arc<SpeakerContext>,
 }
@@ -417,7 +417,8 @@ a missing handle costs less than a subscription the speaker refuses.
 The AudioIn handles, `line_in_connected` and `line_in_level`, are `Option`s for the same
 reason. `serves_audio_in(model_name)` gives them to the Connect, Connect:Amp, Amp, Port,
 Play:5, Five and Era 100/300, the models with a line-in jack (or, on the Era, a line-in
-adapter). `LineInConnected` has no `fetch()`: no action returns it.
+adapter). `LineInConnected` has no `fetch()`: no action returns it. `LineInLevel` is
+`Settable` through `SetLineInLevel`, which refuses a level outside 1 to 10 before sending.
 
 `Speaker::set_play_mode` checks `valid_play_modes` first, but only when the value can be
 trusted: it is watched and `StateManager::is_notified(coordinator_ip, AVTransport)` says the

@@ -110,8 +110,9 @@ These rows are the exceptions worth knowing:
   `speaker.line_in_level` are `Option`s, `None` on any other model. `LineInConnected` has no
   `fetch()`: no action returns it, so the first AudioIn NOTIFY after `watch()` fills it and
   polling leaves it `None`. It says a cable is plugged in, not that the line-in is playing.
-  `LineInLevel` is evented and fetchable (`GetLineInLevel`). Both are read-only for now; the
-  input's name and icon reach consumers only as diagnostics.
+  `LineInLevel` is evented, fetchable (`GetLineInLevel`) and settable (`SetLineInLevel`, each
+  level 1 to 10). `LineInConnected` is read-only; the input's name and icon reach consumers
+  only as diagnostics.
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
   or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero
