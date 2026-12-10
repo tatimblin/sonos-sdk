@@ -68,7 +68,7 @@ fn find_standalone_speakers(
     for group in &groups {
         if group.member_count() > 1 {
             for member in group.members() {
-                if member.id != group.coordinator_id {
+                if member.id != group.coordinator_id() {
                     eprintln!("  [prep] ungrouping {} from group", member.name);
                     let _ = member.leave_group();
                     ungrouped_any = true;
@@ -993,7 +993,7 @@ fn test_group_volume_freshness() -> Result<(), Box<dyn std::error::Error>> {
 
         let event = wait_for_property_event(
             &iter,
-            &group.coordinator_id,
+            &group.coordinator_id(),
             "group_volume",
             Duration::from_secs(5),
         );
@@ -1010,7 +1010,7 @@ fn test_group_volume_freshness() -> Result<(), Box<dyn std::error::Error>> {
         group.set_volume(original)?;
         let _ = wait_for_property_event(
             &iter,
-            &group.coordinator_id,
+            &group.coordinator_id(),
             "group_volume",
             Duration::from_secs(2),
         );

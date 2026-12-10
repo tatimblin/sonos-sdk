@@ -84,7 +84,7 @@ and owns the coordination behind it.
 |    offline:       bool                   test constructors only (8.5)     |
 +---------------------------------------------------------------------------+
 |  Speaker  src/speaker.rs            |  Group  src/group.rs                |
-|    id / name / ip / model_name      |    id / coordinator_id              |
+|    id / name / ip / model_name      |    id, coordinator_id()             |
 |    volume, mute, bass, treble,      |    volume, mute,                    |
 |    loudness, playback_state,        |    volume_changeable                |
 |    position, current_track,         |    coordinator(), members(),        |
@@ -283,7 +283,6 @@ pub struct Speaker {
 #[derive(Clone)]
 pub struct Group {
     pub id: GroupId,
-    pub coordinator_id: SpeakerId,
 
     pub volume: GroupVolumeHandle,
     pub mute: GroupMuteHandle,
@@ -298,18 +297,18 @@ pub struct Group {
 ```
 
 **Purpose**: a zone group. Every command it issues targets the group's coordinator, because the
-coordinator is the only member with authority over group-wide state. `coordinator_id` is a
-snapshot from when the handle was made, but `coordinator()`,
-`is_coordinator()`, `add_speaker()`, `remove_speaker()`, `dissolve()` and every
+coordinator is the only member with authority over group-wide state. `coordinator_id()`,
+`coordinator()`, `is_coordinator()`, `add_speaker()`, `remove_speaker()`, `dissolve()` and every
 GroupRenderingControl action resolve the coordinator through
 `GroupContext::current_coordinator()`: the one the store names for `id` now, falling back to
-`coordinator_id` when the store does not know the group. Sonos keeps a group's id when
-coordination moves to another member, so the snapshot can name a former coordinator. There is
-no stored coordinator IP to go stale. Membership is read the same way: `member_ids()` returns
+the coordinator the handle was made with (held only in `GroupContext`) when the store does not
+know the group. Sonos keeps a group's id when coordination moves to another member, so a
+snapshot could name a former coordinator. There is no stored coordinator IP to go stale. Membership is read the same way: `member_ids()` returns
 `StateStore::groups[id].member_ids` now, falling back to the members the handle was made with
 when the store does not know the group, leaving out a stereo pair's hidden second speaker
 either way (§3.1). `members()`, `member_count()`, `is_standalone()`, `speaker()` and `dissolve()` go through it, so `dissolve()` also removes a speaker that joined
-after the handle was made. Before this, `member_ids` was a public field holding that snapshot.
+after the handle was made. Before this, `member_ids` and `coordinator_id` were public fields
+holding those snapshots.
 
 `Group::from_info` (`src/group.rs`) is `pub(crate)`: a `Group` is always derived from the
 topology the `StateManager` holds, never constructed by a caller from parts that might not
@@ -1046,7 +1045,7 @@ the group's coordinator now and holds that coordinator's `(id, key)` pair, where
 `fetch()`, `set()` and `is_watched()` also ask the store for the group's coordinator now,
 falling back to the one the handle was made with when the store does not know the group. So
 do `Group`'s `coordinator()`, `is_coordinator()`, lifecycle and volume methods (see the
-`Group` struct above), and so does its membership; only its `coordinator_id` field is a snapshot. A
+`Group` struct above), and so do its membership and `coordinator_id()`. A
 group id is dissolved when its speakers join another group; `watch()` on a
 handle whose group id the store no longer has (and the store knows some topology) returns
 `SdkError::InvalidOperation`, saying to take a new `Group`, instead of a handle that would

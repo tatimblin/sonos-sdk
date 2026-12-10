@@ -1121,7 +1121,7 @@ impl SonosSystem {
         groups.sort_by_cached_key(|group| {
             let coordinator_name = self
                 .state_manager
-                .speaker_info(&group.coordinator_id)
+                .speaker_info(&group.coordinator_id())
                 .map(|info| info.name);
             (
                 std::cmp::Reverse(group.member_count()),
@@ -1473,7 +1473,7 @@ mod tests {
         assert!(found.is_some());
         let found = found.unwrap();
         assert_eq!(found.id.as_str(), "RINCON_111:1");
-        assert_eq!(found.coordinator_id.as_str(), "RINCON_111");
+        assert_eq!(found.coordinator_id().as_str(), "RINCON_111");
         assert_eq!(found.member_count(), 1);
     }
 
@@ -1602,12 +1602,12 @@ mod tests {
             by_speaker.as_ref().unwrap().id.as_str()
         );
         assert_eq!(
-            groups[0].coordinator_id.as_str(),
-            by_id.as_ref().unwrap().coordinator_id.as_str()
+            groups[0].coordinator_id().as_str(),
+            by_id.as_ref().unwrap().coordinator_id().as_str()
         );
         assert_eq!(
-            groups[0].coordinator_id.as_str(),
-            by_speaker.as_ref().unwrap().coordinator_id.as_str()
+            groups[0].coordinator_id().as_str(),
+            by_speaker.as_ref().unwrap().coordinator_id().as_str()
         );
     }
 
@@ -2112,7 +2112,7 @@ mod tests {
         let coordinator = |name: &str| {
             system
                 .group(name)
-                .map(|group| group.coordinator_id.as_str().to_string())
+                .map(|group| group.coordinator_id().as_str().to_string())
         };
         let rename = |speaker: &str, name: &str| {
             system
@@ -2459,7 +2459,7 @@ mod tests {
             .iter()
             .find(|g| g.member_count() == 2)
             .expect("a two-member group must exist — this is what with_groups cannot express");
-        assert_eq!(multi.coordinator_id, SpeakerId::new("RINCON_000"));
+        assert_eq!(multi.coordinator_id(), SpeakerId::new("RINCON_000"));
         assert_eq!(
             multi.coordinator().map(|c| c.name),
             Some("Bedroom".to_string())

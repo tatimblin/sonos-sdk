@@ -120,7 +120,7 @@ fn main() -> Result<(), SdkError> {
         let updated_groups = system.groups();
         // Check if coordinator's group now has >1 member
         for g in &updated_groups {
-            if g.coordinator_id == coordinator.id && g.member_count() > 1 {
+            if g.coordinator_id() == coordinator.id && g.member_count() > 1 {
                 println!(
                     "Topology updated at {}ms — coordinator's group now has {} members",
                     i * 500,
@@ -161,7 +161,7 @@ fn main() -> Result<(), SdkError> {
         thread::sleep(Duration::from_millis(500));
         let updated_groups = system.groups();
         for g in &updated_groups {
-            if g.coordinator_id == coordinator.id && g.member_count() == 1 {
+            if g.coordinator_id() == coordinator.id && g.member_count() == 1 {
                 println!(
                     "Topology updated at {}ms — coordinator's group back to {} member",
                     i * 500,
@@ -284,7 +284,7 @@ fn wait_for_topology_change(
         thread::sleep(Duration::from_millis(500));
         let groups = system.groups();
         for g in &groups {
-            if g.coordinator_id == *coordinator_id && condition(g.member_count()) {
+            if g.coordinator_id() == *coordinator_id && condition(g.member_count()) {
                 println!("Topology updated at {}ms", i * 500);
                 return;
             }

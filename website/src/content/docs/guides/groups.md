@@ -162,14 +162,14 @@ needed for this.
 
 A `Group` handle reads its membership from the current topology by group id:
 `members()`, `member_ids()`, `member_count()`, `is_standalone()` and
-`dissolve()` see a speaker that joined or left after the handle was made.
-Only the `coordinator_id` field is a snapshot from when it was built. A speaker
+`dissolve()` see a speaker that joined or left after the handle was made, and
+`coordinator_id()` names the coordinator now. A speaker
 that joins another group dissolves its own group's id, so re-read
 `sonos.groups()` or `speaker.group()` after a regroup to find the group it is
 in now.
 
 The group's own properties (`volume`, `mute`, `volume_changeable`, `name`) and its
-methods follow the group rather than that snapshot: when coordination moves to
+methods follow the group too: when coordination moves to
 another member, a group watch moves with it, and `fetch()`, `set()`,
 `set_relative_volume()`, `add_speaker()`, `coordinator()` and
 `is_coordinator()` go to the new coordinator. A speaker that joins another

@@ -77,9 +77,10 @@ for speaker in group.members() {
 }
 ```
 
-`Speaker::name`, `Speaker::id`, `Speaker::ip`, `Speaker::model_name`,
-`Group::id` and `Group::coordinator_id` are plain public fields, not methods.
-`Group::member_ids()` is a method: it reads the group's members now.
+`Speaker::name`, `Speaker::id`, `Speaker::ip`, `Speaker::model_name` and
+`Group::id` are plain public fields, not methods. `Group::member_ids()` and
+`Group::coordinator_id()` are methods: they read the group's members and
+coordinator now.
 
 ## Next steps
 
