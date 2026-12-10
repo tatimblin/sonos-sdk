@@ -473,8 +473,13 @@ pub enum EqType {
     SurroundMode,
     /// Night mode on (1) or off (0).
     NightMode,
-    /// Speech enhancement on (1) or off (0).
+    /// Speech enhancement level: 0 is off. Most soundbars use only 0 and 1
+    /// (on); newer ones report 1 to 4 (low to max). A Playbar stores 2 to 4
+    /// as given.
     DialogLevel,
+    /// The separate speech enhancement switch of newer soundbars, 1 or 0.
+    /// The Playbar and Amp always answer 0 and refuse `SetEQ` with UPnP 501.
+    SpeechEnhanceEnabled,
     /// Audio delay (lip sync), 0 to 5.
     AudioDelay,
     /// Height (Atmos) channel level, -10 to +10. Players without height
@@ -494,6 +499,7 @@ impl EqType {
             Self::SurroundMode => "SurroundMode",
             Self::NightMode => "NightMode",
             Self::DialogLevel => "DialogLevel",
+            Self::SpeechEnhanceEnabled => "SpeechEnhanceEnabled",
             Self::AudioDelay => "AudioDelay",
             Self::HeightChannelLevel => "HeightChannelLevel",
         }
@@ -505,11 +511,12 @@ impl EqType {
             Self::SubGain | Self::SurroundLevel | Self::MusicSurroundLevel => -15..=15,
             Self::HeightChannelLevel => -10..=10,
             Self::AudioDelay => 0..=5,
+            Self::DialogLevel => 0..=4,
             Self::SubEnable
             | Self::SurroundEnable
             | Self::SurroundMode
             | Self::NightMode
-            | Self::DialogLevel => 0..=1,
+            | Self::SpeechEnhanceEnabled => 0..=1,
         }
     }
 }
@@ -1052,6 +1059,11 @@ mod tests {
             .build()
             .is_ok());
         assert!(set_eq_operation(EqType::HeightChannelLevel, 11)
+            .build()
+            .is_err());
+        assert!(set_eq_operation(EqType::DialogLevel, 4).build().is_ok());
+        assert!(set_eq_operation(EqType::DialogLevel, 5).build().is_err());
+        assert!(set_eq_operation(EqType::SpeechEnhanceEnabled, 2)
             .build()
             .is_err());
     }

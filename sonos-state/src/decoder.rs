@@ -25,9 +25,9 @@ use crate::property::{
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
-    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled,
-    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, TransportStatus,
-    Treble, ValidPlayModes, Volume,
+    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhanceEnabled, SpeechEnhancement,
+    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -119,6 +119,7 @@ pub enum PropertyChange {
     SurroundMode(SurroundMode),
     NightMode(NightMode),
     SpeechEnhancement(SpeechEnhancement),
+    SpeechEnhanceEnabled(SpeechEnhanceEnabled),
     AudioDelay(AudioDelay),
     HeightChannelLevel(HeightChannelLevel),
     PlaybackState(PlaybackState),
@@ -192,6 +193,7 @@ impl PropertyChange {
             PropertyChange::SurroundMode(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::NightMode(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SpeechEnhancement(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::SpeechEnhanceEnabled(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::AudioDelay(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::HeightChannelLevel(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::PlaybackState(v) => store.set(speaker_id, v.clone(), stamp),
@@ -292,6 +294,7 @@ impl PropertyChange {
             PropertyChange::SurroundMode(_) => SurroundMode::KEY,
             PropertyChange::NightMode(_) => NightMode::KEY,
             PropertyChange::SpeechEnhancement(_) => SpeechEnhancement::KEY,
+            PropertyChange::SpeechEnhanceEnabled(_) => SpeechEnhanceEnabled::KEY,
             PropertyChange::AudioDelay(_) => AudioDelay::KEY,
             PropertyChange::HeightChannelLevel(_) => HeightChannelLevel::KEY,
             PropertyChange::PlaybackState(_) => PlaybackState::KEY,
@@ -351,6 +354,7 @@ impl PropertyChange {
             PropertyChange::SurroundMode(_) => SurroundMode::SCOPE,
             PropertyChange::NightMode(_) => NightMode::SCOPE,
             PropertyChange::SpeechEnhancement(_) => SpeechEnhancement::SCOPE,
+            PropertyChange::SpeechEnhanceEnabled(_) => SpeechEnhanceEnabled::SCOPE,
             PropertyChange::AudioDelay(_) => AudioDelay::SCOPE,
             PropertyChange::HeightChannelLevel(_) => HeightChannelLevel::SCOPE,
             PropertyChange::PlaybackState(_) => PlaybackState::SCOPE,
@@ -410,6 +414,7 @@ impl PropertyChange {
             PropertyChange::SurroundMode(_) => SurroundMode::SERVICE,
             PropertyChange::NightMode(_) => NightMode::SERVICE,
             PropertyChange::SpeechEnhancement(_) => SpeechEnhancement::SERVICE,
+            PropertyChange::SpeechEnhanceEnabled(_) => SpeechEnhanceEnabled::SERVICE,
             PropertyChange::AudioDelay(_) => AudioDelay::SERVICE,
             PropertyChange::HeightChannelLevel(_) => HeightChannelLevel::SERVICE,
             PropertyChange::PlaybackState(_) => PlaybackState::SERVICE,
@@ -586,8 +591,18 @@ fn decode_home_theater(ht: &HomeTheaterState, changes: &mut Vec<PropertyChange>)
     if let Some(on) = switch(&ht.night_mode) {
         changes.push(PropertyChange::NightMode(NightMode(on)));
     }
-    if let Some(on) = switch(&ht.dialog_level) {
-        changes.push(PropertyChange::SpeechEnhancement(SpeechEnhancement(on)));
+    // A level, not a switch: newer soundbars send 1 to 4.
+    if let Some(n) = level(&ht.dialog_level) {
+        let n = n.clamp(
+            i32::from(SpeechEnhancement::MIN),
+            i32::from(SpeechEnhancement::MAX),
+        ) as u8;
+        changes.push(PropertyChange::SpeechEnhancement(SpeechEnhancement(n)));
+    }
+    if let Some(on) = switch(&ht.speech_enhance_enabled) {
+        changes.push(PropertyChange::SpeechEnhanceEnabled(SpeechEnhanceEnabled(
+            on,
+        )));
     }
     if let Some(n) = level(&ht.audio_delay) {
         let n = n.clamp(i32::from(AudioDelay::MIN), i32::from(AudioDelay::MAX)) as u8;
@@ -1445,7 +1460,8 @@ mod tests {
         ht.music_surround_level = some("99"); // out of range: clamped
         ht.surround_mode = some("1");
         ht.night_mode = some("0");
-        ht.dialog_level = some("1");
+        ht.dialog_level = some("3");
+        ht.speech_enhance_enabled = some("1");
         ht.audio_delay = some("3");
         ht.height_channel_level = some("-12"); // out of range: clamped
         let mut changes = vec![];
@@ -1462,7 +1478,8 @@ mod tests {
                 "MusicSurroundLevel(MusicSurroundLevel(15))",
                 "SurroundMode(Full)",
                 "NightMode(NightMode(false))",
-                "SpeechEnhancement(SpeechEnhancement(true))",
+                "SpeechEnhancement(SpeechEnhancement(3))",
+                "SpeechEnhanceEnabled(SpeechEnhanceEnabled(true))",
                 "AudioDelay(AudioDelay(3))",
                 "HeightChannelLevel(HeightChannelLevel(-10))",
             ]

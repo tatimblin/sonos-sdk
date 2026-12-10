@@ -104,9 +104,9 @@ pub use property::{
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackSource, PlaybackState, Playlist, Playlists, Position, Property,
     Queue, QueueItem, QueuePosition, Recurrence, RoomName, SleepTimer, SnoozeRunning,
-    SoftwareVersion, SonosProperty, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, Topology, TransportActions, TransportStatus,
-    Treble, ValidPlayModes, Volume, Weekday,
+    SoftwareVersion, SonosProperty, SpeechEnhanceEnabled, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Topology, TransportActions,
+    TransportStatus, Treble, ValidPlayModes, Volume, Weekday,
 };
 
 // Model types

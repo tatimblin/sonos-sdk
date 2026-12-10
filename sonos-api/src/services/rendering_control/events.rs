@@ -85,6 +85,9 @@ struct RenderingControlInstance {
     #[serde(rename = "DialogLevel", default)]
     pub dialog_level: Vec<ChannelValueAttribute>,
 
+    #[serde(rename = "SpeechEnhanceEnabled", default)]
+    pub speech_enhance_enabled: Vec<ChannelValueAttribute>,
+
     #[serde(rename = "AudioDelay", default)]
     pub audio_delay: Vec<ChannelValueAttribute>,
 
@@ -223,6 +226,7 @@ impl RenderingControlEvent {
             surround_mode: Self::master_value(&i.surround_mode),
             night_mode: Self::master_value(&i.night_mode),
             dialog_level: Self::master_value(&i.dialog_level),
+            speech_enhance_enabled: Self::master_value(&i.speech_enhance_enabled),
             audio_delay: Self::master_value(&i.audio_delay),
             height_channel_level: Self::master_value(&i.height_channel_level),
         }
@@ -332,7 +336,8 @@ mod tests {
                         &lt;MusicSurroundLevel val="0"/&gt;
                         &lt;SurroundMode val="1"/&gt;
                         &lt;NightMode val="0"/&gt;
-                        &lt;DialogLevel val="1"/&gt;
+                        &lt;DialogLevel val="3"/&gt;
+                        &lt;SpeechEnhanceEnabled val="1"/&gt;
                         &lt;AudioDelay val="0"/&gt;
                         &lt;HeightChannelLevel channel="Master" val="-3"/&gt;
                     &lt;/InstanceID&gt;
@@ -355,7 +360,8 @@ mod tests {
                 music_surround_level: some("0"),
                 surround_mode: some("1"),
                 night_mode: some("0"),
-                dialog_level: some("1"),
+                dialog_level: some("3"),
+                speech_enhance_enabled: some("1"),
                 audio_delay: some("0"),
                 height_channel_level: some("-3"),
             }

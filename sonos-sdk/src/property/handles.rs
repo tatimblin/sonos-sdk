@@ -1151,9 +1151,9 @@ use sonos_state::{
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
-    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled,
-    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, TransportStatus,
-    Treble, ValidPlayModes, Volume,
+    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhanceEnabled, SpeechEnhancement,
+    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1550,11 +1550,10 @@ impl Settable for ButtonLock {
 // Home theater settings (GetEQ / SetEQ)
 // ============================================================================
 
-/// `Fetchable` and `Settable` for a home theater setting stored as one
-/// `EQType`. `$from` maps the device value (`$v: i32`) to the property, `$to`
-/// maps the property (`$p: &Self`) back.
-macro_rules! eq_property {
-    ($ty:ty, $eq:expr, |$v:ident| $from:expr, |$p:ident| $to:expr) => {
+/// `Fetchable` for a home theater setting stored as one `EQType`. `$from`
+/// maps the device value (`$v: i32`) to the property.
+macro_rules! eq_fetchable {
+    ($ty:ty, $eq:expr, |$v:ident| $from:expr) => {
         impl Fetchable for $ty {
             type Operation = GetEQOperation;
 
@@ -1569,6 +1568,14 @@ macro_rules! eq_property {
                 $from
             }
         }
+    };
+}
+
+/// `Fetchable` and `Settable` for a home theater setting stored as one
+/// `EQType`. `$to` maps the property (`$p: &Self`) back to the device value.
+macro_rules! eq_property {
+    ($ty:ty, $eq:expr, |$v:ident| $from:expr, |$p:ident| $to:expr) => {
+        eq_fetchable!($ty, $eq, |$v| $from);
 
         impl Settable for $ty {
             type Operation = SetEQOperation;
@@ -1623,9 +1630,13 @@ eq_property!(NightMode, EqType::NightMode, |v| NightMode(v != 0), |p| {
 eq_property!(
     SpeechEnhancement,
     EqType::DialogLevel,
-    |v| SpeechEnhancement(v != 0),
+    |v| SpeechEnhancement::new(v.clamp(0, i32::from(u8::MAX)) as u8),
     |p| i32::from(p.0)
 );
+// Read-only: the Playbar and Amp refuse `SetEQ SpeechEnhanceEnabled` with 501.
+eq_fetchable!(SpeechEnhanceEnabled, EqType::SpeechEnhanceEnabled, |v| {
+    SpeechEnhanceEnabled(v != 0)
+});
 eq_property!(
     AudioDelay,
     EqType::AudioDelay,
@@ -1937,8 +1948,11 @@ pub type SurroundModeHandle = PropertyHandle<SurroundMode>;
 /// Handle for night mode
 pub type NightModeHandle = PropertyHandle<NightMode>;
 
-/// Handle for speech enhancement
+/// Handle for the speech enhancement level (0 off to 4)
 pub type SpeechEnhancementHandle = PropertyHandle<SpeechEnhancement>;
+
+/// Handle for the separate speech enhancement switch of newer soundbars
+pub type SpeechEnhanceEnabledHandle = PropertyHandle<SpeechEnhanceEnabled>;
 
 /// Handle for audio delay (lip sync, 0 to 5)
 pub type AudioDelayHandle = PropertyHandle<AudioDelay>;
@@ -3436,7 +3450,8 @@ mod tests {
         assert!(payload(MusicSurroundLevel::new(-2)).ends_with(&eq("MusicSurroundLevel", -2)));
         assert!(payload(SurroundMode::Ambient).ends_with(&eq("SurroundMode", 0)));
         assert!(payload(NightMode(true)).ends_with(&eq("NightMode", 1)));
-        assert!(payload(SpeechEnhancement(true)).ends_with(&eq("DialogLevel", 1)));
+        assert!(payload(SpeechEnhancement(1)).ends_with(&eq("DialogLevel", 1)));
+        assert!(payload(SpeechEnhancement(4)).ends_with(&eq("DialogLevel", 4)));
         assert!(payload(AudioDelay::new(3)).ends_with(&eq("AudioDelay", 3)));
         assert!(payload(HeightChannelLevel::new(-4)).ends_with(&eq("HeightChannelLevel", -4)));
 
@@ -3445,7 +3460,10 @@ mod tests {
         assert_eq!(read::<SurroundLevel>(8), SurroundLevel(8));
         assert_eq!(read::<MusicSurroundLevel>(0), MusicSurroundLevel(0));
         assert_eq!(read::<SurroundMode>(1), SurroundMode::Full);
-        assert_eq!(read::<SpeechEnhancement>(1), SpeechEnhancement(true));
+        assert_eq!(read::<SpeechEnhancement>(1), SpeechEnhancement(1));
+        // Levels beyond on/off are kept: newer soundbars report 1 to 4.
+        assert_eq!(read::<SpeechEnhancement>(3), SpeechEnhancement(3));
+        assert_eq!(read::<SpeechEnhanceEnabled>(0), SpeechEnhanceEnabled(false));
         // Out of range from the device: clamped, not wrapped.
         assert_eq!(read::<SubLevel>(300), SubLevel(15));
         assert_eq!(read::<AudioDelay>(-1), AudioDelay(0));
