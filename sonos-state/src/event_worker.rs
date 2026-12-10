@@ -4174,12 +4174,12 @@ mod tests {
     fn test_a_watch_follows_its_speaker_into_a_group() {
         let group = Regrouping::new();
         let basement = group.watch_basement();
-        assert_eq!(basement.watch.target().0, group.basement);
+        assert_eq!(basement.watch.target().unwrap().0, group.basement);
 
         group.deliver(topology(true), &basement);
         assert_eq!(
             basement.watch.target(),
-            (group.roam.clone(), ROAM_IP.parse().unwrap())
+            Some((group.roam.clone(), ROAM_IP.parse().unwrap()))
         );
 
         assert!(
@@ -4196,12 +4196,12 @@ mod tests {
         let group = Regrouping::new();
         group.run(topology(true));
         let basement = group.watch_basement();
-        assert_eq!(basement.watch.target().0, group.roam);
+        assert_eq!(basement.watch.target().unwrap().0, group.roam);
 
         group.deliver(topology(false), &basement);
         assert_eq!(
             basement.watch.target(),
-            (group.basement.clone(), BASEMENT_IP.parse().unwrap())
+            Some((group.basement.clone(), BASEMENT_IP.parse().unwrap()))
         );
         assert!(
             basement.torn_down(ROAM_IP),
@@ -4280,7 +4280,7 @@ mod tests {
         group.deliver(topology_with_basement_at(false, NEW_BASEMENT_IP), &basement);
         assert_eq!(
             basement.watch.topology_ip(),
-            NEW_BASEMENT_IP.parse::<IpAddr>().unwrap()
+            Some(NEW_BASEMENT_IP.parse::<IpAddr>().unwrap())
         );
     }
 
@@ -4476,13 +4476,13 @@ mod tests {
         group.run(topology(true));
         let manager = group.watch_basement();
         let volume = manager.watch_roam_group_volume(&group);
-        assert_eq!(volume.target().0, group.roam);
+        assert_eq!(volume.target().unwrap().0, group.roam);
         let events = group.fanout.subscribe().1;
 
         group.deliver(led_by_basement(), &manager);
         assert_eq!(
             volume.target(),
-            (group.basement.clone(), BASEMENT_IP.parse().unwrap())
+            Some((group.basement.clone(), BASEMENT_IP.parse().unwrap()))
         );
         assert!(
             torn_down(&manager.registry, ROAM_IP, Service::GroupRenderingControl),
@@ -4498,7 +4498,7 @@ mod tests {
         );
 
         group.deliver(topology(true), &manager);
-        assert_eq!(volume.target().0, group.roam);
+        assert_eq!(volume.target().unwrap().0, group.roam);
         group.deliver(group_volume_from(ROAM_IP, 31), &manager);
         assert_eq!(
             told(&events),
@@ -4513,11 +4513,13 @@ mod tests {
         );
     }
 
-    /// A group id a regroup dissolved names no coordinator, so its watch
-    /// stays where it was. It does not follow its old coordinator into
-    /// another group: that group's values are not this group's.
+    /// A group id a regroup dissolved names no coordinator. Its watch does not
+    /// follow its old coordinator into another group, whose values are not
+    /// this group's, and lets go of the old coordinator's subscriptions,
+    /// which nothing it watches uses any more. It takes them back when the
+    /// group id returns.
     #[test]
-    fn test_a_group_watch_stays_put_when_its_group_is_gone() {
+    fn test_a_group_watch_releases_its_leases_while_its_group_is_gone() {
         let group = Regrouping::new();
         group.run(topology(true));
         let manager = group.watch_basement();
@@ -4532,7 +4534,24 @@ mod tests {
             &manager,
         );
 
-        assert_eq!(volume.target().0, group.roam);
+        assert_eq!(volume.target(), None);
+        assert!(
+            torn_down(&manager.registry, ROAM_IP, Service::GroupRenderingControl),
+            "the old coordinator's subscription is released"
+        );
+        assert!(
+            torn_down(&manager.registry, ROAM_IP, Service::ZoneGroupTopology),
+            "so is its topology subscription"
+        );
+
+        group.deliver(topology(true), &manager);
+        assert_eq!(
+            volume.target(),
+            Some((group.roam.clone(), ROAM_IP.parse().unwrap()))
+        );
+        assert!(manager
+            .registry
+            .is_live(ROAM_IP.parse().unwrap(), Service::ZoneGroupTopology));
     }
 
     /// Live (2026-12-09): a watch of the Basement's own group's volume, taken

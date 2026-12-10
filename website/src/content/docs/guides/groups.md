@@ -52,6 +52,7 @@ println!("Is coordinator: {}", group.is_coordinator(&kitchen.id));
 | `group.dissolve()` | Remove all non-coordinator members |
 | `group.coordinator()` | Get the coordinator Speaker handle |
 | `group.members()` | Get all member Speaker handles |
+| `group.member_ids()` | Get all member speaker IDs |
 | `group.speaker(name)` | Find a member by name |
 | `group.member_count()` | Number of members |
 | `group.is_standalone()` | True if single-speaker group |
@@ -159,10 +160,13 @@ follows the speaker: when it joins a group the watch reports that group's
 playback, and when it leaves, its own again. No `group_membership` watch is
 needed for this.
 
-Membership changes do not mutate an existing `Group` handle — `Group` is a
-snapshot of `id`, `coordinator_id`, and `member_ids` as they stood when it was
-built. Re-read `sonos.groups()` or `speaker.group()` after a join or leave to
-see the new topology.
+A `Group` handle reads its membership from the current topology by group id:
+`members()`, `member_ids()`, `member_count()`, `is_standalone()` and
+`dissolve()` see a speaker that joined or left after the handle was made.
+Only the `coordinator_id` field is a snapshot from when it was built. A speaker
+that joins another group dissolves its own group's id, so re-read
+`sonos.groups()` or `speaker.group()` after a regroup to find the group it is
+in now.
 
 The group's own properties (`volume`, `mute`, `volume_changeable`, `name`) and its
 methods follow the group rather than that snapshot: when coordination moves to
@@ -171,7 +175,8 @@ another member, a group watch moves with it, and `fetch()`, `set()`,
 `is_coordinator()` go to the new coordinator. A speaker that joins another
 group dissolves its own group, so `watch()` on a handle for that group returns
 an error telling you to take a new `Group`, and a watch taken before that
-reports nothing more.
+reports nothing more: it releases its subscriptions and its `mode()` reads
+`CacheOnly`.
 
 ## Home theater satellites
 

@@ -42,11 +42,13 @@
 //! carries on. A group's values are emitted on its coordinator, so this watch
 //! holds the coordinator's `(id, key)` in the watched set and moves it with
 //! the lease. Its topology lease is on the coordinator too. A watch whose
-//! group id is gone stays where it was, since nothing writes that group's
-//! values any more, but lets go of its coordinator's `(id, key)`: that
-//! speaker's new group would otherwise emit `ChangeEvent`s nobody watches.
-//! The watch is inert until it is dropped, or until a topology event names
-//! the group id again.
+//! group id is gone has nothing to follow, since nothing writes that group's
+//! values any more. It lets go of everything it holds: its coordinator's
+//! `(id, key)`, which that speaker's new group would otherwise emit
+//! `ChangeEvent`s for that nobody watches, and both leases, which would
+//! otherwise keep the old coordinator's subscriptions open. The watch is
+//! inert until it is dropped, or until a topology event names the group id
+//! again and it takes them back.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -62,6 +64,9 @@ use crate::state::{release_direct_watch, retain_direct_watch, StateStore, WatchC
 /// The watched-set key the topology leases register under. No property
 /// has it, so the pair it marks emits nothing.
 pub(crate) const TOPOLOGY_KEY: &str = "coordinator_watch_topology";
+
+/// What a topology lease is held under, and on which service.
+const TOPOLOGY: (&str, Service) = (TOPOLOGY_KEY, Service::ZoneGroupTopology);
 
 /// The watched-set key a lease on a coordinator's `service` subscription
 /// registers under. No property has it, so the coordinator's own pairs stay
@@ -166,15 +171,14 @@ impl CoordinatorWatches {
             .resolve(&store.read(), fallback_ip)
             .unwrap_or_else(|| Placement::on(fallback_id.clone(), fallback_ip));
         let (topology_id, topology_ip) = at.topology;
-        let topology = Lease::acquire(
-            &manager,
-            topology_id,
-            topology_ip,
-            TOPOLOGY_KEY,
-            Service::ZoneGroupTopology,
-        )?;
+        let topology = Lease::acquire(&manager, topology_id, topology_ip, TOPOLOGY)?;
         let (target_id, target_ip) = at.target;
-        let target = Lease::acquire(&manager, target_id, target_ip, target_key(service), service)?;
+        let target = Lease::acquire(
+            &manager,
+            target_id,
+            target_ip,
+            (target_key(service), service),
+        )?;
         // The pair the watchers are told about. Held directly rather than
         // through the subscription, which may be another speaker's and is
         // torn down on its own schedule.
@@ -184,10 +188,11 @@ impl CoordinatorWatches {
             anchor,
             fallback_ip,
             key,
+            service,
             watched: Arc::clone(watched),
             told: Mutex::new(Some(told)),
-            target: Mutex::new(target),
-            topology: Mutex::new(topology),
+            target: Mutex::new(Some(target)),
+            topology: Mutex::new(Some(topology)),
         });
         watches.retain(|watch| watch.strong_count() > 0);
         watches.push(Arc::downgrade(&routed));
@@ -211,17 +216,24 @@ impl CoordinatorWatches {
             };
             // A group that is gone has no coordinator to follow. One the
             // loaded topology no longer has was dissolved, and its old
-            // coordinator's pair now belongs to another group.
+            // coordinator's pair and subscriptions now serve another group.
             let Some(at) = placement else {
                 if topology_known {
-                    routed.release_told();
+                    routed.release();
                 }
                 continue;
             };
             let (topology_id, topology_ip) = at.topology;
-            routed.move_lease(&routed.topology, &manager, topology_id, topology_ip);
+            routed.move_lease(
+                &routed.topology,
+                &manager,
+                topology_id,
+                topology_ip,
+                TOPOLOGY,
+            );
             let (target_id, target_ip) = at.target;
-            routed.move_lease(&routed.target, &manager, target_id, target_ip);
+            let target = (target_key(routed.service), routed.service);
+            routed.move_lease(&routed.target, &manager, target_id, target_ip, target);
             routed.move_told();
         }
     }
@@ -294,40 +306,40 @@ struct Routed {
     /// Where to subscribe when the store does not know a speaker's IP.
     fallback_ip: IpAddr,
     key: &'static str,
+    /// The service of the coordinator subscription this watch leases.
+    service: Service,
     watched: Arc<RwLock<WatchCounts>>,
     /// The speaker whose `(id, key)` this watch holds in the watched set,
     /// `None` while its group is gone.
     told: Mutex<Option<SpeakerId>>,
     /// The coordinator's `service` subscription, under [`target_key`].
-    target: Mutex<Lease>,
+    /// `None` while its group is gone.
+    target: Mutex<Option<Lease>>,
     /// A topology subscription (the speaker's own, or the group
-    /// coordinator's), which tells this watch when to move.
-    topology: Mutex<Lease>,
+    /// coordinator's), which tells this watch when to move. `None` while its
+    /// group is gone.
+    topology: Mutex<Option<Lease>>,
 }
 
 /// A lease on one speaker's subscription.
 struct Lease {
     id: SpeakerId,
     ip: IpAddr,
-    key: &'static str,
-    service: Service,
     _guard: WatchGuard,
 }
 
 impl Lease {
+    /// Lease `id`'s `service` subscription at `ip`, under `key`.
     fn acquire(
         manager: &SonosEventManager,
         id: SpeakerId,
         ip: IpAddr,
-        key: &'static str,
-        service: Service,
+        (key, service): (&'static str, Service),
     ) -> Result<Self, EventManagerError> {
         let guard = manager.acquire_watch(&id, key, ip, service)?;
         Ok(Self {
             id,
             ip,
-            key,
-            service,
             _guard: guard,
         })
     }
@@ -337,29 +349,31 @@ impl Routed {
     /// Lease `(ip, service)` for `id` and release the previous lease, in that
     /// order: when both are the same subscription, or another watch shares the
     /// old one, it stays open. The released lease ends its subscription only
-    /// after the event manager's grace period, if nothing else holds it.
+    /// after the event manager's grace period, if nothing else holds it. A
+    /// watch whose group was gone holds no lease, and takes one here.
     fn move_lease(
         &self,
-        lease: &Mutex<Lease>,
+        lease: &Mutex<Option<Lease>>,
         manager: &SonosEventManager,
         id: SpeakerId,
         ip: IpAddr,
+        (key, service): (&'static str, Service),
     ) {
         let mut lease = lease.lock();
-        if lease.id == id && lease.ip == ip {
+        if lease.as_ref().is_some_and(|l| l.id == id && l.ip == ip) {
             return;
         }
-        match Lease::acquire(manager, id, ip, lease.key, lease.service) {
+        match Lease::acquire(manager, id, ip, (key, service)) {
             Ok(new) => {
                 tracing::debug!(
                     watch = %self.anchor,
                     property = self.key,
-                    service = ?lease.service,
-                    from = %lease.ip,
+                    service = ?service,
+                    from = ?lease.as_ref().map(|l| l.ip),
                     to = %ip,
                     "moving watch lease"
                 );
-                let old = std::mem::replace(&mut *lease, new);
+                let old = lease.replace(new);
                 drop(lease);
                 drop(old);
             }
@@ -377,6 +391,9 @@ impl Routed {
     /// held before. Only a group watch's pair moves: with its coordinator.
     fn move_told(&self) {
         let target = self.target.lock();
+        let Some(target) = target.as_ref() else {
+            return;
+        };
         let now = self.anchor.told(&target.id);
         let mut told = self.told.lock();
         if told.as_ref() != Some(now) {
@@ -394,6 +411,13 @@ impl Routed {
             release_direct_watch(&self.watched, &old, self.key);
         }
     }
+
+    /// Let go of the pair and both leases, for a group that is gone.
+    fn release(&self) {
+        self.release_told();
+        drop(self.target.lock().take());
+        drop(self.topology.lock().take());
+    }
 }
 
 impl Drop for Routed {
@@ -410,32 +434,33 @@ impl Drop for Routed {
 ///
 /// Holds a lease on the subscription of the speaker's or group's coordinator
 /// (the speaker itself when it is standalone) and follows it when the
-/// topology changes. Dropping it releases whatever lease it holds then.
+/// topology changes. A group watch whose group a regroup dissolved holds
+/// nothing until a topology event names the group again. Dropping it
+/// releases whatever lease it holds then.
 #[must_use = "dropping the watch releases its subscription"]
 pub struct CoordinatorWatch(Arc<Routed>);
 
 impl CoordinatorWatch {
     /// The speaker whose subscription this watch holds now, and its IP.
-    pub fn target(&self) -> (SpeakerId, IpAddr) {
+    /// `None` while the watch is a group's whose id is gone.
+    pub fn target(&self) -> Option<(SpeakerId, IpAddr)> {
         let target = self.0.target.lock();
-        (target.id.clone(), target.ip)
+        target.as_ref().map(|t| (t.id.clone(), t.ip))
     }
 
     /// The IP whose topology subscription this watch holds now.
     #[cfg(test)]
-    pub(crate) fn topology_ip(&self) -> IpAddr {
-        self.0.topology.lock().ip
+    pub(crate) fn topology_ip(&self) -> Option<IpAddr> {
+        self.0.topology.lock().as_ref().map(|t| t.ip)
     }
 }
 
 impl fmt::Debug for CoordinatorWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (target, ip) = self.target();
         f.debug_struct("CoordinatorWatch")
             .field("watch", &self.0.anchor.to_string())
             .field("key", &self.0.key)
-            .field("target", &target)
-            .field("target_ip", &ip)
+            .field("target", &self.target())
             .finish()
     }
 }
