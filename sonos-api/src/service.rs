@@ -30,6 +30,7 @@
 ///         Service::GroupRenderingControl => "GroupRenderingControl",
 ///         Service::ZoneGroupTopology => "ZoneGroupTopology",
 ///         Service::GroupManagement => "GroupManagement",
+///         Service::DeviceProperties => "DeviceProperties",
 ///     }
 /// }
 /// ```
@@ -50,6 +51,10 @@ pub enum Service {
 
     /// GroupManagement service - Manages speaker group membership operations
     GroupManagement,
+
+    /// DeviceProperties service - One speaker's own settings and identity
+    /// (room name, bonding, status light, button lock, microphone)
+    DeviceProperties,
 }
 
 /// Contains the endpoint and service URI information for a UPnP service
@@ -88,6 +93,7 @@ impl Service {
             Service::GroupRenderingControl => "GroupRenderingControl",
             Service::ZoneGroupTopology => "ZoneGroupTopology",
             Service::GroupManagement => "GroupManagement",
+            Service::DeviceProperties => "DeviceProperties",
         }
     }
 
@@ -122,6 +128,11 @@ impl Service {
                 service_uri: "urn:schemas-upnp-org:service:GroupManagement:1",
                 event_endpoint: "GroupManagement/Event",
             },
+            Service::DeviceProperties => ServiceInfo {
+                endpoint: "DeviceProperties/Control",
+                service_uri: "urn:schemas-upnp-org:service:DeviceProperties:1",
+                event_endpoint: "DeviceProperties/Event",
+            },
         }
     }
 
@@ -137,6 +148,7 @@ impl Service {
             Service::GroupRenderingControl => ServiceScope::PerCoordinator,
             Service::ZoneGroupTopology => ServiceScope::PerNetwork,
             Service::GroupManagement => ServiceScope::PerCoordinator,
+            Service::DeviceProperties => ServiceScope::PerSpeaker,
         }
     }
 }
@@ -158,5 +170,6 @@ mod scope_tests {
             Service::GroupManagement.scope(),
             ServiceScope::PerCoordinator
         );
+        assert_eq!(Service::DeviceProperties.scope(), ServiceScope::PerSpeaker);
     }
 }

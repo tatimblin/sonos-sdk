@@ -70,6 +70,7 @@ pub mod property;
 // Event decoding
 pub mod decoder;
 mod diagnostic;
+mod replication_filter;
 
 // Event processing
 mod coordinator_watch;

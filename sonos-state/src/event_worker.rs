@@ -24,6 +24,7 @@ use crate::property::{
     CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position, Property, Scope,
     SleepTimer, TransportActions,
 };
+use crate::replication_filter::ReplicationFilter;
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
     Delivery, RefreshFn, StateStore, StateWatchRegistry, WatchCounts, WriteStamp,
@@ -36,6 +37,8 @@ use crate::state::{
 /// - Decodes them into typed property changes
 /// - Applies changes to the StateStore
 /// - Emits ChangeEvents for watched properties
+/// - Drops DeviceProperties NOTIFYs that only bump the household-wide
+///   settings counters (see [`ReplicationFilter`])
 /// - Emits each changed raw NOTIFY variable for speakers with diagnostics
 ///   watched (see [`emit_diagnostics`])
 /// - Asks for a fresh copy of watched values that events do not carry when an
@@ -112,6 +115,7 @@ fn run_event_loop<I>(
     } = subscriptions;
     let mut panic_count: u64 = 0;
     let mut last_raw = LastRaw::default();
+    let mut replication = ReplicationFilter::default();
 
     for event in events {
         record_delivery(subscriptions, &event);
@@ -127,6 +131,10 @@ fn run_event_loop<I>(
         //    `PropertyChange` is applied under its own lock acquisition), and
         //    the next topology or service event overwrites it wholesale.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if replication.is_replication_only(&event) {
+                tracing::trace!(speaker_ip = %event.speaker_ip, "settings-replication-only NOTIFY dropped");
+                return;
+            }
             emit_diagnostics(&event, &mut last_raw, watched, fanout, ip_to_speaker);
             let stale = handle_event(&event, store, watched, fanout, ip_to_speaker, deliveries);
             if matches!(event.event_data, EventData::ZoneGroupTopology(_)) {
@@ -2796,6 +2804,41 @@ mod tests {
         retain_direct_watch(&watched, &id, RawVariable::KEY);
         emit(rc_notify(ip, 25, 0));
         assert_eq!(diagnostic_lines(&iter).len(), 2);
+    }
+
+    /// A DeviceProperties NOTIFY with its body: the speaker's room name and the
+    /// household's settings counters.
+    fn dp_notify(ip: IpAddr, zone_name: &str, counters: &str) -> EnrichedEvent {
+        use sonos_api::services::device_properties::state::DevicePropertiesState;
+
+        let mut event = volume_event(ip, 0, std::time::Instant::now());
+        event.service = Service::DeviceProperties;
+        event.event_data = EventData::DeviceProperties(DevicePropertiesState::default());
+        event.notify_body = Some(format!(
+            r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><ZoneName>{zone_name}</ZoneName></e:property><e:property><SettingsReplicationState>{counters}</SettingsReplicationState></e:property></e:propertyset>"#
+        ));
+        event
+    }
+
+    #[test]
+    fn diagnostics_skip_a_settings_replication_bump() {
+        let (store, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
+        retain_direct_watch(&watched, &id, RawVariable::KEY);
+        let events = vec![
+            dp_notify(ip, "Den", "R_A,4"),
+            dp_notify(ip, "Den", "R_A,5"),
+            dp_notify(ip, "Study", "R_A,6"),
+        ];
+        run_events(events, &store, &watched, &fanout, &ip_to_speaker);
+        assert_eq!(
+            diagnostic_lines(&iter),
+            [
+                "DeviceProperties.ZoneName Den",
+                "DeviceProperties.SettingsReplicationState R_A,4",
+                "DeviceProperties.ZoneName Study",
+                "DeviceProperties.SettingsReplicationState R_A,6",
+            ]
+        );
     }
 
     #[test]

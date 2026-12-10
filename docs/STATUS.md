@@ -2,7 +2,7 @@
 
 Service completion matrix and development roadmap for the Sonos SDK.
 
-**Last updated:** 2026-09-17
+**Last updated:** 2026-12-09
 
 ## Service Completion Matrix
 
@@ -19,6 +19,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | GroupRenderingControl | Done | Done | Done | Done | Done | Partial [1] | Done |
 | ZoneGroupTopology | Done | Done | Done | Done | Partial [2] | Done | — |
 | GroupManagement | Done | Done | Done [3] | None | None | — | Deferred [4] |
+| DeviceProperties | Partial [5] | Done | Partial [6] | None [7] | None | None | None |
 
 **Footnotes:**
 
@@ -26,6 +27,9 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 2. `GroupMembership`, `Battery` and `RoomName` on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
 3. GroupManagement is action-only (`AddMember`, `RemoveMember`, `ReportTrackBufferingResult`, `SetSourceAreaIds` — no Get operations); poller returns stable empty state so polling never emits spurious change events
 4. The GroupManagement UPnP operations are unexposed in the SDK. The ergonomic group-lifecycle API is implemented over AVTransport instead: `Group::add_speaker` (`x-rincon:` via `SetAVTransportURI`), `Group::remove_speaker` and `Group::dissolve` (`BecomeCoordinatorOfStandaloneGroup`) in `sonos-sdk/src/group.rs`
+5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and one operation, `GetZoneAttributes`. `GetLEDState`, `GetButtonLockState` and the setters are not added yet
+6. Polls `GetZoneAttributes` only (zone name, icon, configuration); the other modelled variables have no Get action and change only through NOTIFYs
+7. No typed property yet: events decode to nothing and reach consumers as diagnostics. sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`. Nothing in sonos-sdk subscribes DeviceProperties yet
 
 ### Unstarted Services
 
@@ -37,7 +41,6 @@ These services are known from Sonos device descriptions but have no implementati
 | AudioIn | None | None | None | None | None | — | — |
 | ConnectionManager | None | None | None | None | None | — | — |
 | ContentDirectory | None | None | None | None | None | — | — |
-| DeviceProperties | None | None | None | None | None | — | — |
 | HTControl | None | None | None | None | None | — | — |
 | MusicServices | None | None | None | None | None | — | — |
 | Queue | None | None | None | None | None | — | — |
@@ -106,7 +109,8 @@ Write operations exposed as ergonomic methods on Speaker and Group.
 
 Adding entirely new services end-to-end using the [4-layer pattern](adding-services.md).
 
-- [ ] DeviceProperties — needs API service and full stack
+- [x] DeviceProperties plumbing: API service, events, polling, diagnostics (no typed properties)
+- [ ] DeviceProperties properties: status light, button lock, microphone, stereo pair
 - [ ] Queue — high user value for playlist management
 - [ ] ContentDirectory — browse media libraries
 - [ ] AlarmClock, MusicServices, AudioIn, HTControl, ConnectionManager, SystemProperties, VirtualLineIn

@@ -78,8 +78,9 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<NewServiceState> {
 - Use `Option<T>` for every field — a UPnP event carries only what changed, and a poll may
   not be able to read every field (a property with no Get operation is always `None` when
   polled)
-- Derive `Debug, Clone, Serialize, Deserialize, PartialEq`. `Serialize`/`Deserialize` are
-  load-bearing: the poller round-trips this type through JSON to diff snapshots
+- Derive `Debug, Clone, Default, Serialize, Deserialize, PartialEq`. `PartialEq` is
+  load-bearing: the registration task compares each poll with the last one and delivers it
+  only when it differs
 - Add doc comments for each field
 - The UPnP event struct `NewServiceEvent` lives in `events.rs` and converts to this type
   through `into_state()`
@@ -129,7 +130,7 @@ event is type-erased, so the arm downcasts it and calls `into_state()`:
 fn convert_api_event_data(
     service: sonos_api::Service,
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
-) -> EventProcessingResult<EventData> {
+) -> Result<EventData, String> {
     // ... `use` lines and the `mismatch` closure ...
 
     Ok(match service {
@@ -178,9 +179,16 @@ state from its arm without a request, so no change is seen after the first poll.
 
 ### Step 5: Add Tests
 
-Event parsing is tested in sonos-api, next to `into_state()`. In sonos-events, extend the
-processor tests if the new service's NOTIFY needs anything beyond the shared path; the polling
-arm itself only runs against a real speaker (see Step 6).
+Event parsing is tested in sonos-api, next to `into_state()`, preferably against a real
+captured NOTIFY. In sonos-events, add a test in `src/events/processor.rs` that parses a NOTIFY
+with `EventProcessor` and converts it with `convert_api_event_data`: it fails if the arm is
+missing, because the wildcard returns an error. The polling arm itself only runs against a real
+speaker (see Step 6).
+
+A service with no typed properties yet still needs an arm in sonos-state's `decode_event`
+(returning `vec![]`) so the `New-service wildcard` there stays unreached. Its NOTIFYs then
+reach consumers as diagnostics (`Speaker::watch_diagnostics()`) as soon as something holds a
+subscription to it.
 
 ### Step 6: Verify
 

@@ -90,10 +90,10 @@ cargo check
 - Implements the `UPnPOperation` trait for all UPnP operations
 - Provides `SonosClient::execute_enhanced()` for operation execution, plus
   `subscribe()`/`subscribe_with_timeout()` for UPnP event subscriptions
-- Covers the five services in the `Service` enum: AVTransport (30 ops),
-  RenderingControl (11 ops: Get/Set Volume, Mute, Bass, Treble, Loudness +
-  SetRelativeVolume), GroupRenderingControl (6 ops), GroupManagement (4 ops),
-  ZoneGroupTopology (1 op)
+- Covers the six services in the `Service` enum: AVTransport (30 ops),
+  RenderingControl (14 ops: Get/Set Volume, Mute, Bass, Treble, Loudness, EQ +
+  SetRelativeVolume, GetOutputFixed), GroupRenderingControl (6 ops), GroupManagement (4 ops),
+  ZoneGroupTopology (1 op), DeviceProperties (1 op: GetZoneAttributes)
 - Stateless design - no device state; each operation is independent
 - Owns the HTTP transport as the private `soap` module (`sonos-api/src/soap/`): one
   process-wide `SoapClient` over a shared `ureq` 3 agent (5 s connect, 10 s response,

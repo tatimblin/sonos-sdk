@@ -12,7 +12,8 @@ pub(crate) fn convert_api_event_data(
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
 ) -> Result<EventData, String> {
     use sonos_api::services::{
-        av_transport::AVTransportEvent, group_management::GroupManagementEvent,
+        av_transport::AVTransportEvent, device_properties::DevicePropertiesEvent,
+        group_management::GroupManagementEvent,
         group_rendering_control::GroupRenderingControlEvent,
         rendering_control::RenderingControlEvent, zone_group_topology::ZoneGroupTopologyEvent,
     };
@@ -50,9 +51,38 @@ pub(crate) fn convert_api_event_data(
                 .map_err(mismatch)?
                 .into_state(),
         ),
+        sonos_api::Service::DeviceProperties => EventData::DeviceProperties(
+            api_event_data
+                .downcast::<DevicePropertiesEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an `EventData` variant and an arm above; until then
         // its NOTIFYs are logged at `warn` and dropped.
         _ => return Err(format!("no EventData for {service:?}: add an arm here")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonos_api::events::EventProcessor;
+    use sonos_api::Service;
+
+    #[test]
+    fn device_properties_notify_becomes_its_state() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><ZoneName>Basement</ZoneName></e:property><e:property><Invisible>0</Invisible></e:property></e:propertyset>"#;
+        let parsed = EventProcessor::new()
+            .process_upnp_event(Service::DeviceProperties, body)
+            .unwrap();
+
+        let data = convert_api_event_data(Service::DeviceProperties, parsed).unwrap();
+
+        let EventData::DeviceProperties(state) = data else {
+            panic!("expected DeviceProperties, got {data:?}");
+        };
+        assert_eq!(state.zone_name.as_deref(), Some("Basement"));
+        assert_eq!(state.invisible, Some(false));
+    }
 }
