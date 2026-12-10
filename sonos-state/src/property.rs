@@ -1018,8 +1018,8 @@ fn absolute_album_art_url(uri: &str, speaker_ip: std::net::IpAddr) -> Option<Str
 /// one for itself, so a member reads the coordinator's copy, as it does for
 /// [`CurrentTrack`].
 ///
-/// It has the same fields as [`CurrentTrack`] but is its own type, because
-/// the store keeps one value per property type.
+/// It has the same fields as [`CurrentTrack`] except `duration_ms`, and is its
+/// own type because the store keeps one value per property type.
 ///
 /// `#[non_exhaustive]`: build one with [`NextTrack::new`] and the `with_*`
 /// setters, or parse the device's values with [`NextTrack::from_upnp`].

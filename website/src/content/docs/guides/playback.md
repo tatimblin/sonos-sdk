@@ -244,8 +244,8 @@ match media.source() {
 ```
 
 `next_track` is the track that plays after this one, with the same fields as
-`current_track`. No request returns it, so it has no `fetch()`: watch it, and
-the speaker's first event fills it. It is empty when the source has no next
+`current_track` except `duration_ms`. No request returns it, so it has no
+`fetch()`: watch it, and the speaker's first event fills it. It is empty when the source has no next
 track, as on Spotify Connect or the last track of the queue:
 
 ```rust

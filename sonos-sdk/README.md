@@ -211,7 +211,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `transport_status` | `TransportStatus` | `Ok`, `ErrorOccurred` after a failed playback, or `Other(String)`; `.is_ok()` |
 | `valid_play_modes` | `ValidPlayModes` | Play modes the source allows: `can_shuffle()`, `can_repeat()`, `can_repeat_one()`, `can_crossfade()`, `allows(PlayMode)`. Event-only (no `fetch()`) |
 | `media_source` | `MediaSource` | What the group plays from: `.uri`, `.title` (station or service name), `.source()` (queue, TV, line-in, Spotify Connect/AirPlay...) |
-| `next_track` | `NextTrack` | The track that plays next: same fields as `current_track`, `.is_empty()` when there is none. Event-only (no `fetch()`) |
+| `next_track` | `NextTrack` | The track that plays next: same fields as `current_track` except `duration_ms`, `.is_empty()` when there is none. Event-only (no `fetch()`) |
 | `queue_position` | `QueuePosition` | The current track's number and the track count: `.track` (1-based, 0 for none), `.total`. The queue's while the group plays it |
 
 ### Grouping (ZoneGroupTopology)
