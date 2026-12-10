@@ -686,14 +686,18 @@ its leave NOTIFY, the only one describing it as standalone again, reached the ga
 still a member. Before this, the Basement read `CurrentTrack.uri = "x-rincon:<Roam>"` after it
 left; now it reads `""`. Older held events describe it as a member and are not applied.
 
-Last, for each flipped speaker it asks for a fetch of every coordinator-owned property
-(`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`, `PlayMode`,
-`CrossfadeMode`, `TransportActions`, `TransportStatus`, `SleepTimer`, `MediaSource`, `QueuePosition`, `Queue`) that is watched on the speaker or on a member
-of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
-coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
-and an event may not come to fill it soon. The moved watch's new subscription (see below)
+Last, for each listed speaker whose coordinator changed it asks for a fetch of every
+coordinator-owned property (`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`,
+`PlayMode`, `CrossfadeMode`, `TransportActions`, `TransportStatus`, `SleepTimer`,
+`MediaSource`, `QueuePosition`, `Queue`) watched on that speaker
+(`coordinator_change_refreshes`), from its new coordinator, asking for each
+`(coordinator, key)` pair once. That covers every flipped speaker and every member of a group
+whose coordinator flipped, and also a member that moved straight from one group to another,
+which flipped neither way. The watch now reads another speaker's copy, which may be missing or
+out of date, and an event may not come to fill it soon. The moved watch's new subscription (see below)
 sends one when it opens, but only if that coordinator was not subscribed already, and not at
-all if its SUBSCRIBE fails. The fetch's write emits the `ChangeEvent` the drop did not, so
+all if its SUBSCRIBE fails. A value the new coordinator already had was told by the move
+(below), and the fetch writing it again changes nothing and tells nobody. The fetch's write emits the `ChangeEvent` the drop did not, so
 `iter()` and `get_property()` agree again once it lands: `set_property_stamped` tells every
 speaker that reads the bag it wrote, which for a coordinator-owned property is the coordinator
 and every member of its group (4.1). Until it lands, or if it fails, a read returns `None`
