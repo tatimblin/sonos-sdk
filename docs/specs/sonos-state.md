@@ -1045,8 +1045,11 @@ an SDK developer needs to see what a speaker actually sent.
 - **Off by default.** The watched-pairs rule (4.2) applies: the body is parsed only when the
   pair is watched on the speaker that sent it. Otherwise the event costs one map lookup.
 - **Only on change.** The worker thread keeps the last value per `(speaker, service, variable,
-  channel)` (`LastRaw`), only for speakers with diagnostics watched. A speaker's entries are
-  dropped on its first event after the watch ends, so a new watch reports values afresh.
+  channel)` (`LastRaw`), only for speakers with diagnostics watched. Each watch entry carries a
+  generation (`WatchHolds::generation`, new whenever the pair is watched again) and the cache
+  is tagged with it, so a new watch reports values afresh even when the speaker sent nothing
+  between the old watch ending and the new one starting. A speaker's entries are freed on its
+  first event after the watch ends.
   `Diagnostic` is never stored: `PropertyChange::apply` reports it `Unchanged`.
 - **Coverage.** Only NOTIFYs of subscriptions some property watch already holds: a diagnostics
   watch opens none, because subscribing a service the speaker does not serve (a satellite's

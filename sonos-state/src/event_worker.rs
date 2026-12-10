@@ -20,8 +20,8 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{GroupMembership, Position, Property, Scope};
 use crate::state::{
-    is_pair_watched, reads_coordinator, ChangeEvent, ChangeSource, PolledSubscriptions, RefreshFn,
-    StateStore, WatchCounts, WriteStamp,
+    is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource,
+    PolledSubscriptions, RefreshFn, StateStore, WatchCounts, WriteStamp,
 };
 
 /// Spawns the state event worker thread
@@ -156,8 +156,9 @@ pub(crate) fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &Enri
 }
 
 /// The last value of each raw variable per speaker, kept only while
-/// diagnostics are watched on it. Keyed by service, variable and channel.
-type LastRaw = HashMap<SpeakerId, HashMap<(Service, String, Option<String>), String>>;
+/// diagnostics are watched on it, tagged with that watch's generation so a
+/// new watch starts empty. Keyed by service, variable and channel.
+type LastRaw = HashMap<SpeakerId, (u64, HashMap<(Service, String, Option<String>), String>)>;
 
 /// Emit every variable in `event`'s NOTIFY body whose value differs from the
 /// last one seen, as a [`PropertyChange::Diagnostic`] from the speaker that sent
@@ -179,13 +180,20 @@ fn emit_diagnostics(
     let Some(speaker_id) = ip_to_speaker.read().get(&event.speaker_ip).cloned() else {
         return;
     };
-    if !is_pair_watched(&watched.read(), &speaker_id, RawVariable::KEY) {
-        // Forget it, so a later watch reports the speaker's values afresh.
+    let Some(generation) = watch_generation(&watched.read(), &speaker_id, RawVariable::KEY) else {
+        // Free the values of a watch that has ended.
         last_raw.remove(&speaker_id);
         return;
-    }
+    };
     let stamp = WriteStamp::observed_at(ChangeSource::Event, event.observed_at);
-    let seen = last_raw.entry(speaker_id.clone()).or_default();
+    let (seen_generation, seen) = last_raw
+        .entry(speaker_id.clone())
+        .or_insert_with(|| (generation, HashMap::new()));
+    if *seen_generation != generation {
+        // A new watch since these values were seen: report them all again.
+        *seen_generation = generation;
+        seen.clear();
+    }
     for raw in raw_variables(event.service, body) {
         let key = (raw.service, raw.variable.clone(), raw.channel.clone());
         if seen.get(&key) == Some(&raw.value) {
@@ -2234,10 +2242,10 @@ mod tests {
         );
     }
 
-    /// Values seen under an earlier watch are forgotten when it ends, so a new
-    /// one reports the speaker's values again rather than only later changes.
+    /// A quiet speaker may send nothing between one watch ending and the next
+    /// starting; the new watch must still report its values afresh.
     #[test]
-    fn a_new_diagnostics_watch_reports_values_afresh() {
+    fn a_rewatch_with_no_event_in_between_reports_values_afresh() {
         let (_, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
         let mut last_raw = LastRaw::default();
         let mut emit =
@@ -2248,7 +2256,6 @@ mod tests {
         assert_eq!(diagnostic_lines(&iter).len(), 2);
 
         watched.write().clear();
-        emit(rc_notify(ip, 25, 0));
         retain_direct_watch(&watched, &id, RawVariable::KEY);
         emit(rc_notify(ip, 25, 0));
         assert_eq!(diagnostic_lines(&iter).len(), 2);
