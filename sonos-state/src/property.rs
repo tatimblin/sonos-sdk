@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use sonos_api::Service;
 
-use crate::model::{GroupId, SpeakerId, SpeakerInfo};
+use crate::model::{channel_map_entries, GroupId, SatelliteRole, SpeakerId, SpeakerInfo};
 
 // ============================================================================
 // Base Property trait
@@ -1878,6 +1878,43 @@ impl ChannelRole {
             _ => Self::Other(channels.to_string()),
         }
     }
+
+    /// A short human-readable label, such as "Left surround". Surround and
+    /// sub roles use [`SatelliteRole::label`]'s wording.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Main => "Main",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::LeftSurround => SatelliteRole::LeftSurround.label(),
+            Self::RightSurround => SatelliteRole::RightSurround.label(),
+            Self::Sub => SatelliteRole::Sub.label(),
+            Self::Other(_) => "Other",
+        }
+    }
+
+    /// The role as `Speaker::satellites()` reports it, or `None` for a main,
+    /// left or right speaker, which is never a satellite.
+    pub fn satellite_role(&self) -> Option<SatelliteRole> {
+        match self {
+            Self::LeftSurround => Some(SatelliteRole::LeftSurround),
+            Self::RightSurround => Some(SatelliteRole::RightSurround),
+            Self::Sub => Some(SatelliteRole::Sub),
+            Self::Other(channels) => Some(SatelliteRole::Other(channels.clone())),
+            Self::Main | Self::Left | Self::Right => None,
+        }
+    }
+}
+
+impl From<SatelliteRole> for ChannelRole {
+    fn from(role: SatelliteRole) -> Self {
+        match role {
+            SatelliteRole::LeftSurround => Self::LeftSurround,
+            SatelliteRole::RightSurround => Self::RightSurround,
+            SatelliteRole::Sub => Self::Sub,
+            SatelliteRole::Other(channels) => Self::Other(channels),
+        }
+    }
 }
 
 /// One speaker of a bonded set and the channels it plays
@@ -1955,12 +1992,8 @@ impl BondedSet {
     /// `HTSatChanMapSet` wins. Both empty is [`Self::standalone`].
     pub fn from_channel_maps(ht_sat_chan_map_set: &str, channel_map_set: &str) -> Self {
         let members = |map: &str| -> Vec<BondedMember> {
-            map.split(';')
-                .filter_map(|entry| {
-                    let (id, channels) = entry.split_once(':')?;
-                    let id = id.trim();
-                    (!id.is_empty()).then(|| BondedMember::new(SpeakerId::new(id), channels.trim()))
-                })
+            channel_map_entries(map)
+                .map(|(id, channels)| BondedMember::new(SpeakerId::new(id), channels))
                 .collect()
         };
 
@@ -2662,6 +2695,27 @@ mod tests {
             ("", ChannelRole::Other(String::new())),
         ] {
             assert_eq!(ChannelRole::from_channels(channels), role, "{channels}");
+        }
+    }
+
+    /// A satellite's `ChannelRole` and `SatelliteRole` convert into each other
+    /// and share a label.
+    #[test]
+    fn test_channel_role_matches_satellite_role() {
+        for channels in ["LR", "RR", "SW", "LH"] {
+            let channel_role = ChannelRole::from_channels(channels);
+            let satellite_role = SatelliteRole::from_channels(channels);
+            assert_eq!(
+                channel_role.satellite_role().as_ref(),
+                Some(&satellite_role)
+            );
+            assert_eq!(ChannelRole::from(satellite_role.clone()), channel_role);
+            if !matches!(satellite_role, SatelliteRole::Other(_)) {
+                assert_eq!(channel_role.label(), satellite_role.label());
+            }
+        }
+        for main in ["LF,RF", "LF,LF", "RF,RF"] {
+            assert_eq!(ChannelRole::from_channels(main).satellite_role(), None);
         }
     }
 

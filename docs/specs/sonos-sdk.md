@@ -1150,7 +1150,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |
-| `BondedSet`, `BondKind`, `BondedMember`, `ChannelRole` | The stereo pair or home theater a speaker belongs to, each member's channels and its role (`HTSatChanMapSet`, `ChannelMapSet`) |
+| `BondedSet`, `BondKind`, `BondedMember`, `ChannelRole` | The stereo pair or home theater a speaker belongs to, each member's channels and its role (`HTSatChanMapSet`, `ChannelMapSet`). A satellite's `ChannelRole` converts to and from the `SatelliteRole` that `Speaker::satellites()` reports (`satellite_role()`, `From<SatelliteRole>`), and both parse the map with one parser |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |

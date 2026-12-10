@@ -1,6 +1,7 @@
 //! Home theater satellites: surrounds and subs bonded to a main speaker.
 
 use super::SpeakerId;
+use crate::property::ChannelRole;
 use serde::{Deserialize, Serialize};
 
 /// The channel a satellite plays for its main speaker.
@@ -25,12 +26,16 @@ pub enum SatelliteRole {
 
 impl SatelliteRole {
     /// Map a channel code from `HTSatChanMapSet` to a role.
+    ///
+    /// Reads the code with [`ChannelRole::from_channels`], so the two role
+    /// types agree on every code. A code that is not a surround or a sub is
+    /// kept in [`Self::Other`].
     pub fn from_channels(channels: &str) -> Self {
-        match channels {
-            "LR" => Self::LeftSurround,
-            "RR" => Self::RightSurround,
-            "SW" => Self::Sub,
-            other => Self::Other(other.to_string()),
+        match ChannelRole::from_channels(channels) {
+            ChannelRole::LeftSurround => Self::LeftSurround,
+            ChannelRole::RightSurround => Self::RightSurround,
+            ChannelRole::Sub => Self::Sub,
+            _ => Self::Other(channels.trim().to_string()),
         }
     }
 
@@ -65,16 +70,24 @@ impl SatelliteMember {
     }
 }
 
-/// Find `uuid`'s channels in an `HTSatChanMapSet` value.
+/// The `(UUID, CHANNELS)` entries of an `HTSatChanMapSet` or `ChannelMapSet`
+/// value, trimmed, in the order Sonos lists them.
 ///
 /// The value is `;`-separated `UUID:CHANNELS` entries, for example
-/// `RINCON_A:LF,RF;RINCON_B:LR;RINCON_C:RR`. Returns `None` when `uuid` has no
-/// entry.
-pub(crate) fn channels_for<'a>(chan_map_set: &'a str, uuid: &str) -> Option<&'a str> {
-    chan_map_set.split(';').find_map(|entry| {
+/// `RINCON_A:LF,RF;RINCON_B:LR;RINCON_C:RR`. Entries with no `:` or no UUID
+/// are skipped.
+pub(crate) fn channel_map_entries(map: &str) -> impl Iterator<Item = (&str, &str)> {
+    map.split(';').filter_map(|entry| {
         let (id, channels) = entry.split_once(':')?;
-        (id.trim() == uuid).then(|| channels.trim())
+        let id = id.trim();
+        (!id.is_empty()).then(|| (id, channels.trim()))
     })
+}
+
+/// Find `uuid`'s channels in an `HTSatChanMapSet` value. Returns `None` when
+/// `uuid` has no entry.
+pub(crate) fn channels_for<'a>(chan_map_set: &'a str, uuid: &str) -> Option<&'a str> {
+    channel_map_entries(chan_map_set).find_map(|(id, channels)| (id == uuid).then_some(channels))
 }
 
 #[cfg(test)]
@@ -104,6 +117,13 @@ mod tests {
     }
 
     #[test]
+    fn channel_map_entries_skips_malformed_entries() {
+        let entries: Vec<_> =
+            channel_map_entries(" RINCON_A : LF,LF ;junk;:RF;RINCON_B:RF,RF;").collect();
+        assert_eq!(entries, [("RINCON_A", "LF,LF"), ("RINCON_B", "RF,RF")]);
+    }
+
+    #[test]
     fn roles_map_from_channel_codes() {
         assert_eq!(
             SatelliteRole::from_channels("LR"),
@@ -114,6 +134,11 @@ mod tests {
             SatelliteRole::RightSurround
         );
         assert_eq!(SatelliteRole::from_channels("SW"), SatelliteRole::Sub);
+        assert_eq!(SatelliteRole::from_channels("SW,SW"), SatelliteRole::Sub);
+        assert_eq!(
+            SatelliteRole::from_channels("LF,RF"),
+            SatelliteRole::Other("LF,RF".to_string())
+        );
         assert_eq!(
             SatelliteRole::from_channels("LH"),
             SatelliteRole::Other("LH".to_string())

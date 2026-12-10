@@ -184,4 +184,6 @@ Each `Satellite` has its `id`, `role` (a `SatelliteRole`), and the
 `model_name` and `ip` that discovery reported. Those two are `None` if
 discovery never heard from the device itself. The list comes from the latest
 topology, so adding or removing a sub in the Sonos app shows up on the next
-call. It is empty for a speaker with no satellites.
+call. It is empty for a speaker with no satellites. The main speaker's
+`bonded_set` property lists the same satellites alongside the main speaker
+itself; its `ChannelRole` converts to and from `SatelliteRole`.
