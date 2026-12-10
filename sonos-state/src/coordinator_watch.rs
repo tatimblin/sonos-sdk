@@ -32,6 +32,18 @@
 //! coordinator's pair watched, and the coordinator would emit `ChangeEvent`s
 //! that only its member asked for. The private key still belongs to the
 //! service, so the subscription counts as live while the lease is held.
+//!
+//! A group-scoped property (`GroupVolume`, ...) is followed the same way, by
+//! group id rather than by speaker. A [`CoordinatorWatch`] from
+//! [`CoordinatorWatches::acquire_group`] leases the subscription of the
+//! group's coordinator, and moves when a topology event names another
+//! coordinator for the same group id: Sonos keeps a group's id when
+//! coordination is delegated, or when the coordinator leaves a group that
+//! carries on. A group's values are emitted on its coordinator, so this watch
+//! holds the coordinator's `(id, key)` in the watched set and moves it with
+//! the lease. Its topology lease is on the coordinator too. A watch whose
+//! group id is gone stays where it was: nothing writes that group's values
+//! any more.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -41,7 +53,7 @@ use parking_lot::{Mutex, RwLock};
 use sonos_api::Service;
 use sonos_events::{EventManagerError, SonosEventManager, WatchGuard};
 
-use crate::model::SpeakerId;
+use crate::model::{GroupId, SpeakerId};
 use crate::state::{release_direct_watch, retain_direct_watch, StateStore, WatchCounts};
 
 /// The watched-set key the topology leases register under. No property
@@ -103,32 +115,74 @@ impl CoordinatorWatches {
         key: &'static str,
         service: Service,
     ) -> Result<CoordinatorWatch, EventManagerError> {
+        self.acquire_anchored(
+            store,
+            watched,
+            Anchor::Speaker(speaker_id.clone()),
+            (speaker_id, speaker_ip),
+            key,
+            service,
+        )
+    }
+
+    /// Lease the `service` subscription of `group_id`'s coordinator now, and
+    /// hold that coordinator's `(id, key)` in the watched set, which is where
+    /// the group's values are emitted. Both follow the group's coordinator.
+    /// `coordinator` is used when the store does not know the group.
+    pub(crate) fn acquire_group(
+        &self,
+        store: &RwLock<StateStore>,
+        watched: &Arc<RwLock<WatchCounts>>,
+        group_id: &GroupId,
+        coordinator: (&SpeakerId, IpAddr),
+        key: &'static str,
+        service: Service,
+    ) -> Result<CoordinatorWatch, EventManagerError> {
+        self.acquire_anchored(
+            store,
+            watched,
+            Anchor::Group(group_id.clone()),
+            coordinator,
+            key,
+            service,
+        )
+    }
+
+    fn acquire_anchored(
+        &self,
+        store: &RwLock<StateStore>,
+        watched: &Arc<RwLock<WatchCounts>>,
+        anchor: Anchor,
+        (fallback_id, fallback_ip): (&SpeakerId, IpAddr),
+        key: &'static str,
+        service: Service,
+    ) -> Result<CoordinatorWatch, EventManagerError> {
         let manager = self.manager()?;
         let mut watches = self.watches.lock();
-        let (own_ip, (id, ip)) = {
-            let store = store.read();
-            (
-                store.speaker_ip(speaker_id, speaker_ip),
-                store.coordinator_target(speaker_id, speaker_ip),
-            )
-        };
+        let at = anchor
+            .resolve(&store.read(), fallback_ip)
+            .unwrap_or_else(|| Placement::on(fallback_id.clone(), fallback_ip));
+        let (topology_id, topology_ip) = at.topology;
         let topology = Lease::acquire(
             &manager,
-            speaker_id.clone(),
-            own_ip,
+            topology_id,
+            topology_ip,
             TOPOLOGY_KEY,
             Service::ZoneGroupTopology,
         )?;
-        let target = Lease::acquire(&manager, id, ip, target_key(service), service)?;
-        // The speaker's own pair is what its watchers are told about. Held
-        // directly rather than through the subscription, which may be another
-        // speaker's and is torn down on its own schedule.
-        retain_direct_watch(watched, speaker_id, key);
+        let (target_id, target_ip) = at.target;
+        let target = Lease::acquire(&manager, target_id, target_ip, target_key(service), service)?;
+        // The pair the watchers are told about. Held directly rather than
+        // through the subscription, which may be another speaker's and is
+        // torn down on its own schedule.
+        let told = anchor.told(&target.id).clone();
+        retain_direct_watch(watched, &told, key);
         let routed = Arc::new(Routed {
-            speaker_id: speaker_id.clone(),
-            speaker_ip,
+            anchor,
+            fallback_ip,
             key,
             watched: Arc::clone(watched),
+            told: Mutex::new(told),
             target: Mutex::new(target),
             topology: Mutex::new(topology),
         });
@@ -137,9 +191,9 @@ impl CoordinatorWatches {
         Ok(CoordinatorWatch(routed))
     }
 
-    /// Move every watch whose speaker's coordinator is no longer the one it
-    /// holds a lease on, and every topology lease whose speaker's IP changed.
-    /// Called after the topology changes, with no lock held.
+    /// Move every watch whose speaker's or group's coordinator is no longer
+    /// the one it holds a lease on, and every topology lease whose speaker's
+    /// IP changed. Called after the topology changes, with no lock held.
     pub(crate) fn retarget(&self, store: &RwLock<StateStore>) {
         let Ok(manager) = self.manager() else {
             return;
@@ -147,35 +201,93 @@ impl CoordinatorWatches {
         let mut watches = self.watches.lock();
         watches.retain(|watch| watch.strong_count() > 0);
         for routed in watches.iter().filter_map(Weak::upgrade) {
-            let (own_ip, (id, ip)) = {
-                let store = store.read();
-                (
-                    store.speaker_ip(&routed.speaker_id, routed.speaker_ip),
-                    store.coordinator_target(&routed.speaker_id, routed.speaker_ip),
-                )
+            // A group that is gone has no coordinator to follow.
+            let Some(at) = routed.anchor.resolve(&store.read(), routed.fallback_ip) else {
+                continue;
             };
-            routed.move_lease(
-                &routed.topology,
-                &manager,
-                routed.speaker_id.clone(),
-                own_ip,
-            );
-            routed.move_lease(&routed.target, &manager, id, ip);
+            let (topology_id, topology_ip) = at.topology;
+            routed.move_lease(&routed.topology, &manager, topology_id, topology_ip);
+            let (target_id, target_ip) = at.target;
+            routed.move_lease(&routed.target, &manager, target_id, target_ip);
+            routed.move_told();
+        }
+    }
+}
+
+/// What a watch follows.
+enum Anchor {
+    /// A speaker's coordinator-owned property, emitted on the speaker itself.
+    Speaker(SpeakerId),
+    /// A group-scoped property, emitted on the group's coordinator.
+    Group(GroupId),
+}
+
+/// Where a watch's leases belong: the `(id, ip)` whose service subscription
+/// it leases, and the one whose topology subscription it leases.
+struct Placement {
+    target: (SpeakerId, IpAddr),
+    topology: (SpeakerId, IpAddr),
+}
+
+impl Placement {
+    /// Both leases on one speaker.
+    fn on(id: SpeakerId, ip: IpAddr) -> Self {
+        Self {
+            target: (id.clone(), ip),
+            topology: (id, ip),
+        }
+    }
+}
+
+impl Anchor {
+    /// Where the leases belong now, or `None` for a group the store does not
+    /// know. `fallback_ip` stands in for an IP the store does not know.
+    fn resolve(&self, store: &StateStore, fallback_ip: IpAddr) -> Option<Placement> {
+        match self {
+            Self::Speaker(id) => Some(Placement {
+                target: store.coordinator_target(id, fallback_ip),
+                topology: (id.clone(), store.speaker_ip(id, fallback_ip)),
+            }),
+            Self::Group(group_id) => {
+                let coordinator = &store.groups.get(group_id)?.coordinator_id;
+                let ip = store.speaker_ip(coordinator, fallback_ip);
+                Some(Placement::on(coordinator.clone(), ip))
+            }
+        }
+    }
+
+    /// The speaker whose `(id, key)` the watchers are told about, when the
+    /// watch leases `coordinator`'s subscription.
+    fn told<'a>(&'a self, coordinator: &'a SpeakerId) -> &'a SpeakerId {
+        match self {
+            Self::Speaker(id) => id,
+            Self::Group(_) => coordinator,
+        }
+    }
+}
+
+impl fmt::Display for Anchor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Speaker(id) => write!(f, "{id}"),
+            Self::Group(id) => write!(f, "group {id}"),
         }
     }
 }
 
 /// One watch: the leases it holds now, and what it needs to take others.
 struct Routed {
-    speaker_id: SpeakerId,
+    anchor: Anchor,
     /// Where to subscribe when the store does not know a speaker's IP.
-    speaker_ip: IpAddr,
+    fallback_ip: IpAddr,
     key: &'static str,
     watched: Arc<RwLock<WatchCounts>>,
+    /// The speaker whose `(id, key)` this watch holds in the watched set.
+    told: Mutex<SpeakerId>,
     /// The coordinator's `service` subscription, under [`target_key`].
     target: Mutex<Lease>,
-    /// The speaker's own topology subscription, which tells this watch when
-    /// to move.
+    /// A topology subscription (the speaker's own, or the group
+    /// coordinator's), which tells this watch when to move.
     topology: Mutex<Lease>,
 }
 
@@ -226,7 +338,7 @@ impl Routed {
         match Lease::acquire(manager, id, ip, lease.key, lease.service) {
             Ok(new) => {
                 tracing::debug!(
-                    speaker = %self.speaker_id,
+                    watch = %self.anchor,
                     property = self.key,
                     service = ?lease.service,
                     from = %lease.ip,
@@ -239,11 +351,24 @@ impl Routed {
             }
             // The worker is gone, so no subscription would deliver anyway.
             Err(e) => tracing::debug!(
-                speaker = %self.speaker_id,
+                watch = %self.anchor,
                 property = self.key,
                 error = %e,
                 "could not move watch lease"
             ),
+        }
+    }
+
+    /// Hold the pair the watchers are told about now, then release the one
+    /// held before. Only a group watch's pair moves: with its coordinator.
+    fn move_told(&self) {
+        let target = self.target.lock();
+        let now = self.anchor.told(&target.id);
+        let mut told = self.told.lock();
+        if *told != *now {
+            retain_direct_watch(&self.watched, now, self.key);
+            release_direct_watch(&self.watched, &told, self.key);
+            *told = now.clone();
         }
     }
 }
@@ -251,16 +376,18 @@ impl Routed {
 impl Drop for Routed {
     fn drop(&mut self) {
         // The leases are released after this, as their fields drop.
-        release_direct_watch(&self.watched, &self.speaker_id, self.key);
+        release_direct_watch(&self.watched, &self.told.lock(), self.key);
     }
 }
 
 /// A watch of a coordinator-owned property of one speaker, returned by
-/// [`StateManager::acquire_coordinator_watch`](crate::StateManager::acquire_coordinator_watch).
+/// [`StateManager::acquire_coordinator_watch`](crate::StateManager::acquire_coordinator_watch),
+/// or of a group-scoped property of one group, returned by
+/// [`StateManager::acquire_group_watch`](crate::StateManager::acquire_group_watch).
 ///
-/// Holds a lease on the subscription of the speaker's coordinator (itself when
-/// it is standalone) and follows it when the topology changes. Dropping it
-/// releases whatever lease it holds then.
+/// Holds a lease on the subscription of the speaker's or group's coordinator
+/// (the speaker itself when it is standalone) and follows it when the
+/// topology changes. Dropping it releases whatever lease it holds then.
 #[must_use = "dropping the watch releases its subscription"]
 pub struct CoordinatorWatch(Arc<Routed>);
 
@@ -282,7 +409,7 @@ impl fmt::Debug for CoordinatorWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (target, ip) = self.target();
         f.debug_struct("CoordinatorWatch")
-            .field("speaker_id", &self.0.speaker_id)
+            .field("watch", &self.0.anchor.to_string())
             .field("key", &self.0.key)
             .field("target", &target)
             .field("target_ip", &ip)

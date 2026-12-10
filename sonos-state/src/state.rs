@@ -1461,6 +1461,38 @@ impl StateManager {
         )
     }
 
+    /// Watch the group-scoped property `key` of `group_id`, whose
+    /// `PerCoordinator` `service` is subscribed on the group's coordinator.
+    ///
+    /// Leases that subscription on the group's coordinator now (`coordinator`
+    /// when the store does not know the group) and holds the coordinator's
+    /// `(id, key)` in the watched set, since a group's `ChangeEvent`s are
+    /// emitted on its coordinator. When a topology change names another
+    /// coordinator for the same group id, the watch moves both to it. A watch
+    /// whose group id is gone stays where it was. Dropping the watch releases
+    /// whichever lease it holds then.
+    ///
+    /// # Errors
+    ///
+    /// [`EventManagerError::WorkerDisconnected`] when events have not been
+    /// started with [`Self::start_events`], or the event worker is gone.
+    pub fn acquire_group_watch(
+        &self,
+        group_id: &GroupId,
+        coordinator: (&SpeakerId, IpAddr),
+        key: &'static str,
+        service: Service,
+    ) -> std::result::Result<CoordinatorWatch, EventManagerError> {
+        self.coordinator_watches.acquire_group(
+            &self.store,
+            &self.watched,
+            group_id,
+            coordinator,
+            key,
+            service,
+        )
+    }
+
     /// Get access to the event manager (if configured)
     ///
     /// This allows PropertyHandle::watch() to open UPnP subscriptions

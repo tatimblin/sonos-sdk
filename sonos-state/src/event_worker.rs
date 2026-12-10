@@ -3769,4 +3769,153 @@ mod tests {
             vec![(group.basement.clone(), PropertyChange::Mute(Mute(true)))]
         );
     }
+
+    // ========================================================================
+    // A group's watch following its coordinator
+    // ========================================================================
+
+    /// A topology NOTIFY with one group per entry of `(coordinator, id,
+    /// members)`, from the Roam and the Basement.
+    fn zone_groups(groups: &[(&str, &str, &[&str])]) -> EnrichedEvent {
+        use sonos_api::services::zone_group_topology::events::{
+            ZoneGroupInfo, ZoneGroupMemberInfo,
+        };
+        use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
+
+        let member = |uuid: &str| {
+            let ip = if uuid == "RINCON_ROAM" {
+                ROAM_IP
+            } else {
+                BASEMENT_IP
+            };
+            let location = format!("http://{ip}:1400/xml/device_description.xml");
+            ZoneGroupMemberInfo::new(uuid, &location, uuid)
+        };
+        let groups = groups
+            .iter()
+            .map(|(coordinator, id, members)| {
+                ZoneGroupInfo::new(
+                    *coordinator,
+                    *id,
+                    members.iter().map(|m| member(m)).collect(),
+                )
+            })
+            .collect();
+        notify(
+            ROAM_IP,
+            Service::ZoneGroupTopology,
+            EventData::ZoneGroupTopology(ZoneGroupTopologyState::new(groups)),
+        )
+    }
+
+    /// The Roam's group, its id unchanged, coordinated by the Basement: what
+    /// the Roam delegating coordination to the Basement does.
+    fn led_by_basement() -> EnrichedEvent {
+        zone_groups(&[(
+            "RINCON_BASEMENT",
+            "RINCON_ROAM:1",
+            &["RINCON_ROAM", "RINCON_BASEMENT"],
+        )])
+    }
+
+    /// A `GroupRenderingControl` NOTIFY from `ip` carrying the group volume.
+    fn group_volume_from(ip: &str, volume: u16) -> EnrichedEvent {
+        use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
+
+        let mut grc = GroupRenderingControlState::default();
+        grc.group_volume = Some(volume);
+        notify(
+            ip,
+            Service::GroupRenderingControl,
+            EventData::GroupRenderingControl(grc),
+        )
+    }
+
+    impl WatchedBasement {
+        /// A watch of the Roam's group's `GroupVolume` through the same
+        /// event manager, taken while the Roam coordinates it.
+        fn watch_roam_group_volume(&self, group: &Regrouping) -> crate::CoordinatorWatch {
+            self.watches
+                .acquire_group(
+                    &group.store,
+                    &group.watched,
+                    &GroupId::new("RINCON_ROAM:1"),
+                    (&group.roam, ROAM_IP.parse().unwrap()),
+                    crate::property::GroupVolume::KEY,
+                    Service::GroupRenderingControl,
+                )
+                .unwrap()
+        }
+    }
+
+    /// A group keeps its id when coordination moves to another member. Its
+    /// values then come from the new coordinator's subscription and are
+    /// emitted on it. A group watch used to stay on the speaker that
+    /// coordinated when it was taken, whose events the gate drops.
+    #[test]
+    fn test_a_group_watch_follows_its_group_to_a_new_coordinator_and_back() {
+        use crate::property::GroupVolume;
+
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let manager = group.watch_basement();
+        let volume = manager.watch_roam_group_volume(&group);
+        assert_eq!(volume.target().0, group.roam);
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(led_by_basement(), &manager);
+        assert_eq!(
+            volume.target(),
+            (group.basement.clone(), BASEMENT_IP.parse().unwrap())
+        );
+        assert!(
+            torn_down(&manager.registry, ROAM_IP, Service::GroupRenderingControl),
+            "the Roam's subscription is released"
+        );
+        group.deliver(group_volume_from(BASEMENT_IP, 30), &manager);
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.basement.clone(),
+                PropertyChange::GroupVolume(GroupVolume(30))
+            )]
+        );
+
+        group.deliver(topology(true), &manager);
+        assert_eq!(volume.target().0, group.roam);
+        group.deliver(group_volume_from(ROAM_IP, 31), &manager);
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.roam.clone(),
+                PropertyChange::GroupVolume(GroupVolume(31))
+            )]
+        );
+        assert!(
+            !is_pair_watched(&group.watched.read(), &group.basement, GroupVolume::KEY),
+            "the Basement's pair is released with its lease"
+        );
+    }
+
+    /// A group id a regroup dissolved names no coordinator, so its watch
+    /// stays where it was. It does not follow its old coordinator into
+    /// another group: that group's values are not this group's.
+    #[test]
+    fn test_a_group_watch_stays_put_when_its_group_is_gone() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let manager = group.watch_basement();
+        let volume = manager.watch_roam_group_volume(&group);
+
+        group.deliver(
+            zone_groups(&[(
+                "RINCON_BASEMENT",
+                "RINCON_BASEMENT:6",
+                &["RINCON_ROAM", "RINCON_BASEMENT"],
+            )]),
+            &manager,
+        );
+
+        assert_eq!(volume.target().0, group.roam);
+    }
 }

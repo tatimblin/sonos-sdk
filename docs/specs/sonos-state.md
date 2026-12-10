@@ -163,7 +163,7 @@ src/
 |                     #   StateWatchRegistry
 +-- event_worker.rs   # spawn_state_event_worker: the std::thread event loop
 +-- coordinator_watch.rs # CoordinatorWatch: a PerCoordinator watch that follows
-|                     #   its speaker's coordinator across regroups
+|                     #   its speaker's (or group's) coordinator across regroups
 +-- decoder.rs        # PropertyChange enum + per-service decode functions
 +-- diagnostic.rs     # RawVariable + the generic NOTIFY body reader for diagnostics
 +-- replication_filter.rs # drops DeviceProperties NOTIFYs that only bump the
@@ -739,6 +739,28 @@ watched: a regroup emits a `GroupMembership` event only where `group_membership`
 Before this a watch followed a regroup only if something else, such as a `group_membership`
 watch, held a topology subscription; without one the store never learned of the regroup.
 
+**Group watches.** A group-scoped property (`GroupVolume`, `GroupMute`,
+`GroupVolumeChangeable`) goes through `StateManager::acquire_group_watch(group_id,
+(coordinator_id, coordinator_ip), key, service)`, which returns the same `CoordinatorWatch`
+anchored on a group id instead of a speaker. It leases the subscription and the topology
+subscription of the group's coordinator (`StateStore::groups[group_id].coordinator_id`; the
+given coordinator when the store does not know the group), and holds the coordinator's own
+`(coordinator_id, key)` pair directly, because a group's `ChangeEvent`s are emitted on its
+coordinator. `retarget` moves all three when a topology event names another coordinator for
+the same group id, taking the new pair before releasing the old one. Sonos keeps a group's id
+when its membership changes, and a speaker that leaves a group gets a new id that starts with
+its own UUID (live, 2026-12-09: the Roam's group kept `RINCON_B8E937A84F0601400:2248989843`
+while the Basement joined and left; the Basement's own group went from
+`RINCON_5CAAFDAE58BD01400:728319785` to `...:728319786`). The Roam's group id starts with the
+Bathroom's UUID, so a group id also outlives a change of coordinator. Delegation was not
+exercised live: the Roam plays a Spotify Connect stream whose URI names the Roam, which a
+delegation would not restore exactly. A watch whose group id is gone stays where
+it was, since nothing writes that group's values any more; it does not follow its old
+coordinator into another group. Before this, `GroupPropertyHandle::watch` leased the
+coordinator its `Group` snapshot named, so after a delegation its subscription stayed on a
+member whose events the gate drops, and the group's events, emitted on the new coordinator,
+were not watched.
+
 The returned `WatchHandle` holds the guard and *reads through* `get_property()` on each access
 rather than capturing a value — see [sonos-sdk.md](sonos-sdk.md) §4.3. Reads therefore go through
 `get_resolved()` and observe only what survived the write ordering in 4.1a; a handle cannot
@@ -1080,6 +1102,8 @@ pub(crate) fn resolve_write_target<P: SonosProperty>(&self, speaker_id: &Speaker
   and copies nothing.
 - **Subscriptions**: `acquire_coordinator_watch()` (`src/state.rs`) subscribes the member's
   watch on the coordinator, and moves it when the coordinator changes (3.2).
+  `acquire_group_watch()` does the same for a group-scoped property, following the group id's
+  coordinator (3.3).
   `resolve_subscription_target()` gives the SDK's `fetch()` the coordinator's ID and IP.
 
 `resolve_coordinator()` (`src/state.rs:431`) returns the speaker's own ID when no group data
