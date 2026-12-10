@@ -3,9 +3,9 @@
 //! This module decodes raw events from sonos-events into typed property
 //! changes that can be applied to the StateStore.
 
-use serde::Deserialize;
 use sonos_api::services::audio_in::state::AudioInState;
 use sonos_api::services::av_transport::state::AVTransportState;
+use sonos_api::services::content_directory::DidlObject;
 use sonos_api::services::device_properties::state::DevicePropertiesState;
 use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
 use sonos_api::services::ht_control::state::HTControlState;
@@ -1068,34 +1068,8 @@ pub(crate) fn parse_duration_ms(duration: Option<&str>) -> Option<u64> {
         .checked_add(millis)
 }
 
-/// The one DIDL-Lite `<item>` a track's metadata carries.
-///
-/// Field names are the element **local** names. UPnP sends `dc:title`,
-/// `upnp:album`, `upnp:albumArtURI` and `r:albumArtist`, but quick-xml's serde
-/// deserializer resolves prefixes for us and matches on the local name only, so
-/// `rename = "dc:title"` could never match. Unknown siblings (`res`,
-/// `upnp:class`, `r:streamContent`, ...) are ignored by serde.
-#[derive(Debug, Deserialize)]
-struct DidlItem {
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    creator: Option<String>,
-    #[serde(rename = "albumArtist", default)]
-    album_artist: Option<String>,
-    #[serde(default)]
-    album: Option<String>,
-    #[serde(rename = "albumArtURI", default)]
-    album_art_uri: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DidlLite {
-    #[serde(rename = "item", default)]
-    items: Vec<DidlItem>,
-}
-
-/// Parse DIDL-Lite track metadata into `(title, artist, album, album_art_uri)`.
+/// Parse DIDL-Lite track metadata into `(title, artist, album, album_art_uri)`
+/// from its first `<item>`, read by [`DidlObject::parse_list`].
 ///
 /// Infallible by contract: `sonos-sdk` destructures the tuple directly
 /// (`sonos-sdk/src/property/handles.rs`), and a track whose metadata will not
@@ -1116,51 +1090,38 @@ pub fn parse_track_metadata(
     };
 
     // Strict parse first: valid DIDL is the common case and costs no allocation.
-    // quick-xml unescapes text as it deserializes, and `unescape` rejects any
-    // entity it does not know (`UnrecognizedSymbol`). Real DIDL from streaming
-    // services carries bare `&` in titles and occasional HTML entities, which
-    // the previous `.replace()` chain tolerated by simply leaving them alone. A
-    // strict-only parse would therefore blank out tracks that render fine today,
-    // so a failed parse retries against a copy whose stray ampersands have been
-    // escaped -- turning `&` into `&amp;` and an unknown `&nbsp;` into the
-    // literal text `&nbsp;`, exactly the old lenient outcome. Only if that also
+    // quick-xml unescapes text as it deserializes, and rejects any entity it
+    // does not know. Real DIDL from streaming services carries bare `&` in
+    // titles and occasional HTML entities, so a failed parse retries against a
+    // copy whose stray ampersands have been escaped -- turning `&` into `&amp;`
+    // and an unknown `&nbsp;` into the literal text `&nbsp;`. Only if that also
     // fails (malformed markup, not just a bad entity) is the whole item dropped.
-    let didl = match quick_xml::de::from_str::<DidlLite>(xml) {
-        Ok(didl) => didl,
-        Err(strict_err) => {
-            let repaired = escape_stray_ampersands(xml);
-            match quick_xml::de::from_str::<DidlLite>(&repaired) {
-                Ok(didl) => didl,
-                Err(err) => {
-                    tracing::debug!(
-                        "failed to parse DIDL-Lite track metadata: {strict_err}; \
-                         retry with escaped ampersands also failed: {err}"
-                    );
-                    return (None, None, None, None);
-                }
+    let objects = match DidlObject::parse_list(xml) {
+        Ok(objects) => objects,
+        Err(strict_err) => match DidlObject::parse_list(&escape_stray_ampersands(xml)) {
+            Ok(objects) => objects,
+            Err(err) => {
+                tracing::debug!(
+                    "failed to parse DIDL-Lite track metadata: {strict_err}; \
+                     retry with escaped ampersands also failed: {err}"
+                );
+                return (None, None, None, None);
             }
-        }
+        },
     };
 
-    let Some(item) = didl.items.into_iter().next() else {
+    let Some(item) = objects.into_iter().find(|object| !object.is_container) else {
         return (None, None, None, None);
     };
 
     // `dc:creator` is authoritative; `r:albumArtist` is the fallback Sonos
     // supplies for library tracks that carry no creator.
-    let artist = nonempty(item.creator).or_else(|| nonempty(item.album_artist));
-
     (
-        nonempty(item.title),
-        artist,
-        nonempty(item.album),
-        nonempty(item.album_art_uri),
+        item.title,
+        item.creator.or(item.album_artist),
+        item.album,
+        item.album_art_uri,
     )
-}
-
-/// An element present but empty reads as absent, matching the previous behavior.
-fn nonempty(value: Option<String>) -> Option<String> {
-    value.filter(|s| !s.is_empty())
 }
 
 /// Escape every `&` that does not already begin a well-formed character
@@ -1511,6 +1472,23 @@ mod tests {
         assert_eq!(
             parse_track_metadata(Some("<DIDL-Lite><item><dc:title>Unclosed")),
             (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn test_parse_track_metadata_falls_back_to_album_artist() {
+        let item = |fields: &str| format!("<DIDL-Lite><item>{fields}</item></DIDL-Lite>");
+        let artist = |xml: String| parse_track_metadata(Some(&xml)).1;
+
+        assert_eq!(
+            artist(item("<r:albumArtist>Miles Davis</r:albumArtist>")),
+            Some("Miles Davis".to_string())
+        );
+        assert_eq!(
+            artist(item(
+                "<dc:creator>Sonny Rollins</dc:creator><r:albumArtist>Miles Davis</r:albumArtist>"
+            )),
+            Some("Sonny Rollins".to_string())
         );
     }
 

@@ -793,7 +793,8 @@ returns `BrowsedChildren { objects: Vec<DidlObject>, update_id }`.
 
 `DidlObject::parse_list(xml)` (`src/services/content_directory/didl.rs`) reads the
 DIDL-Lite in `Browse`'s `Result`. Each `<item>` or `<container>` becomes a `DidlObject`
-with its id and parent, `is_container`, `title`, `creator`, `album`, the first
+with its id and parent, `is_container`, `title`, `creator`, `album_artist`
+(`r:albumArtist`), `album`, the first
 `album_art_uri`, `class`, the first `<res>` (`uri`, `protocol_info`, `duration`), and the
 Sonos extensions `description` (`r:description`), `item_type` (`r:type`) and
 `resource_metadata` (`r:resMD`, unescaped). Empty elements read as `None`.
@@ -927,7 +928,7 @@ backwards compatibility.
 | XML | SOAP request/response | `quick-xml` + `serde` | `parse_response(&str)` reads the raw body; matching is on element *local* names, so no namespace preprocessing |
 | XML | UPnP event parsing | `quick-xml` + `serde` | Handles escaped nested XML via custom deserializers (`deserialize_nested`) |
 | XML | Outbound payload escaping | `quick_xml::escape::escape` | `operation::xml_escape` delegates; see §10.3 |
-| DIDL-Lite | Track metadata | — | Not parsed here: `track_metadata()` returns the raw string; `sonos-state` owns the DIDL-Lite model |
+| DIDL-Lite | Track metadata | `quick-xml` + `serde` | `track_metadata()` returns the raw string; `DidlObject::parse_list` reads it, as `sonos-state`'s `parse_track_metadata` does |
 
 ---
 

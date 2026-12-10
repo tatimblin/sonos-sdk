@@ -1512,7 +1512,7 @@ does return is subscription state, managed by `sonos-events` after its grace per
 | Format | Use Case | Library | Notes |
 |--------|----------|---------|-------|
 | Serde derive | Property values, `SpeakerInfo`, `Topology`, `GroupInfo` | `serde` | For consumer persistence; not used internally |
-| DIDL-Lite XML | Track metadata | `quick-xml` + `serde` | `parse_track_metadata` deserializes a private `DidlLite`/`DidlItem` pair. See 5.3a |
+| DIDL-Lite XML | Track metadata | sonos-api's `DidlObject::parse_list` | `parse_track_metadata` reads the first `<item>`. See 5.3a |
 | Device/topology URLs | Speaker IP from a `location` value | `url` | `extract_ip_from_location` (`src/decoder.rs:422`); see 10.3 |
 | `HH:MM:SS[.mmm]` | Positions and durations | Hand-rolled | `parse_duration_ms` (`src/decoder.rs:431`); rejects `NOT_IMPLEMENTED` and returns `None` on overflow. Hand-rolled because this is not a standard duration format any crate parses |
 
@@ -1546,7 +1546,7 @@ does not recognize (`UnrecognizedSymbol`). Real DIDL routinely carries bare `&` 
 and the occasional HTML entity like `&nbsp;`, so a strict-only parse would blank out
 tracks that render fine today — a regression, not a fix. So:
 
-1. **Strict** `quick_xml::de::from_str` first. Valid DIDL is the common case and this costs
+1. **Strict** `DidlObject::parse_list` (sonos-api) first. Valid DIDL is the common case and this costs
    no allocation.
 2. On failure, retry against a copy where `escape_stray_ampersands` has escaped every `&`
    that does not already begin a well-formed character reference. `&` becomes `&amp;`, and
@@ -1563,11 +1563,10 @@ comments, or a matching tag name inside an attribute value. `escape_stray_ampers
 (`src/decoder.rs:568`) deliberately does the *opposite* job — it repairs input so the parser can
 do the unescaping.
 
-**Field names are element *local* names.** quick-xml resolves namespace prefixes, so
-UPnP's `dc:title` deserializes as `title` and `upnp:albumArtURI` as `albumArtURI`;
-`rename = "dc:title"` could never match. `dc:creator` is authoritative for artist, with
-`r:albumArtist` as the fallback Sonos supplies for library tracks carrying no creator.
-This is the workspace's only DIDL-Lite model.
+**One DIDL-Lite model.** The fields come from sonos-api's `DidlObject`, the model `Browse`
+results use too; this crate keeps no DIDL structs of its own. The first non-container object
+is the track. `dc:creator` is authoritative for artist, with `r:albumArtist` as the fallback
+Sonos supplies for library tracks carrying no creator.
 
 #### 5.3b `extract_ip_from_location`: why `url::Url`
 
@@ -1599,8 +1598,8 @@ also returns `None`: this value is a cache key for `ip_to_speaker`, not somethin
 | `tracing` | Logging | Workspace-wide convention |
 
 No async runtime dependency: the worker is a `std::thread` and each subscriber queue is a
-`std::sync::mpsc` channel. `quick-xml` and `url` are also direct dependencies, used by the
-decoder (5.3).
+`std::sync::mpsc` channel. `url` is also a direct dependency, used by the decoder (5.3), and
+`quick-xml` (without serde) is used by `diagnostic.rs` to read raw event variables.
 
 ### 6.2 Dependents (Downstream)
 
