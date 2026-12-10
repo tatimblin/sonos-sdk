@@ -884,6 +884,11 @@ mod tests {
     /// A one-shot HTTP server on an ephemeral port: answers each of the next
     /// `responses.len()` connections with the next canned response, and hands back
     /// the request heads it read.
+    ///
+    /// It closes each connection after one reply, so every reply says
+    /// `Connection: close`, as a Sonos speaker's does. Without it the shared agent
+    /// pools the connection and can send the next request down it before the close
+    /// arrives, which fails that request with a reset.
     fn serve(responses: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
@@ -910,6 +915,7 @@ mod tests {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 heads.push(head);
+                let response = response.replacen("\r\n", "\r\nConnection: close\r\n", 1);
                 (&stream).write_all(response.as_bytes()).unwrap();
             }
             heads

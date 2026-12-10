@@ -646,7 +646,11 @@ folding it in removed that crate, `ureq` 2 and `base64` from the shipped graph.
 
 - **One connection pool.** `SoapClient::get()` returns a process-wide `LazyLock`
   singleton, and every `SonosClient` and `ManagedSubscription` holds a clone of it. The
-  clone is a `ureq::Agent` clone, which shares the pool rather than copying it.
+  clone is a `ureq::Agent` clone, which shares the pool rather than copying it. A Sonos
+  speaker answers every SOAP and GENA request with `Connection: close` (checked on
+  firmware 92.0), so in practice no speaker connection is reused; the pool matters only
+  for a device that keeps connections alive. Test servers in `soap::tests` send the same
+  header, because one that closes without it races the agent's reuse of the connection.
 - **A fault is not a network error.** UPnP reports a refused action as **HTTP 500 with a
   `<s:Fault>` body**. The agent is built with `http_status_as_error(false)`, so every
   status comes back as a response whose body can be read. Mapping an error status straight
@@ -1073,7 +1077,7 @@ proptest! {
 
 | Resource | Acquisition | Release | Pooling |
 |----------|-------------|---------|---------|
-| HTTP connections | On first request to a host | `ureq`'s idle timeout | Yes - one pool in the `SoapClient` singleton |
+| HTTP connections | On each request (speakers answer `Connection: close`) | After the response, or `ureq`'s idle timeout for a keep-alive device | One pool in the `SoapClient` singleton, unused by Sonos speakers |
 | Subscriptions | On `subscribe()` | On `drop()` or `unsubscribe()` | No - per-service lifecycle |
 | XML buffers | Per operation | After parsing | No - short-lived |
 
