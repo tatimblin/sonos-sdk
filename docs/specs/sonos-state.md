@@ -528,7 +528,7 @@ handle_event                       src/event_worker.rs:118
         +-- EventData::ZoneGroupTopology? --> 3.2
         |
         +-- ip_to_speaker lookup                    src/event_worker.rs:161
-        |     miss -> warn + skip
+        |     miss -> debug + skip
         |
         +-- PerCoordinator + not coordinator?       src/event_worker.rs:192
         |     yes -> hold the latest per service, skip (member events carry
@@ -604,7 +604,7 @@ handle_event                       src/event_worker.rs:118
    `Favorites`, `Playlists`, `SoftwareUpdate`) to `store.set()` too, which keeps one household
    copy, and the four group-scoped variants resolve
    `speaker_to_group` first and write to `store.set_group()`. A group-scoped change for a
-   speaker with no group mapping returns `WriteOutcome::Unchanged` and is logged at `warn`
+   speaker with no group mapping returns `WriteOutcome::Unchanged` and is logged at `debug`
    (`log_unmapped_group_change`, `src/decoder.rs:284`) rather than dropped silently.
 7. **Emit if watched** (`src/event_worker.rs:465`): only when `apply` reported
    `WriteOutcome::Changed` *and* `(speaker_id, key)` is in `watched`. Both conditions must hold.
@@ -720,7 +720,7 @@ the `ZoneGroupState` variable is absent. Clearing on that would drop `groups`, `
 and `speaker_to_group` in response to an unrelated update, so `groups()` would report nothing
 and coordinator resolution would fall back to "every speaker is its own coordinator" until the
 next full snapshot arrived. `apply_topology_changes` therefore treats `changes.groups.is_empty()`
-as a *partial* event: it logs at `warn` with the other field counts and returns without
+as a *partial* event: it logs at `debug` with the other field counts and returns without
 touching the store. The cost is that a genuine "all groups dissolved" snapshot cannot be
 expressed by an empty event — but Sonos never sends one, because a speaker that is playing
 nothing is still its own single-member group.
@@ -921,15 +921,15 @@ registered.
 ### 3.4 Error Flow
 
 ```
-unparseable IP       --> StateError::InvalidIpAddress   (src/state.rs:773)
-unknown speaker IP   --> tracing::warn, event skipped   (src/event_worker.rs:173)
-groupless group prop --> tracing::warn, change dropped  (src/decoder.rs:128)
-empty topology event --> tracing::warn, event ignored   (src/event_worker.rs:294)
-unparseable RelTime  --> tracing::debug, no Position emitted (src/decoder.rs:287)
-overflowing duration --> None from parse_duration_ms     (src/decoder.rs:431)
-panic in one event   --> tracing::error + counter, next event runs (src/event_worker.rs:92)
+unparseable IP       --> StateError::InvalidIpAddress   (src/state.rs:1025)
+unknown speaker IP   --> tracing::debug, event skipped  (src/event_worker.rs:391)
+groupless group prop --> tracing::debug, change dropped (src/decoder.rs:284)
+empty topology event --> tracing::debug, event ignored  (src/event_worker.rs:862)
+unparseable RelTime  --> tracing::debug, no Position emitted (src/decoder.rs:711)
+overflowing duration --> None from parse_duration_ms     (src/decoder.rs:1035)
+panic in one event   --> tracing::error + counter, next event runs (src/event_worker.rs:159)
 undecodable field    --> field omitted from Vec<PropertyChange>
-closed fan-out       --> ChangeIterator returns None    (src/iter.rs:207)
+closed fan-out       --> ChangeIterator returns None    (src/iter.rs:206)
 ```
 
 **Error handling philosophy**: only `add_devices()` rejects input outright — an unparseable IP
@@ -1823,7 +1823,7 @@ fallback).
 
 | Data Type | Sensitivity | Protection |
 |-----------|-------------|------------|
-| Speaker IPs and UUIDs | Low (LAN-local) | Logged at `debug`/`warn`, not `info` |
+| Speaker IPs and UUIDs | Low (LAN-local) | Logged mostly at `debug`/`trace`; at `info` only when a speaker's IP changes, and at `error` with a contained panic |
 | Track metadata | Low | No special handling |
 
 ### 10.3 Input Validation
@@ -1846,10 +1846,10 @@ fallback).
 
 | Level | What's Logged | Example |
 |-------|--------------|---------|
-| `warn` | Unknown speaker IP, failed subscribe/unsubscribe, event-manager device registration failure | "Received event from unknown speaker IP" (`src/event_worker.rs:173`); empty topology snapshot (`:294`); unmappable group-scoped change (`src/decoder.rs:128`) |
-| `info` | Manager creation, worker start/stop, speaker IP changes | "State event worker started" (`src/event_worker.rs:40`); `error` is reserved for contained panics (`:96`) |
-| `debug` | Per-event receipt, decode counts, per-change application, emissions | "Decoded {} property changes from event" (`src/event_worker.rs:228`); skipped Position and coordinator-lookup misses |
-| `trace` | Iterator yields | `ChangeIterator::recv` (`src/iter.rs:207`) |
+| `warn` | A watchable property with no `PropertyChange` variant, an unreadable alarm list or software-update payload | "not emitting a change event for {key}: no PropertyChange variant" (`src/state.rs:1386`); unreadable alarm list (`src/property.rs:2853`) |
+| `info` | Worker start/stop, speaker IP changes | "state event worker started (lazy init)" (`src/state.rs:1590`); "state event worker stopped" (`src/event_worker.rs:77`); `error` is reserved for contained panics (`:159`) |
+| `debug` | Decode counts, per-change application, emissions, and the routine drops: events from an unknown speaker IP, topology events with no zone groups, group-scoped changes before the speaker has a group | "decoded {} property changes from event" (`src/event_worker.rs:454`); unknown speaker IP (`:391`); empty topology event (`:862`); unmappable group-scoped change (`src/decoder.rs:284`) |
+| `trace` | Iterator yields | `ChangeIterator::recv` (`src/iter.rs:206`) |
 
 The `debug` level is the intended level for diagnosing "why did my watch not fire?" — it
 traces IP resolution, the coordinator gate, decode output, and the watched-set check, which is
