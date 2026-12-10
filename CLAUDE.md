@@ -91,8 +91,9 @@ cargo check
 - Provides `SonosClient::execute_enhanced()` for operation execution, plus
   `subscribe()`/`subscribe_with_timeout()` for UPnP event subscriptions
 - Covers the eleven services in the `Service` enum: AVTransport (30 ops),
-  RenderingControl (14 ops: Get/Set Volume, Mute, Bass, Treble, Loudness, EQ +
-  SetRelativeVolume, GetOutputFixed), GroupRenderingControl (6 ops), GroupManagement (4 ops),
+  RenderingControl (16 ops: Get/Set Volume, Mute, Bass, Treble, Loudness, EQ,
+  RoomCalibrationStatus + SetRelativeVolume, GetOutputFixed), GroupRenderingControl
+  (6 ops), GroupManagement (4 ops),
   ZoneGroupTopology (1 op), DeviceProperties (5 ops: GetZoneAttributes, Get/Set
   LEDState, Get/Set ButtonLockState), AlarmClock (1 op: ListAlarms), HTControl (1 op:
   GetIRRepeaterState; home-theater speakers only), ContentDirectory (2 ops: Browse,
