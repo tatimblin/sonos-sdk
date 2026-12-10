@@ -37,8 +37,7 @@ down. A timer that runs out sends nothing, so the last snapshot stays until you
 
 `battery` has a value only on a battery speaker (Roam, Move). On any other
 speaker `get()` stays `None` and `fetch()` returns `Ok(None)`. It arrives with
-topology events, which a speaker does not send just because its charge moved,
-so a watched level can be minutes old.
+topology events, which are infrequent, so a watched level can be minutes old.
 
 ```rust
 if let Some(battery) = speaker.battery.fetch()? {

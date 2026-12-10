@@ -49,9 +49,12 @@ Three rows are the exceptions worth knowing:
 - **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
   member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
   fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`
-  stays `None` and `fetch()` returns `Ok(None)`. It changes only when a topology NOTIFY
-  is sent for some reason: a Roam 2 charging at 99% sent none in 30 minutes, so treat
-  the value as minutes old, not live.
+  stays `None` and `fetch()` returns `Ok(None)`. It updates only when a topology NOTIFY
+  arrives. A Roam 2 on its charger at 99-100% sent none in 26 minutes of watching, so
+  treat the value as possibly minutes old. Speakers can also disagree: the Roam's own
+  `GetZoneGroupState` said `BattPct:99,BattTmp:35` for that whole time while every
+  other speaker said `BattPct:100,BattTmp:36`, so `fetch()` (which asks the speaker
+  itself) and an event from another speaker's subscription can differ by a point.
 - **`Topology` emits no change events.** It is the one property whose `to_change()` is not
   overridden, because it is written wholesale by `initialize()` rather than per property.
   It updates the store but cannot ride in a `ChangeEvent`, so it is not watchable.
