@@ -20,7 +20,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | ZoneGroupTopology | Done | Done | Done | Done | Partial [2] | Partial [2] | — |
 | GroupManagement | Done | Done | Done [3] | None | None | — | Deferred [4] |
 | DeviceProperties | Partial [5] | Done | Partial [6] | Partial [7] | Partial [7] | Partial [7] | Partial [7] |
-| AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | None [12] |
+| AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | Done [12] |
 | HTControl | Partial [13] | Done | Partial [14] | Done | Done [15] | Partial [14] | None [16] |
 | ContentDirectory | Partial [17] | Done | Partial [18] | Partial [19] | Partial [20] | Done | None [21] |
 | AudioIn | Partial [22] | Done | Partial [23] | Done | Done [24] | Partial [23] | None [25] |
@@ -35,11 +35,11 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and five operations: `GetZoneAttributes`, `GetLEDState`/`SetLEDState` and `GetButtonLockState`/`SetButtonLockState`. Other DeviceProperties actions are not added
 6. Polls `GetZoneAttributes` (zone name, icon, configuration), `GetLEDState` and `GetButtonLockState`; the other modelled variables have no Get action and change only through NOTIFYs
 7. `StatusLight` and `ButtonLock` on Speaker (`status_light`, `button_lock`: get, fetch, watch, set). Neither is evented: a change sends a NOTIFY in which nothing changed, so each watched one is fetched again after every DeviceProperties event. `MicEnabled` on Speaker (`mic_enabled`: get, watch) is read-only and event-only: no action returns or sets it, so it has no fetch, and a speaker without a microphone never sends it, so its value stays `None`. The other variables reach consumers only as diagnostics; `ChannelMapSet` and `HTSatChanMapSet` are typed as `bonded_set`, read from ZoneGroupTopology instead (footnote 2). sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`
-8. `Service::AlarmClock` (per-network), `AlarmClockEvent`/`AlarmClockState` (`AlarmListVersion` only) and one operation, `ListAlarms`. `CreateAlarm`, `UpdateAlarm`, `DestroyAlarm` and the clock and time-zone actions are not added yet
+8. `Service::AlarmClock` (per-network), `AlarmClockEvent`/`AlarmClockState` (`AlarmListVersion` only) and four operations: `ListAlarms`, `CreateAlarm`, `UpdateAlarm` and `DestroyAlarm`. The clock and time-zone actions are not added
 9. Polls `ListAlarms` for `CurrentAlarmListVersion`
 10. `Alarms` is the first system-scoped property (`Scope::System`): the store keeps one household copy. Events never carry the list; a moved `AlarmListVersion` counter refetches it (`Trigger::Counter`). The clock variables (time zone, time server, formats) reach consumers only as diagnostics
 11. `SonosSystem::alarms()`, a handle that reads and subscribes through the speaker with the lowest id
-12. Read-only: no create, change or delete yet
+12. `SonosSystem::create_alarm`, `update_alarm`, `delete_alarm` and `set_alarm_enabled`, which send to the same speaker. Each validates the alarm (times `hh:mm:ss`, volume 0-100, a recurrence Sonos accepts) before any request. None writes the store: the write bumps `AlarmListVersion`, and a watched `alarms()` fetches the list again. Verified by payload and response unit tests only; no alarm was written to a live speaker
 13. `Service::HTControl` (per-speaker), `HTControlEvent`/`HTControlState` (`TOSLinkConnected`, `IRRepeaterState`, the only evented variables) and one operation, `GetIRRepeaterState`. `SetIRRepeaterState`, `Get`/`SetLEDFeedbackState`, `IsRemoteConfigured` and the IR-learning actions are not added. Only home-theater speakers (soundbars, Amp) serve HTControl; others answer SUBSCRIBE with 503 and actions with HTTP 500
 14. Polls `GetIRRepeaterState`. No action returns `TOSLinkConnected`, so `OpticalConnected` has no fetch and polls as `None`
 15. `optical_connected` (`TOSLinkConnected`, get and watch) and `ir_repeater` (`IRRepeaterState`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model is a soundbar or the Amp (`serves_ht_control` in `sonos-sdk/src/speaker.rs`), so no speaker is subscribed to a service it refuses. `LEDFeedbackState` (not evented: a change sends no NOTIFY) and `RemoteConfigured` (not evented) are not modelled
@@ -150,8 +150,8 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [x] ContentDirectory plumbing: `Browse` (paged) and a DIDL-Lite reader shared by every container, plus household Sonos favorites on `SonosSystem::favorites()` (read-only)
 - [x] ContentDirectory: household Sonos playlists (`SQ:`, `SavedQueuesUpdateID`) on `SonosSystem::playlists()` (read-only)
 - [ ] ContentDirectory: music-library browsing and search
-- [x] AlarmClock: household alarm list on `SonosSystem::alarms()` (read-only)
-- [ ] AlarmClock writes: create, change and delete alarms
+- [x] AlarmClock: household alarm list on `SonosSystem::alarms()`
+- [x] AlarmClock writes: create, change, enable/disable and delete alarms on `SonosSystem`
 - [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers (read-only)
 - [ ] HTControl: IR repeater and LED feedback setters, LED feedback (not evented), remote configured
 - [x] AudioIn: `line_in_connected` and `line_in_level` on line-in speakers (read-only)

@@ -10,6 +10,13 @@
 //! let op = alarm_clock::list_alarms().build()?;
 //! let alarms = client.execute_enhanced("192.168.1.100", op)?;
 //! println!("{}", alarms.current_alarm_list); // <Alarms><Alarm ID="..." .../></Alarms>
+//!
+//! // `settings` is an `AlarmSettings`; building validates it.
+//! let id = client
+//!     .execute_enhanced("192.168.1.100", alarm_clock::create_alarm(settings.clone()).build()?)?
+//!     .assigned_id;
+//! client.execute_enhanced("192.168.1.100", alarm_clock::update_alarm(id, settings).build()?)?;
+//! client.execute_enhanced("192.168.1.100", alarm_clock::destroy_alarm(id).build()?)?;
 //! ```
 //!
 //! # Event Subscriptions
@@ -27,6 +34,8 @@
 //! # Important Notes
 //! - The alarm list is not evented. Creating, changing or deleting an alarm
 //!   sends only a new `AlarmListVersion`; `ListAlarms` returns the list.
+//! - The AlarmClock actions take no `InstanceID`; `CreateAlarm`, `UpdateAlarm`
+//!   and `DestroyAlarm` send exactly the SCPD's arguments.
 //! - The first NOTIFY carries every variable; each later one carries only the
 //!   variable that changed.
 
