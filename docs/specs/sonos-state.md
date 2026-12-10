@@ -765,7 +765,12 @@ Bathroom's UUID, so a group id also outlives a change of coordinator. Delegation
 exercised live: the Roam plays a Spotify Connect stream whose URI names the Roam, which a
 delegation would not restore exactly. A watch whose group id is gone stays where
 it was, since nothing writes that group's values any more; it does not follow its old
-coordinator into another group. Before this, `GroupPropertyHandle::watch` leased the
+coordinator into another group. It does release its hold on the old coordinator's
+`(id, key)` (`Routed::release_told`, when `retarget` finds the store has groups but not this
+one), keeping its leases until it drops. Otherwise that speaker's next group would emit
+`ChangeEvent`s for a pair only the dead watch held (live, 2026-12-09: a watch of the
+Basement's standalone group was told `GroupVolume(29)` from its new group after it joined the
+Roam and left). Should the group id reappear, `retarget` holds the pair again. Before this, `GroupPropertyHandle::watch` leased the
 coordinator its `Group` snapshot named, so after a delegation its subscription stayed on a
 member whose events the gate drops, and the group's events, emitted on the new coordinator,
 were not watched.

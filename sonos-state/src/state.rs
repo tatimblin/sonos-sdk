@@ -1469,8 +1469,9 @@ impl StateManager {
     /// `(id, key)` in the watched set, since a group's `ChangeEvent`s are
     /// emitted on its coordinator. When a topology change names another
     /// coordinator for the same group id, the watch moves both to it. A watch
-    /// whose group id is gone stays where it was. Dropping the watch releases
-    /// whichever lease it holds then.
+    /// whose group id is gone stays where it was but stops holding the old
+    /// coordinator's pair, so that speaker's next group emits nothing to it.
+    /// Dropping the watch releases whichever lease it holds then.
     ///
     /// # Errors
     ///

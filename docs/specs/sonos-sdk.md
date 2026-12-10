@@ -274,14 +274,21 @@ pub struct Group {
     pub mute: GroupMuteHandle,
     pub volume_changeable: GroupVolumeChangeableHandle,
 
-    coordinator_ip: IpAddr,
+    context: Arc<GroupContext>,
     state_manager: Arc<StateManager>,
     api_client: SonosClient,
 }
 ```
 
-**Purpose**: a zone group. Every command it issues targets `coordinator_ip`, because the
-coordinator is the only member with authority over group-wide state.
+**Purpose**: a zone group. Every command it issues targets the group's coordinator, because the
+coordinator is the only member with authority over group-wide state. `id`, `coordinator_id` and
+`member_ids` are a snapshot from when the handle was made, but `coordinator()`,
+`is_coordinator()`, `add_speaker()`, `remove_speaker()`, `dissolve()` and every
+GroupRenderingControl action resolve the coordinator through
+`GroupContext::current_coordinator()`: the one the store names for `id` now, falling back to
+`coordinator_id` when the store does not know the group. Sonos keeps a group's id when
+coordination moves to another member, so the snapshot can name a former coordinator. There is
+no stored coordinator IP to go stale.
 
 `Group::from_info` (`src/group.rs`) is `pub(crate)`: a `Group` is always derived from the
 topology the `StateManager` holds, never constructed by a caller from parts that might not
@@ -728,7 +735,8 @@ impl, and the bespoke methods cannot drift from `set()` because they are `set()`
 Commands with no corresponding cached property — `next`, `previous`, `seek`, the queue
 operations, the alarm operations — write nothing and rely on the resulting device event.
 
-`Group::exec` (`src/group.rs`) is the group counterpart and always targets `coordinator_ip`.
+`Group::exec` (`src/group.rs`) is the group counterpart and always targets the group's current
+coordinator (`GroupContext::current_coordinator()`).
 
 ### 3.5 Error Flow
 
@@ -974,12 +982,15 @@ the group's coordinator now and holds that coordinator's `(id, key)` pair, where
 `ChangeEvent`s are emitted. When coordination moves to another member under the same group id
 (a delegation, or the coordinator leaving a group that carries on), the state layer moves both.
 `fetch()`, `set()` and `is_watched()` also ask the store for the group's coordinator now,
-falling back to the one the handle was made with when the store does not know the group. The
-rest of `Group` (`coordinator_id`, `member_ids`, `coordinator()`, `set_volume()`, ...)
-is a snapshot. A group id is dissolved when its speakers join another group; `watch()` on a
+falling back to the one the handle was made with when the store does not know the group. So
+do `Group`'s `coordinator()`, `is_coordinator()`, lifecycle and volume methods (see the
+`Group` struct above); only its `coordinator_id` and `member_ids` fields are a snapshot. A
+group id is dissolved when its speakers join another group; `watch()` on a
 handle whose group id the store no longer has (and the store knows some topology) returns
 `SdkError::InvalidOperation`, saying to take a new `Group`, instead of a handle that would
-read `None` forever. Before this, a group watch kept the coordinator its `Group` snapshot
+read `None` forever. A watch taken before its group dissolved stops holding its old
+coordinator's pair, so that speaker's next group emits nothing to it; it stays inert until
+dropped. Before this, a group watch kept the coordinator its `Group` snapshot
 named and did not move.
 
 ### 4.6 Feature: Disk-cached discovery

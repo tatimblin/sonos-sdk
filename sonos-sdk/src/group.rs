@@ -10,7 +10,6 @@
 //! if the coordinator rejects the command silently, until the next UPnP event
 //! corrects it.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use sonos_api::operation::{ComposableOperation, UPnPOperation, ValidationError};
@@ -78,9 +77,16 @@ impl GroupChangeResult {
 pub struct Group {
     /// Unique group identifier
     pub id: GroupId,
-    /// Coordinator speaker ID
+    /// The coordinator's speaker ID when this handle was made.
+    ///
+    /// A snapshot: Sonos keeps a group's id when coordination moves to another
+    /// member, so this can name a former coordinator. [`Self::coordinator`],
+    /// [`Self::is_coordinator`] and every action resolve the coordinator the
+    /// store names for [`Self::id`] now, and fall back to this one only when
+    /// the store does not know the group.
     pub coordinator_id: SpeakerId,
-    /// All member speaker IDs (including coordinator)
+    /// All member speaker IDs (including coordinator) when this handle was
+    /// made. Re-fetch the group to see membership changes.
     pub member_ids: Vec<SpeakerId>,
 
     // ========================================================================
@@ -94,7 +100,7 @@ pub struct Group {
     pub volume_changeable: GroupVolumeChangeableHandle,
 
     // Internal references
-    coordinator_ip: IpAddr,
+    context: Arc<GroupContext>,
     state_manager: Arc<StateManager>,
     api_client: SonosClient,
 }
@@ -125,8 +131,8 @@ impl Group {
             member_ids: info.member_ids,
             volume: GroupPropertyHandle::new(Arc::clone(&group_context)),
             mute: GroupPropertyHandle::new(Arc::clone(&group_context)),
-            volume_changeable: GroupPropertyHandle::new(group_context),
-            coordinator_ip,
+            volume_changeable: GroupPropertyHandle::new(Arc::clone(&group_context)),
+            context: group_context,
             state_manager,
             api_client,
         })
@@ -134,7 +140,8 @@ impl Group {
 
     /// Get the coordinator speaker
     ///
-    /// Returns the Speaker handle for the group's coordinator.
+    /// Returns the Speaker handle for the group's coordinator now, which can
+    /// differ from [`Self::coordinator_id`] after coordination moved.
     /// Returns `None` if the coordinator speaker is not found in state.
     ///
     /// # Example
@@ -147,9 +154,10 @@ impl Group {
     /// }
     /// ```
     pub fn coordinator(&self) -> Option<Speaker> {
-        let info = self.state_manager.speaker_info(&self.coordinator_id)?;
+        let (coordinator_id, _) = self.context.current_coordinator();
+        let info = self.state_manager.speaker_info(&coordinator_id)?;
         Some(Speaker::new(
-            self.coordinator_id.clone(),
+            coordinator_id,
             info.name,
             info.ip_address,
             info.model_name,
@@ -208,7 +216,7 @@ impl Group {
             .cloned()
     }
 
-    /// Check if a speaker is the coordinator of this group
+    /// Check if a speaker is the coordinator of this group now
     ///
     /// # Example
     ///
@@ -220,7 +228,7 @@ impl Group {
     /// }
     /// ```
     pub fn is_coordinator(&self, speaker_id: &SpeakerId) -> bool {
-        self.coordinator_id == *speaker_id
+        self.context.current_coordinator().0 == *speaker_id
     }
 
     /// Get the number of members in this group
@@ -253,14 +261,15 @@ impl Group {
     // Private helpers
     // ========================================================================
 
-    /// Execute a UPnP operation against this group's coordinator
+    /// Execute a UPnP operation against this group's coordinator now
     fn exec<Op: UPnPOperation>(
         &self,
         operation: Result<ComposableOperation<Op>, ValidationError>,
     ) -> Result<Op::Response, SdkError> {
         let op = operation?;
+        let (_, coordinator_ip) = self.context.current_coordinator();
         self.api_client
-            .execute_enhanced(&self.coordinator_ip.to_string(), op)
+            .execute_enhanced(&coordinator_ip.to_string(), op)
             .map_err(SdkError::ApiError)
     }
 
@@ -270,16 +279,17 @@ impl Group {
 
     /// Add a speaker to this group
     ///
-    /// Sends `SetAVTransportURI` to the member speaker with `x-rincon:{coordinator_id}`
-    /// to join the coordinator's audio stream. This is the standard Sonos grouping mechanism.
+    /// Sends `SetAVTransportURI` to the member speaker with `x-rincon:{coordinator}`,
+    /// naming the group's coordinator now, to join the coordinator's audio stream. This is the standard Sonos grouping mechanism.
     /// After calling this, re-fetch groups via `system.groups()` to see updated membership.
     pub fn add_speaker(&self, speaker: &Speaker) -> Result<(), SdkError> {
-        if speaker.id == self.coordinator_id {
+        let (coordinator_id, _) = self.context.current_coordinator();
+        if speaker.id == coordinator_id {
             return Err(SdkError::InvalidOperation(
                 "Cannot add coordinator to its own group".to_string(),
             ));
         }
-        let rincon_uri = format!("x-rincon:{}", self.coordinator_id.as_str());
+        let rincon_uri = format!("x-rincon:{}", coordinator_id.as_str());
         let op = av_transport::set_av_transport_uri(rincon_uri, String::new()).build()?;
         self.api_client
             .execute_enhanced::<av_transport::SetAVTransportURIOperation>(
@@ -295,7 +305,7 @@ impl Group {
     /// Sends `BecomeCoordinatorOfStandaloneGroup` to the member speaker, causing it
     /// to leave the group and become standalone. Cannot remove the coordinator.
     pub fn remove_speaker(&self, speaker: &Speaker) -> Result<(), SdkError> {
-        if speaker.id == self.coordinator_id {
+        if self.is_coordinator(&speaker.id) {
             return Err(SdkError::InvalidOperation(
                 "Cannot remove coordinator from its own group; use delegate_coordination_to() first".to_string(),
             ));
@@ -703,6 +713,44 @@ mod tests {
 
         let result = group.remove_speaker(&coordinator);
         assert!(matches!(result, Err(SdkError::InvalidOperation(_))));
+    }
+
+    /// A Group made before coordination moved to Kitchen, with the group id
+    /// unchanged. Its coordinator questions and actions follow the store.
+    fn group_after_coordination_moved_to_kitchen() -> (Group, Speaker) {
+        let (group, kitchen) = create_test_group_with_member();
+        group.state_manager.initialize(sonos_state::Topology {
+            speakers: vec![],
+            groups: vec![GroupInfo::new(
+                group.id.clone(),
+                kitchen.id.clone(),
+                group.member_ids.clone(),
+            )],
+        });
+        (group, kitchen)
+    }
+
+    #[test]
+    fn test_coordinator_follows_the_store_after_coordination_moves() {
+        let (group, kitchen) = group_after_coordination_moved_to_kitchen();
+
+        assert_eq!(group.coordinator().unwrap().id, kitchen.id);
+        assert!(group.is_coordinator(&kitchen.id));
+        assert!(!group.is_coordinator(&group.coordinator_id));
+    }
+
+    #[test]
+    fn test_add_and_remove_guard_the_current_coordinator() {
+        let (group, kitchen) = group_after_coordination_moved_to_kitchen();
+
+        assert!(matches!(
+            group.add_speaker(&kitchen),
+            Err(SdkError::InvalidOperation(_))
+        ));
+        assert!(matches!(
+            group.remove_speaker(&kitchen),
+            Err(SdkError::InvalidOperation(_))
+        ));
     }
 
     /// Compile-time assertion that the group lifecycle signatures are correct.
