@@ -18,7 +18,7 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{GroupMembership, Position, Property, Scope};
 use crate::state::{
-    is_pair_watched, ChangeEvent, ChangeSource, PolledSubscriptions, PositionRefreshFn, StateStore,
+    is_pair_watched, ChangeEvent, ChangeSource, PolledSubscriptions, RefreshFn, StateStore,
     WatchCounts, WriteStamp,
 };
 
@@ -29,8 +29,8 @@ use crate::state::{
 /// - Decodes them into typed property changes
 /// - Applies changes to the StateStore
 /// - Emits ChangeEvents for watched properties
-/// - Asks for a fresh `Position` when a watched one has jumped (see
-///   [`position_refresh_target`])
+/// - Asks for a fresh copy of watched values that events do not carry when an
+///   event makes them stale (see [`refresh_targets`])
 /// - Records whether each subscription is being delivered by polling (see
 ///   [`record_delivery`])
 ///
@@ -43,7 +43,7 @@ pub(crate) fn spawn_state_event_worker(
     watched: Arc<RwLock<WatchCounts>>,
     fanout: Arc<EventFanout>,
     ip_to_speaker: Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
-    position_refresh: Arc<OnceLock<PositionRefreshFn>>,
+    refresh: Arc<OnceLock<RefreshFn>>,
     polled: Arc<RwLock<PolledSubscriptions>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -56,7 +56,7 @@ pub(crate) fn spawn_state_event_worker(
             &watched,
             &fanout,
             &ip_to_speaker,
-            &position_refresh,
+            &refresh,
             &polled,
         );
 
@@ -85,7 +85,7 @@ fn run_event_loop<I>(
     watched: &Arc<RwLock<WatchCounts>>,
     fanout: &EventFanout,
     ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
-    position_refresh: &OnceLock<PositionRefreshFn>,
+    refresh: &OnceLock<RefreshFn>,
     polled: &RwLock<PolledSubscriptions>,
 ) where
     I: Iterator<Item = EnrichedEvent>,
@@ -106,9 +106,10 @@ fn run_event_loop<I>(
         //    `PropertyChange` is applied under its own lock acquisition), and
         //    the next topology or service event overwrites it wholesale.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(coordinator) = handle_event(&event, store, watched, fanout, ip_to_speaker) {
-                if let Some(refresh) = position_refresh.get() {
-                    refresh(&coordinator);
+            let stale = handle_event(&event, store, watched, fanout, ip_to_speaker);
+            if let Some(refresh) = refresh.get() {
+                for (speaker_id, key) in stale {
+                    refresh(&speaker_id, key);
                 }
             }
         }));
@@ -150,15 +151,15 @@ pub(crate) fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &Enri
 
 /// Process a single event: resolve identity, gate on coordinator, decode, apply.
 ///
-/// Returns the coordinator whose `Position` should be fetched again, if any —
-/// see [`position_refresh_target`].
+/// Returns the `(speaker, property key)` pairs to fetch again — see
+/// [`refresh_targets`].
 fn handle_event(
     event: &EnrichedEvent,
     store: &Arc<RwLock<StateStore>>,
     watched: &Arc<RwLock<WatchCounts>>,
     fanout: &EventFanout,
     ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
-) -> Option<SpeakerId> {
+) -> Vec<(SpeakerId, &'static str)> {
     tracing::trace!(
         speaker_ip = %event.speaker_ip,
         service = ?event.service,
@@ -191,7 +192,7 @@ fn handle_event(
             topology_changes,
             stamp,
         );
-        return None;
+        return Vec::new();
     }
 
     // Look up speaker_id from IP for non-topology events
@@ -215,7 +216,7 @@ fn handle_event(
                     service = ?event.service,
                     "dropping event from a speaker IP not in the ip_to_speaker map"
                 );
-                return None;
+                return Vec::new();
             }
         }
     };
@@ -260,7 +261,7 @@ fn handle_event(
                 event.service,
                 speaker_id.as_str()
             );
-            return None;
+            return Vec::new();
         }
     }
 
@@ -298,37 +299,50 @@ fn handle_event(
 
     let s = store.read();
     let watched = watched.read();
-    position_refresh_target(&s, &watched, &speaker_id, &changes)
+    refresh_targets(&s, &watched, &speaker_id, &changes)
 }
 
-/// The coordinator whose `Position` to fetch again after `changes`, if any.
-///
+/// Says whether a change makes a property's cached value stale.
+type StaleWhen = fn(&PropertyChange) -> bool;
+
+/// Properties that events do not carry, each with the changes after which its
+/// cached value is stale. A property that must be fetched again when some
+/// decoded change arrives joins by adding a row; `sonos-sdk` maps the key to
+/// its fetch.
+const REFRESH_TRIGGERS: &[(&str, StaleWhen)] = &[(Position::KEY, position_jumped)];
+
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
 /// someone fetches it. It jumps when the track or the transport state changes
-/// (a new track starts at 0:00; play, pause and stop move the anchor), so those
-/// are the moments to re-read it. Only a watched position is worth the round
-/// trip: on the coordinator itself or on any member, since members read the
+/// (a new track starts at 0:00; play, pause and stop move the anchor).
+fn position_jumped(change: &PropertyChange) -> bool {
+    matches!(
+        change,
+        PropertyChange::CurrentTrack(_) | PropertyChange::PlaybackState(_)
+    )
+}
+
+/// The `(speaker, property key)` pairs to fetch again after `speaker_id`'s
+/// `changes`: every [`REFRESH_TRIGGERS`] row that one of the changes makes
+/// stale. Only a watched value is worth the round trip: watched on the speaker
+/// itself or on any member of the group it coordinates, since members read the
 /// coordinator's value.
-fn position_refresh_target(
+fn refresh_targets(
     store: &StateStore,
     watched: &WatchCounts,
     speaker_id: &SpeakerId,
     changes: &[PropertyChange],
-) -> Option<SpeakerId> {
-    let jumped = changes.iter().any(|c| {
-        matches!(
-            c,
-            PropertyChange::CurrentTrack(_) | PropertyChange::PlaybackState(_)
-        )
-    });
-    if !jumped {
-        return None;
-    }
-    let watched_here = is_pair_watched(watched, speaker_id, Position::KEY)
-        || resolve_group_members(store, speaker_id)
-            .iter()
-            .any(|m| is_pair_watched(watched, m, Position::KEY));
-    watched_here.then(|| speaker_id.clone())
+) -> Vec<(SpeakerId, &'static str)> {
+    let members = resolve_group_members(store, speaker_id);
+    REFRESH_TRIGGERS
+        .iter()
+        .filter(|(_, stale_when)| changes.iter().any(stale_when))
+        .filter(|(key, _)| {
+            std::iter::once(speaker_id)
+                .chain(&members)
+                .any(|id| is_pair_watched(watched, id, key))
+        })
+        .map(|(key, _)| (speaker_id.clone(), *key))
+        .collect()
 }
 
 /// Apply topology changes from a ZoneGroupTopology event
@@ -1909,7 +1923,7 @@ mod tests {
         assert!(iter.try_recv().is_none());
     }
 
-    /// A two-speaker group with nothing watched, for `position_refresh_target`.
+    /// A two-speaker group with nothing watched, for `refresh_targets`.
     fn refresh_fixture() -> (StateStore, Arc<RwLock<WatchCounts>>, SpeakerId, SpeakerId) {
         let coordinator = SpeakerId::new("RINCON_COORD");
         let member = SpeakerId::new("RINCON_MEMBER");
@@ -1937,8 +1951,8 @@ mod tests {
             PropertyChange::PlaybackState(PlaybackState::Paused),
         ] {
             assert_eq!(
-                position_refresh_target(&store, &watched.read(), &coordinator, &[change]),
-                Some(coordinator.clone())
+                refresh_targets(&store, &watched.read(), &coordinator, &[change]),
+                vec![(coordinator.clone(), Position::KEY)]
             );
         }
     }
@@ -1952,8 +1966,8 @@ mod tests {
 
         let changes = [PropertyChange::PlaybackState(PlaybackState::Playing)];
         assert_eq!(
-            position_refresh_target(&store, &watched.read(), &coordinator, &changes),
-            Some(coordinator)
+            refresh_targets(&store, &watched.read(), &coordinator, &changes),
+            vec![(coordinator, Position::KEY)]
         );
     }
 
@@ -1964,16 +1978,16 @@ mod tests {
         let (store, watched, coordinator, _) = refresh_fixture();
         let state_change = [PropertyChange::PlaybackState(PlaybackState::Playing)];
         assert_eq!(
-            position_refresh_target(&store, &watched.read(), &coordinator, &state_change),
-            None,
+            refresh_targets(&store, &watched.read(), &coordinator, &state_change),
+            vec![],
             "nobody watches the position"
         );
 
         retain_direct_watch(&watched, &coordinator, Position::KEY);
         let volume_change = [PropertyChange::Volume(Volume::new(30))];
         assert_eq!(
-            position_refresh_target(&store, &watched.read(), &coordinator, &volume_change),
-            None,
+            refresh_targets(&store, &watched.read(), &coordinator, &volume_change),
+            vec![],
             "a volume change does not move the position"
         );
     }

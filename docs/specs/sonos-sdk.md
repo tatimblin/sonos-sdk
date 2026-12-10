@@ -134,7 +134,7 @@ sonos-sdk/src/
 ├── group.rs            # Group, GroupChangeResult                          (private mod)
 ├── error.rs            # SdkError                                          (private mod)
 ├── cache.rs            # Discovery cache on disk                           (private mod)
-├── position_refresh.rs # Background refetch of watched positions           (private mod)
+├── refresh.rs          # Background refetch of watched values events omit (private mod)
 └── property/           # pub mod property
     ├── mod.rs          # Re-exports every handle type
     └── handles.rs      # PropertyHandle, GroupPropertyHandle, WatchHandle,
@@ -149,7 +149,7 @@ sonos-sdk/src/
 | `group` | `Group` plus group lifecycle and GroupRenderingControl commands | `mod` (private); types re-exported at `src/lib.rs` |
 | `error` | `SdkError` | `mod` (private); re-exported at `src/lib.rs` |
 | `cache` | Disk cache of discovered devices | `mod` (private); nothing is `pub` |
-| `position_refresh` | Refetches a watched `Position` when it has jumped (§4.7) | `mod` (private); nothing is `pub` |
+| `refresh` | Refetches a watched value that events do not carry when it goes stale, e.g. `Position` (§4.7) | `mod` (private); nothing is `pub` |
 | `property` | Handle types and fetch traits | `pub mod` (`src/lib.rs`) |
 | `prelude` | The subset most programs need | `pub mod` (`src/lib.rs`) |
 
@@ -418,7 +418,7 @@ construct(devices, offline = false, seed = noop)      src/system.rs
         |     StateManager::new() + add_devices()
         |     build the EventInitFn, capturing a Weak<StateManager>
         |     SonosClient::new()  (clone of the SOAP singleton)
-        |     position_refresh::install()  (hook only; thread starts on first use)
+        |     refresh::install()  (hook only; thread starts on first use)
         |     build_speakers(devices, {} )            src/system.rs
         |
         +-- seed(&system)                             (test constructors only)
@@ -440,7 +440,7 @@ construct(devices, offline = false, seed = noop)      src/system.rs
 
 2. **Assemble** (`src/system.rs`): the in-memory half, which performs no network I/O. It
    creates the `StateManager`, registers every device with it, installs the lazy `EventInitFn`
-   and the position-refresh hook (§4.7), clones the SOAP client and builds a provisional speaker
+   and the refresh hook (§4.7), clones the SOAP client and builds a provisional speaker
    map.
 
 3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
@@ -938,11 +938,19 @@ the last manual `fetch()`.
 
 #### How
 
-`sonos-state` decides *when* a position is stale and calls a `PositionRefreshFn` hook.
-`position_refresh::install()` (called from `assemble()`) supplies that hook: it queues the
-speaker ID on a channel served by one `sonos-position-refresh` thread, spawned on the first
-request. The worker drains the queue, deduplicates (one event can queue the same coordinator
-twice), and runs a normal `PropertyHandle<Position>::fetch()`, which writes through the store.
+`sonos-state` decides *when* a watched value is stale and calls a `RefreshFn` hook with the
+speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes make which
+property stale; `Position` is stale after a `CurrentTrack` or `PlaybackState` change).
+`refresh::install()` (called from `assemble()`) supplies that hook: it queues the
+`(speaker, key)` pair on a channel served by one `sonos-refresh` thread, spawned on the first
+request. The worker drains the queue, deduplicates by pair (one event can queue the same
+coordinator twice), and runs the key's fetch from the `FETCHES` table, a normal
+`PropertyHandle<P>::fetch()` that writes through the store. A key with no row is logged and
+skipped.
+
+Another value that events omit, or only hint at (a counter that changes with it), joins with one
+row in each table, as long as some decoded change marks it stale. Neither the hook nor the worker
+changes.
 
 #### Trade-offs
 

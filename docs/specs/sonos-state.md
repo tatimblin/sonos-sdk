@@ -110,7 +110,7 @@ authoritative for "what changed", the store for "what is true now".
 |  fanout:        Arc<EventFanout>           ---------------+                 |
 |  event_manager: OnceLock<Arc<SonosEventManager>>          |                 |
 |  event_init:    OnceLock<EventInitFn>                     |                 |
-|  key_to_service / position_refresh / _worker              |                 |
+|  key_to_service / refresh / _worker                       |                 |
 +---------------------------------+-------------------------+-----------------+
                  |                                         |
      read/write  |               EventFanout (src/iter.rs:82) clones each
@@ -192,7 +192,7 @@ pub struct StateManager {
     fanout: Arc<EventFanout>,                                     // src/state.rs:661
     _worker: Mutex<Option<JoinHandle<()>>>,                       // std::sync::Mutex
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
-    position_refresh: Arc<OnceLock<PositionRefreshFn>>,
+    refresh: Arc<OnceLock<RefreshFn>>,                            // sonos-sdk installs it
     polled: Arc<RwLock<PolledSubscriptions>>,                    // HashSet<(IpAddr, Service)>
     event_init: OnceLock<EventInitFn>,
 }
@@ -466,6 +466,13 @@ handle_event                       src/event_worker.rs:118
    standalone speaker or a non-coordinator), and each watching member gets its own
    `ChangeEvent` carrying the coordinator's value. The *store* still holds one copy — the
    member's `get_property` resolves back to the coordinator's bag.
+9. **Ask for stale values** (`refresh_targets`, `src/event_worker.rs`): some values never
+   arrive in an event (`Position` has no `RelTime`). `REFRESH_TRIGGERS` pairs each such
+   property key with the decoded changes that make it stale; for every row a change matches,
+   and whose key is watched on the speaker or a member of its group, the loop calls the
+   `RefreshFn` hook (`StateManager::set_refresh`) with `(speaker, key)`. `sonos-sdk`
+   installs the hook and runs the fetch on its own thread (sonos-sdk spec §4.7). A new row
+   is the only change a property needs here.
 
 ### 3.2 Secondary Flow: topology replacement
 
