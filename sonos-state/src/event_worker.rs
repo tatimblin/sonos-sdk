@@ -27,7 +27,7 @@ use crate::property::{
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
-    Delivery, RefreshFn, StateStore, StateWatchRegistry, WatchCounts, WriteStamp,
+    Delivery, RefreshFn, StateStore, StateWatchRegistry, WatchCounts, WriteOutcome, WriteStamp,
 };
 
 /// Spawns the state event worker thread
@@ -404,15 +404,21 @@ fn handle_event(
         changes.len()
     );
 
-    // Apply changes to the originating speaker (coordinator)
-    for change in &changes {
-        tracing::trace!(speaker = %speaker_id.as_str(), "applying change: {:?}", change);
-        apply_property_change(store, watched, fanout, &speaker_id, change, stamp);
-    }
+    // Apply changes to the originating speaker (coordinator), keeping those
+    // that changed its stored value: a NOTIFY repeats every variable, not
+    // just the ones that moved.
+    let changed: Vec<PropertyChange> = changes
+        .iter()
+        .filter(|change| {
+            tracing::trace!(speaker = %speaker_id.as_str(), "applying change: {:?}", change);
+            apply_property_change(store, watched, fanout, &speaker_id, change, stamp).changed()
+        })
+        .cloned()
+        .collect();
 
     // For PerCoordinator services, notify group members who are watching
-    // these properties. No data is copied — members read the coordinator's
-    // value at read time via get_resolved().
+    // the properties that changed. No data is copied — members read the
+    // coordinator's value at read time via get_resolved().
     if event.service.scope() == ServiceScope::PerCoordinator {
         let members = {
             let s = store.read();
@@ -423,7 +429,7 @@ fn handle_event(
             // stamp — but consumers read `ChangeEvent::timestamp` from it, and a
             // member must be told the same observation time as the coordinator,
             // so it reuses the event's stamp rather than taking a fresh one.
-            notify_group_members(watched, fanout, &members, &changes, stamp);
+            notify_group_members(watched, fanout, &members, &changed, stamp);
         }
     }
 
@@ -909,6 +915,10 @@ fn resolve_group_members(store: &StateStore, speaker_id: &SpeakerId) -> Vec<Spea
 /// Notify group members who are watching speaker-scoped properties that changed
 /// on the coordinator.
 ///
+/// `changes` holds only the changes whose write changed the coordinator's
+/// stored value, so a member is told of a change exactly when the coordinator
+/// is, and a NOTIFY that repeats the same values tells nobody anything.
+///
 /// Nothing is written to the members' bags — the coordinator's single stored
 /// value stays the only copy, and a member's `get_property` still resolves to it
 /// via `StateStore::get_resolved()`. What the member now receives is the
@@ -945,6 +955,9 @@ fn notify_group_members(
 /// for the notification, so the stored entry and the emitted `ChangeEvent` agree
 /// on when this value was observed. It is a parameter rather than taken here
 /// because this function runs arbitrarily long after the observation.
+///
+/// Returns the write's outcome, so the caller tells group members of only the
+/// changes that changed something.
 fn apply_property_change(
     store: &Arc<RwLock<StateStore>>,
     watched: &Arc<RwLock<WatchCounts>>,
@@ -952,7 +965,7 @@ fn apply_property_change(
     speaker_id: &SpeakerId,
     change: &PropertyChange,
     stamp: WriteStamp,
-) {
+) -> WriteOutcome {
     let key = change.key();
 
     let outcome = {
@@ -972,6 +985,8 @@ fn apply_property_change(
             fanout.send(ChangeEvent::new(speaker_id.clone(), change.clone(), stamp));
         }
     }
+
+    outcome
 }
 
 #[cfg(test)]
@@ -3417,6 +3432,27 @@ mod tests {
             vec![(
                 group.basement.clone(),
                 PropertyChange::PlaybackState(PlaybackState::Stopped)
+            )]
+        );
+    }
+
+    /// Every coordinator NOTIFY repeats all its variables. A watching member
+    /// is told once when the coordinator's value changes, and not again when
+    /// a later NOTIFY repeats it.
+    #[test]
+    fn test_a_member_is_told_of_its_coordinators_changes_once() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let events = group.watch_basement_playback_state();
+
+        group.run(roam_transport_state("PLAYING"));
+        group.run(roam_transport_state("PLAYING"));
+
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.basement.clone(),
+                PropertyChange::PlaybackState(PlaybackState::Playing)
             )]
         );
     }

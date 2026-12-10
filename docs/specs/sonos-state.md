@@ -477,7 +477,8 @@ handle_event                       src/event_worker.rs:118
         |     outcome.changed() && watched -> fanout.send(ChangeEvent { change, .. })
         |
         +-- PerCoordinator? notify_group_members()   src/event_worker.rs:419
-              emits ChangeEvents carrying the coordinator's value; the store
+              for the changes that changed, emits ChangeEvents carrying the
+              coordinator's value; the store
               still holds one copy, in the coordinator's bag
                               |
                               v  one cloned event per subscriber queue
@@ -531,8 +532,10 @@ handle_event                       src/event_worker.rs:118
 8. **Fan out to members** (`src/event_worker.rs:419`): for `PerCoordinator` services,
    `resolve_group_members` (`:394`) returns the non-coordinator members (empty for a
    standalone speaker or a non-coordinator), and each watching member gets its own
-   `ChangeEvent` carrying the coordinator's value. The *store* still holds one copy — the
-   member's `get_property` resolves back to the coordinator's bag.
+   `ChangeEvent` carrying the coordinator's value, for exactly the changes whose `apply`
+   reported `WriteOutcome::Changed`. Every NOTIFY repeats all its variables, so fanning out
+   every decoded change told members again of values that had not moved. The *store* still
+   holds one copy — the member's `get_property` resolves back to the coordinator's bag.
 9. **Ask for stale values** (`refresh_targets`, `src/event_worker.rs`): some values never
    arrive in an event (`Position` has no `RelTime`). `REFRESH_TRIGGERS` gives each such
    property key a `Trigger`: `Change`, a decoded change that makes it stale; `Notify`, any
@@ -1077,7 +1080,8 @@ pub(crate) fn resolve_write_target<P: SonosProperty>(&self, speaker_id: &Speaker
   (`src/event_worker.rs:192`).
 - **SDK writes**: `set_property()` (`src/state.rs:936`) routes through `resolve_write_target()`.
 - **Notifications**: `notify_group_members()` (`src/event_worker.rs:419`) emits a
-  `ChangeEvent` per watching member and copies nothing.
+  `ChangeEvent` per watching member for each change that changed the coordinator's value,
+  and copies nothing.
 - **Subscriptions**: `acquire_coordinator_watch()` (`src/state.rs`) subscribes the member's
   watch on the coordinator, and moves it when the coordinator changes (3.2).
   `resolve_subscription_target()` gives the SDK's `fetch()` the coordinator's ID and IP.
