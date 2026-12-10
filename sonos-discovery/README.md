@@ -93,8 +93,8 @@ Each discovered `Device` includes:
 ## How It Works
 
 1. Sends an SSDP M-SEARCH for Sonos ZonePlayer devices from every usable IPv4 interface,
-   one short-lived socket per interface, and collects responses until none has arrived for
-   the timeout
+   one short-lived socket per interface, and collects responses until the timeout has
+   elapsed (a fixed deadline, so a busy network cannot stretch it)
 2. Deduplicates responses by location and drops ones that do not look like Sonos
 3. Fetches each device description XML over HTTP
 4. Parses and validates it, then yields the device

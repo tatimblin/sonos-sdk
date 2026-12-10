@@ -5,7 +5,7 @@
 
 use crate::error::{DiscoveryError, Result};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// SSDP multicast group and port for UPnP discovery
 const SSDP_ADDR: &str = "239.255.255.250:1900";
@@ -127,10 +127,6 @@ fn search_on_interface(
     let socket =
         UdpSocket::bind((ip, 0)).map_err(|e| format!("{ip}: failed to bind UDP socket: {e}"))?;
 
-    socket
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| format!("{ip}: failed to set read timeout: {e}"))?;
-
     // Best-effort: some interfaces reject this but can still send M-SEARCH.
     let _ = socket.set_multicast_loop_v4(true);
 
@@ -140,10 +136,30 @@ fn search_on_interface(
         .send_to(request.as_bytes(), SSDP_ADDR)
         .map_err(|e| format!("{ip}: failed to send M-SEARCH: {e}"))?;
 
+    Ok(collect_responses(&socket, ip, timeout))
+}
+
+/// Read SSDP responses from `socket` until `timeout` has elapsed.
+///
+/// The window is an absolute deadline, not an idle timeout: each pass sets the
+/// read timeout to the time remaining, so a steady stream of replies (other
+/// UPnP devices on the LAN answer too) cannot stretch the sweep past `timeout`.
+fn collect_responses(socket: &UdpSocket, ip: Ipv4Addr, timeout: Duration) -> Vec<SsdpResponse> {
+    let deadline = Instant::now() + timeout;
     let mut buffer = [0u8; 2048];
     let mut responses = Vec::new();
 
     loop {
+        // Checked before `set_read_timeout`, which rejects a zero duration.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Err(e) = socket.set_read_timeout(Some(remaining)) {
+            tracing::debug!(%ip, error = %e, "ssdp failed to set read timeout; ending this interface's probe");
+            break;
+        }
+
         match socket.recv_from(&mut buffer) {
             Ok((size, from)) => {
                 match std::str::from_utf8(&buffer[..size])
@@ -170,7 +186,7 @@ fn search_on_interface(
         }
     }
 
-    Ok(responses)
+    responses
 }
 
 /// Enumerate IPv4 interface addresses worth sending an M-SEARCH from.
@@ -296,6 +312,44 @@ mod tests {
             // If a platform does permit the send, no responses are expected.
             Ok(responses) => assert!(responses.is_empty()),
         }
+    }
+
+    #[test]
+    fn test_collect_responses_stops_at_deadline_despite_steady_replies() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let target = socket.local_addr().unwrap();
+        let timeout = Duration::from_millis(600);
+
+        // A non-Sonos UPnP device (a Hue bridge, say) answering every 20 ms
+        // until just before the window closes. Each reply must not restart the
+        // window, and the last one must not buy a fresh full read timeout.
+        let responder = std::thread::spawn(move || {
+            let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let reply = "HTTP/1.1 200 OK\r\n\
+                LOCATION: http://127.0.0.1:80/description.xml\r\n\
+                ST: upnp:rootdevice\r\n\
+                USN: uuid:2f402f80-da50-11e1-9b23-001788000000::upnp:rootdevice\r\n\
+                SERVER: Linux/3.14.0 UPnP/1.0 IpBridge/1.65.0\r\n\
+                \r\n";
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_millis(550) {
+                let _ = sender.send_to(reply.as_bytes(), target);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let started = Instant::now();
+        let responses = collect_responses(&socket, Ipv4Addr::LOCALHOST, timeout);
+        let elapsed = started.elapsed();
+        responder.join().unwrap();
+
+        assert!(!responses.is_empty(), "replies inside the window are kept");
+        assert!(elapsed >= timeout, "window closed early: {elapsed:?}");
+        // An idle-timeout window would close about 1.1 s in (last reply + 600 ms).
+        assert!(
+            elapsed < timeout + Duration::from_millis(300),
+            "replies stretched the window to {elapsed:?}"
+        );
     }
 
     #[test]

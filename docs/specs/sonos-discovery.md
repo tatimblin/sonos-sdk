@@ -210,8 +210,12 @@ search runs to completion inside the first `next()`, so dropping it needs no `Dr
 3. **SSDP M-SEARCH** (`SsdpClient::search`): on the first `next()` call, via `fill_buffer`:
    - Sends M-SEARCH multicast to `239.255.255.250:1900` from every usable interface, one socket per interface, concurrently
    - Target: `urn:schemas-upnp-org:device:ZonePlayer:1`
-   - Collects responses until none has arrived for `timeout` (it is a socket read timeout,
-     so a steady trickle of responses extends the window)
+   - Collects responses until `timeout` has elapsed since the M-SEARCH went out
+     (`collect_responses`). The window is an absolute deadline: each read sets the socket
+     read timeout to the time remaining, so replies from other UPnP devices on the LAN
+     cannot stretch it. With an idle timeout, a Hue bridge on one LAN stretched a nominal
+     3 s sweep to 6.1-7.2 s. The zero-remaining check comes before `set_read_timeout`,
+     which rejects a zero duration
    - One `std::thread` per interface, joined before returning, so wall-clock stays ~`timeout`
      regardless of interface count
    - Interfaces that fail to send are skipped; an error is returned only if every interface
@@ -299,6 +303,7 @@ Loopback and link-local (`169.254.0.0/16`) addresses are excluded: neither can r
 | Fixed MX=2 delay | Configurable MX | 2 seconds is standard; timeout controls overall duration |
 | One socket bound per interface | Single socket with `IP_MULTICAST_IF` per send | `std::net::UdpSocket` does not expose `set_multicast_if_v4`; per-interface bind needs no `socket2` dependency |
 | Probe interfaces concurrently | Probe serially | Serial probing multiplies the read timeout by interface count; threads keep wall-clock at ~timeout |
+| Absolute response deadline | Idle read timeout set once | Every reply restarted an idle timeout, so chatty non-Sonos UPnP devices made the sweep's length unbounded |
 | Skip failing interfaces | Fail discovery on first send error | Virtual adapters routinely reject multicast sends; one bad interface must not mask a working one |
 
 ### 4.2 Feature: Multi-Stage Device Filtering
