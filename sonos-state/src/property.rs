@@ -1016,6 +1016,10 @@ impl SleepTimer {
 /// battery never have this property: their `MoreInfo` is empty, or on a
 /// Connect:Amp `TargetRoomName:<room>`.
 ///
+/// Every speaker's topology view lists every battery, and the views can
+/// disagree. While the speaker's own view is subscribed, the value comes from
+/// it alone.
+///
 /// `#[non_exhaustive]` so a new battery attribute is not a breaking change.
 /// Build one with [`Battery::new`] or [`Battery::from_more_info`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

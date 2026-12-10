@@ -20,8 +20,8 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{Position, Property, Scope, SleepTimer};
 use crate::state::{
-    is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource,
-    PolledSubscriptions, RefreshFn, StateStore, WatchCounts, WriteStamp,
+    is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
+    Delivery, RefreshFn, StateStore, WatchCounts, WriteStamp,
 };
 
 /// Spawns the state event worker thread
@@ -37,6 +37,8 @@ use crate::state::{
 ///   event makes them stale (see [`refresh_targets`])
 /// - Records whether each subscription is being delivered by polling (see
 ///   [`record_delivery`])
+/// - Takes each speaker's own topology attributes (battery, ...) from that
+///   speaker's own view when it has one (see [`view_speaks_for`])
 ///
 /// It takes the event receiver, not the `SonosEventManager`: holding the
 /// manager here would keep it alive for as long as this thread runs, while this
@@ -48,7 +50,7 @@ pub(crate) fn spawn_state_event_worker(
     fanout: Arc<EventFanout>,
     ip_to_speaker: Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     refresh: Arc<OnceLock<RefreshFn>>,
-    polled: Arc<RwLock<PolledSubscriptions>>,
+    deliveries: Arc<RwLock<Deliveries>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         tracing::debug!("state event worker started, waiting for events");
@@ -61,7 +63,7 @@ pub(crate) fn spawn_state_event_worker(
             &fanout,
             &ip_to_speaker,
             &refresh,
-            &polled,
+            &deliveries,
         );
 
         tracing::info!("state event worker stopped");
@@ -90,7 +92,7 @@ fn run_event_loop<I>(
     fanout: &EventFanout,
     ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     refresh: &OnceLock<RefreshFn>,
-    polled: &RwLock<PolledSubscriptions>,
+    deliveries: &RwLock<Deliveries>,
 ) where
     I: Iterator<Item = EnrichedEvent>,
 {
@@ -98,7 +100,7 @@ fn run_event_loop<I>(
     let mut last_raw = LastRaw::default();
 
     for event in events {
-        record_delivery(polled, &event);
+        record_delivery(deliveries, &event);
 
         // `AssertUnwindSafe` is sound here for two reasons:
         //
@@ -112,7 +114,7 @@ fn run_event_loop<I>(
         //    the next topology or service event overwrites it wholesale.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             emit_diagnostics(&event, &mut last_raw, watched, fanout, ip_to_speaker);
-            let stale = handle_event(&event, store, watched, fanout, ip_to_speaker);
+            let stale = handle_event(&event, store, watched, fanout, ip_to_speaker, deliveries);
             if let Some(refresh) = refresh.get() {
                 for (speaker_id, key) in stale {
                     refresh(&speaker_id, key);
@@ -140,19 +142,23 @@ fn run_event_loop<I>(
     }
 }
 
-/// Note which mechanism delivered `event`'s subscription.
+/// Note that `event`'s subscription has delivered, and by which mechanism.
 ///
 /// The stream switches a subscription to polling when its NOTIFYs stop, and
 /// back when one arrives, without telling anyone. Each event still says where it
 /// came from, so the latest event's source is the current mode. Recorded for
 /// every event, before any filtering, because a polled update that changes
-/// nothing a watcher cares about is still evidence of the fallback.
-pub(crate) fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &EnrichedEvent) {
-    let pair = (event.speaker_ip, event.service);
-    match event.event_source {
-        EventSource::PollingDetection { .. } => polled.write().insert(pair),
-        EventSource::UPnPNotification { .. } => polled.write().remove(&pair),
+/// nothing a watcher cares about is still evidence of the fallback, and a
+/// speaker's topology view must count as its own before it is applied (see
+/// [`view_speaks_for`]).
+pub(crate) fn record_delivery(deliveries: &RwLock<Deliveries>, event: &EnrichedEvent) {
+    let delivery = match event.event_source {
+        EventSource::PollingDetection { .. } => Delivery::Poll,
+        EventSource::UPnPNotification { .. } => Delivery::Notify,
     };
+    deliveries
+        .write()
+        .insert((event.speaker_ip, event.service), delivery);
 }
 
 /// The last value of each raw variable per speaker, kept only while
@@ -215,6 +221,7 @@ fn handle_event(
     watched: &Arc<RwLock<WatchCounts>>,
     fanout: &EventFanout,
     ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
+    deliveries: &RwLock<Deliveries>,
 ) -> Vec<(SpeakerId, &'static str)> {
     tracing::trace!(
         speaker_ip = %event.speaker_ip,
@@ -239,7 +246,13 @@ fn handle_event(
     // Handle ZoneGroupTopology events specially - they affect all speakers
     if let EventData::ZoneGroupTopology(ref zgt_event) = event.event_data {
         tracing::trace!(speaker_ip = %event.speaker_ip, "processing ZoneGroupTopology event");
-        let topology_changes = decode_topology_event(zgt_event);
+        let mut topology_changes = decode_topology_event(zgt_event);
+        {
+            let (store, deliveries) = (store.read(), deliveries.read());
+            topology_changes.retain_member_values(|member| {
+                view_speaks_for(member, event.speaker_ip, &store, &deliveries)
+            });
+        }
         apply_topology_changes(
             store,
             watched,
@@ -472,6 +485,29 @@ fn refresh_targets(
         })
         .map(|row| (speaker_id.clone(), row.key))
         .collect()
+}
+
+/// Whether the topology view sent from `sender_ip` may set `member`'s own
+/// attributes (battery, ...).
+///
+/// Each speaker's ZoneGroupTopology subscription delivers that speaker's own
+/// view of the whole household, and the views can disagree: for 26 minutes a
+/// Roam's view gave its own battery as 99% while every other speaker's gave
+/// 100%. With one subscription per watched speaker, the last NOTIFY would
+/// win. So a member's own view is authoritative: while its own subscription
+/// is live and has delivered a view, other views do not set its attributes.
+/// Without one, any view does. The topology's structure (groups,
+/// coordinators) is not filtered and stays last-wins.
+fn view_speaks_for(
+    member: &SpeakerId,
+    sender_ip: IpAddr,
+    store: &StateStore,
+    deliveries: &Deliveries,
+) -> bool {
+    match store.speakers.get(member).map(|speaker| speaker.ip_address) {
+        Some(ip) => ip == sender_ip || !deliveries.contains_key(&(ip, Service::ZoneGroupTopology)),
+        None => true,
+    }
 }
 
 /// Apply topology changes from a ZoneGroupTopology event
@@ -1207,6 +1243,142 @@ mod tests {
         assert!(matches!(event.change, PropertyChange::Battery(ref b) if *b == warmer));
     }
 
+    // ========================================================================
+    // Per-member topology attributes come from the member's own view
+    // ========================================================================
+
+    const ROAM_IP: &str = "192.0.2.88";
+    const OFFICE_IP: &str = "192.0.2.41";
+
+    /// A store knowing a Roam and an Office speaker, and an empty delivery map.
+    #[allow(clippy::type_complexity)]
+    fn two_view_fixture() -> (
+        Arc<RwLock<StateStore>>,
+        Arc<RwLock<WatchCounts>>,
+        Arc<EventFanout>,
+        Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
+        RwLock<Deliveries>,
+    ) {
+        let store = Arc::new(RwLock::new(StateStore::new()));
+        let mut ips = std::collections::HashMap::new();
+        for (id, name, ip) in [
+            ("RINCON_ROAM", "Roam", ROAM_IP),
+            ("RINCON_OFFICE", "Office", OFFICE_IP),
+        ] {
+            store.write().add_speaker(make_speaker_info(id, name, ip));
+            ips.insert(ip.parse().unwrap(), SpeakerId::new(id));
+        }
+        (
+            store,
+            Arc::new(RwLock::new(WatchCounts::new())),
+            Arc::new(EventFanout::new()),
+            Arc::new(RwLock::new(ips)),
+            no_deliveries(),
+        )
+    }
+
+    /// The ZoneGroupTopology NOTIFY sent from `from_ip`: both speakers in group
+    /// `group`, the Roam's `MoreInfo` reporting `batt_pct`.
+    fn view(from_ip: &str, group: &str, batt_pct: u8) -> EnrichedEvent {
+        use sonos_api::services::zone_group_topology::events::{
+            ZoneGroupInfo, ZoneGroupMemberInfo,
+        };
+        use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
+        use sonos_events::{EventSource, RegistrationId};
+
+        let member = |uuid: &str, ip: &str, more_info: String| {
+            let location = format!("http://{ip}:1400/xml/device_description.xml");
+            let mut member = ZoneGroupMemberInfo::new(uuid, &location, uuid);
+            member.more_info = more_info;
+            member
+        };
+        let roam = member("RINCON_ROAM", ROAM_IP, format!("BattPct:{batt_pct}"));
+        let office = member("RINCON_OFFICE", OFFICE_IP, String::new());
+        EnrichedEvent::observed_at(
+            RegistrationId::new(1),
+            from_ip.parse().unwrap(),
+            Service::ZoneGroupTopology,
+            EventSource::UPnPNotification {
+                subscription_id: "uuid:test".to_string(),
+            },
+            EventData::ZoneGroupTopology(ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+                "RINCON_ROAM",
+                group,
+                vec![roam, office],
+            )])),
+            std::time::Instant::now(),
+        )
+    }
+
+    fn roam_battery_level(store: &RwLock<StateStore>) -> Option<u8> {
+        store
+            .read()
+            .get::<Battery>(&SpeakerId::new("RINCON_ROAM"))
+            .map(|battery| battery.level)
+    }
+
+    /// The Roam's own view says 99% and the Office's view, arriving later,
+    /// says 100%: the Roam's own view wins. The Office's view still sets the
+    /// group structure.
+    #[test]
+    fn test_member_attributes_come_from_the_members_own_view() {
+        let (store, watched, fanout, ip_to_speaker, deliveries) = two_view_fixture();
+        let run = |event| {
+            run_event_loop(
+                std::iter::once(event),
+                &store,
+                &watched,
+                &fanout,
+                &ip_to_speaker,
+                &OnceLock::new(),
+                &deliveries,
+            );
+        };
+
+        run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+        run(view(OFFICE_IP, "RINCON_ROAM:2", 100));
+
+        assert_eq!(roam_battery_level(&store), Some(99));
+        let membership = store
+            .read()
+            .get::<GroupMembership>(&SpeakerId::new("RINCON_ROAM"))
+            .unwrap();
+        assert_eq!(membership.group_id, GroupId::new("RINCON_ROAM:2"));
+    }
+
+    /// With no live subscription of its own, a member's attributes come from
+    /// whichever view arrives, including after its own subscription ends.
+    #[test]
+    fn test_member_attributes_come_from_any_view_without_its_own() {
+        let (store, watched, fanout, ip_to_speaker, deliveries) = two_view_fixture();
+        let run = |event| {
+            run_event_loop(
+                std::iter::once(event),
+                &store,
+                &watched,
+                &fanout,
+                &ip_to_speaker,
+                &OnceLock::new(),
+                &deliveries,
+            );
+        };
+
+        run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
+        assert_eq!(roam_battery_level(&store), Some(100));
+
+        run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+        // The Roam's ZoneGroupTopology subscription is torn down.
+        deliveries
+            .write()
+            .remove(&(ROAM_IP.parse().unwrap(), Service::ZoneGroupTopology));
+        run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
+        assert_eq!(roam_battery_level(&store), Some(100));
+    }
+
+    fn no_deliveries() -> RwLock<Deliveries> {
+        RwLock::new(Deliveries::new())
+    }
+
     #[test]
     fn test_apply_topology_changes_clears_old_groups() {
         let store = Arc::new(RwLock::new(StateStore::new()));
@@ -1517,7 +1689,7 @@ mod tests {
     #[test]
     fn test_event_source_records_whether_a_subscription_is_polling() {
         let (store, watched, fanout, _iter, ip_to_speaker, _, ip) = one_speaker_worker_fixture();
-        let polled = RwLock::new(PolledSubscriptions::new());
+        let deliveries = RwLock::new(Deliveries::new());
         let pair = (ip, Service::RenderingControl);
         let run = |event: EnrichedEvent| {
             run_event_loop(
@@ -1527,7 +1699,7 @@ mod tests {
                 &fanout,
                 &ip_to_speaker,
                 &OnceLock::new(),
-                &polled,
+                &deliveries,
             );
         };
 
@@ -1538,13 +1710,13 @@ mod tests {
         ip_to_speaker.write().clear();
         run(by_poll);
         assert!(
-            polled.read().contains(&pair),
+            deliveries.read().get(&pair) == Some(&Delivery::Poll),
             "a polled update means polling"
         );
 
         run(volume_event(ip, 11, std::time::Instant::now()));
         assert!(
-            !polled.read().contains(&pair),
+            deliveries.read().get(&pair) == Some(&Delivery::Notify),
             "a NOTIFY means events again"
         );
     }
@@ -1624,7 +1796,14 @@ mod tests {
         tick();
 
         // 3. Only now does the already-stale NOTIFY reach the worker.
-        handle_event(&event, &store, &watched, &fanout, &ip_to_speaker);
+        handle_event(
+            &event,
+            &store,
+            &watched,
+            &fanout,
+            &ip_to_speaker,
+            &no_deliveries(),
+        );
 
         assert_eq!(
             store.read().get::<Volume>(&speaker_id),
@@ -1653,7 +1832,14 @@ mod tests {
         tick();
 
         // 3. The NOTIFY reaches the worker first and is applied.
-        handle_event(&event, &store, &watched, &fanout, &ip_to_speaker);
+        handle_event(
+            &event,
+            &store,
+            &watched,
+            &fanout,
+            &ip_to_speaker,
+            &no_deliveries(),
+        );
         assert_eq!(
             store.read().get::<Volume>(&speaker_id),
             Some(Volume(10)),
@@ -1701,6 +1887,7 @@ mod tests {
             &watched,
             &fanout,
             &ip_to_speaker,
+            &no_deliveries(),
         );
 
         assert_eq!(
@@ -1779,7 +1966,7 @@ mod tests {
             &fanout,
             &ip_to_speaker,
             &OnceLock::new(),
-            &RwLock::new(PolledSubscriptions::new()),
+            &RwLock::new(Deliveries::new()),
         );
 
         // The valid event was still processed and its notification delivered
@@ -2323,7 +2510,7 @@ mod tests {
             fanout,
             ip_to_speaker,
             &OnceLock::new(),
-            &RwLock::new(PolledSubscriptions::new()),
+            &RwLock::new(Deliveries::new()),
         );
     }
 

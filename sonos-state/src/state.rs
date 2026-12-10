@@ -69,9 +69,21 @@ pub(crate) fn reads_coordinator<P: SonosProperty>() -> bool {
     P::SERVICE.scope() == ServiceScope::PerCoordinator && P::SCOPE == Scope::Speaker
 }
 
-/// The `(ip, service)` subscriptions whose most recent update came from the
-/// polling fallback rather than a UPnP NOTIFY. See [`StateManager::is_polling`].
-pub(crate) type PolledSubscriptions = HashSet<(IpAddr, Service)>;
+/// How the most recent update of a live `(ip, service)` subscription arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// A UPnP NOTIFY
+    Notify,
+    /// The polling fallback
+    Poll,
+}
+
+/// Each live `(ip, service)` subscription that has delivered an update, and
+/// how its latest one arrived. A pair is absent before its first update and
+/// after its teardown. [`StateManager::is_polling`] reads the mode; the event
+/// worker reads presence to tell whether a speaker's own ZoneGroupTopology
+/// view is arriving.
+pub(crate) type Deliveries = HashMap<(IpAddr, Service), Delivery>;
 
 // ============================================================================
 // Write provenance - ChangeSource / WriteStamp / WriteOutcome
@@ -723,9 +735,10 @@ pub struct StateManager {
     /// Refresh hook (set-once), shared with the event worker.
     refresh: Arc<OnceLock<RefreshFn>>,
 
-    /// Subscriptions currently delivered by polling. Written by the event worker
-    /// from each event's source, cleared by `StateWatchRegistry` on teardown.
-    polled: Arc<RwLock<PolledSubscriptions>>,
+    /// Subscriptions that have delivered an update, and whether the latest came
+    /// by polling. Written by the event worker from each event's source, cleared
+    /// by `StateWatchRegistry` on teardown.
+    deliveries: Arc<RwLock<Deliveries>>,
 
     /// Lazy event manager initialization closure (set-once).
     /// Called by watch() to trigger event manager creation on first use.
@@ -749,7 +762,7 @@ pub struct StateManager {
 /// the final teardown, from whichever thread drops the last `WatchGuard` or
 /// the manager itself.
 /// Both methods must therefore stay short and lock-local — `watched`,
-/// `ip_to_speaker`, `key_to_service` and `polled` only — with no I/O, no waiting on
+/// `ip_to_speaker`, `key_to_service` and `deliveries` only — with no I/O, no waiting on
 /// another thread, and no call back into `SonosEventManager`, which would
 /// deadlock on that same lock. A panic here is caught and logged; nothing can
 /// be done about a hang.
@@ -763,7 +776,7 @@ struct StateWatchRegistry {
     watched: Arc<RwLock<WatchCounts>>,
     ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
-    polled: Arc<RwLock<PolledSubscriptions>>,
+    deliveries: Arc<RwLock<Deliveries>>,
 }
 
 impl WatchRegistry for StateWatchRegistry {
@@ -776,7 +789,7 @@ impl WatchRegistry for StateWatchRegistry {
         // The subscription is gone, so whatever delivered its last update no
         // longer describes it. A later subscription to the same pair starts
         // out as events until its own updates say otherwise.
-        self.polled.write().remove(&(ip, service));
+        self.deliveries.write().remove(&(ip, service));
 
         // 1. Resolve IP → SpeakerId. Bound to a local first so the read guard
         //    is released before this function takes any other lock.
@@ -834,7 +847,7 @@ impl StateManager {
             _worker: Mutex::new(None),
             key_to_service: Arc::new(RwLock::new(HashMap::new())),
             refresh: Arc::new(OnceLock::new()),
-            polled: Arc::new(RwLock::new(PolledSubscriptions::new())),
+            deliveries: Arc::new(RwLock::new(Deliveries::new())),
             event_init: OnceLock::new(),
         };
         tracing::debug!("StateManager created");
@@ -1135,7 +1148,7 @@ impl StateManager {
     /// any update has arrived and after the subscription is torn down, so a
     /// fallback becomes visible with its first polled update, not before.
     pub fn is_polling(&self, ip: IpAddr, service: Service) -> bool {
-        self.polled.read().contains(&(ip, service))
+        self.deliveries.read().get(&(ip, service)) == Some(&Delivery::Poll)
     }
 
     /// Record an update for `(ip, service)` from polling (`polled`) or from a
@@ -1163,7 +1176,7 @@ impl StateManager {
             EventData::GroupManagement(Default::default()),
             Instant::now(),
         );
-        crate::event_worker::record_delivery(&self.polled, &event);
+        crate::event_worker::record_delivery(&self.deliveries, &event);
     }
 
     /// Check if a property is being watched
@@ -1292,7 +1305,7 @@ impl StateManager {
                 watched: Arc::clone(&self.watched),
                 ip_to_speaker: Arc::clone(&self.ip_to_speaker),
                 key_to_service: Arc::clone(&self.key_to_service),
-                polled: Arc::clone(&self.polled),
+                deliveries: Arc::clone(&self.deliveries),
             });
             let (em, events) = SonosEventManager::new(registry);
             created = Some(events);
@@ -1312,7 +1325,7 @@ impl StateManager {
             Arc::clone(&self.fanout),
             Arc::clone(&self.ip_to_speaker),
             Arc::clone(&self.refresh),
-            Arc::clone(&self.polled),
+            Arc::clone(&self.deliveries),
         );
         info!("state event worker started (lazy init)");
 
@@ -1940,7 +1953,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker: Arc::clone(&ip_to_speaker),
             key_to_service: Arc::clone(&key_to_service),
-            polled: Default::default(),
+            deliveries: Default::default(),
         };
 
         // Register watches on two services
@@ -1972,7 +1985,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker,
             key_to_service: Arc::clone(&key_to_service),
-            polled: Default::default(),
+            deliveries: Default::default(),
         };
 
         // Register a watch (simulating direct add to shared set)
@@ -2007,7 +2020,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker,
             key_to_service: Arc::clone(&key_to_service),
-            polled: Default::default(),
+            deliveries: Default::default(),
         };
 
         // Both speakers watch volume
@@ -2080,7 +2093,7 @@ mod tests {
             watched: Arc::clone(&watched),
             ip_to_speaker,
             key_to_service,
-            polled: Default::default(),
+            deliveries: Default::default(),
         };
 
         // A guard-based watch and a direct watch on the same property...
@@ -2103,27 +2116,28 @@ mod tests {
         );
     }
 
-    /// A torn-down subscription forgets that it was polling, so the next
-    /// subscription to the same pair does not report a fallback it never had.
+    /// A torn-down subscription forgets its deliveries, so the next
+    /// subscription to the same pair does not report a fallback it never had,
+    /// and the speaker's own topology view no longer counts as arriving.
     #[test]
-    fn test_service_unregister_clears_polling_for_that_subscription_only() {
+    fn test_service_unregister_forgets_deliveries_for_that_subscription_only() {
         let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let polled = Arc::new(RwLock::new(PolledSubscriptions::from([
-            (ip, Service::RenderingControl),
-            (ip, Service::AVTransport),
+        let deliveries = Arc::new(RwLock::new(Deliveries::from([
+            ((ip, Service::RenderingControl), Delivery::Poll),
+            ((ip, Service::AVTransport), Delivery::Poll),
         ])));
         let registry = StateWatchRegistry {
             watched: Default::default(),
             ip_to_speaker: Default::default(),
             key_to_service: Default::default(),
-            polled: Arc::clone(&polled),
+            deliveries: Arc::clone(&deliveries),
         };
 
         registry.unregister_watches_for_service(ip, Service::RenderingControl);
 
-        let polled = polled.read();
-        assert!(!polled.contains(&(ip, Service::RenderingControl)));
-        assert!(polled.contains(&(ip, Service::AVTransport)));
+        let deliveries = deliveries.read();
+        assert!(!deliveries.contains_key(&(ip, Service::RenderingControl)));
+        assert!(deliveries.contains_key(&(ip, Service::AVTransport)));
     }
 
     // ========================================================================
