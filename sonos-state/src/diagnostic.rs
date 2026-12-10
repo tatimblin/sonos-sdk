@@ -48,6 +48,31 @@ pub struct RawVariable {
 impl RawVariable {
     /// The watch key that turns diagnostics on for a speaker.
     pub const KEY: &'static str = "diagnostic";
+
+    /// A variable without a channel; add one with
+    /// [`with_channel`](Self::with_channel). `#[non_exhaustive]` rules out a
+    /// struct literal outside this crate, so a consumer's tests build one here.
+    ///
+    /// ```
+    /// # use sonos_api::Service;
+    /// # use sonos_state::RawVariable;
+    /// let raw = RawVariable::new(Service::RenderingControl, "Volume", "100").with_channel("LF");
+    /// assert_eq!(raw.to_string(), "RenderingControl.Volume[LF] 100");
+    /// ```
+    pub fn new(service: Service, variable: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            service,
+            variable: variable.into(),
+            channel: None,
+            value: value.into(),
+        }
+    }
+
+    /// Set [`channel`](Self::channel).
+    pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
+        self.channel = Some(channel.into());
+        self
+    }
 }
 
 /// `AVTransport.CurrentPlayMode REPEAT_ALL`, or with a channel
@@ -89,11 +114,11 @@ fn read_properties(service: Service, body: &str, out: &mut Vec<RawVariable>) -> 
                 if variable == "LastChange" {
                     read_last_change(service, &value, out)?;
                 } else {
-                    out.push(raw(service, variable, None, value.into_owned()));
+                    out.push(RawVariable::new(service, variable, value));
                 }
             }
             Event::Empty(e) if depth == 2 => {
-                out.push(raw(service, local_name(&e), None, String::new()));
+                out.push(RawVariable::new(service, local_name(&e), ""));
             }
             Event::Start(_) => depth += 1,
             Event::End(_) => depth -= 1,
@@ -135,20 +160,14 @@ fn variable(service: Service, e: &BytesStart<'_>) -> Result<RawVariable> {
             _ => {}
         }
     }
-    Ok(raw(service, local_name(e), channel, value))
+    Ok(RawVariable {
+        channel,
+        ..RawVariable::new(service, local_name(e), value)
+    })
 }
 
 fn local_name(e: &BytesStart<'_>) -> String {
     String::from_utf8_lossy(e.local_name().as_ref()).into_owned()
-}
-
-fn raw(service: Service, variable: String, channel: Option<String>, value: String) -> RawVariable {
-    RawVariable {
-        service,
-        variable,
-        channel,
-        value,
-    }
 }
 
 #[cfg(test)]
