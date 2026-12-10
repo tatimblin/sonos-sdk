@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use sonos_api::operation::{ComposableOperation, UPnPOperation};
+use sonos_api::services::alarm_clock::{self, AlarmSettings};
 use sonos_api::services::zone_group_topology::ZoneGroupTopologyState;
 use sonos_api::SonosClient;
 use sonos_discovery::{self, Device};
@@ -14,7 +16,8 @@ use sonos_discovery::{self, Device};
 #[cfg(feature = "test-support")]
 use sonos_state::GroupInfo;
 use sonos_state::{
-    ChangeSource, EventInitFn, GroupId, RoomName, SpeakerId, StateManager, Topology, WriteStamp,
+    Alarm, Alarms, ChangeSource, EventInitFn, GroupId, PlayMode, RoomName, SpeakerId, StateManager,
+    Topology, WriteStamp,
 };
 
 use crate::property::{
@@ -58,6 +61,38 @@ fn save_cache(devices: &[Device]) {
             "could not save the speaker discovery cache"
         );
     }
+}
+
+/// `alarm` as `CreateAlarm`/`UpdateAlarm` take it. An unknown play mode
+/// (`None`) is sent as `NORMAL`, the SCPD's default.
+fn alarm_settings(alarm: &Alarm) -> AlarmSettings {
+    AlarmSettings {
+        start_local_time: alarm.start_time.clone(),
+        duration: alarm.duration.clone(),
+        recurrence: alarm.recurrence.to_string(),
+        enabled: alarm.enabled,
+        room_uuid: alarm.room.as_str().to_string(),
+        program_uri: alarm.program_uri.clone(),
+        program_metadata: alarm.program_metadata.clone(),
+        play_mode: alarm.play_mode.unwrap_or(PlayMode::Normal).to_string(),
+        volume: alarm.volume,
+        include_linked_zones: alarm.include_linked_zones,
+    }
+}
+
+/// The alarm with this id from `alarms`, switched on or off.
+fn with_enabled(alarms: &Alarms, id: u32, enabled: bool) -> Result<Alarm, SdkError> {
+    let mut alarm = alarms
+        .iter()
+        .find(|alarm| alarm.id == id)
+        .cloned()
+        .ok_or_else(|| SdkError::InvalidOperation(format!("the household has no alarm {id}")))?;
+    alarm.enabled = enabled;
+    Ok(alarm)
+}
+
+fn no_speakers() -> SdkError {
+    SdkError::InvalidOperation("the system has no speakers".to_string())
 }
 
 /// Find a speaker by name with case-insensitive fallback.
@@ -804,8 +839,9 @@ impl SonosSystem {
     ///
     /// Events never carry the list, only that it changed. A watch fetches it
     /// when it starts and again each time an alarm is created, changed or
-    /// deleted, on any speaker or in the Sonos app. Read-only: the handle has
-    /// no `set()`.
+    /// deleted, on any speaker or in the Sonos app. The handle has no
+    /// `set()`: [`Self::create_alarm`], [`Self::update_alarm`],
+    /// [`Self::delete_alarm`] and [`Self::set_alarm_enabled`] change alarms.
     ///
     /// ```rust,ignore
     /// let alarms = system.alarms().expect("a speaker").watch()?;
@@ -819,6 +855,78 @@ impl SonosSystem {
     /// ```
     pub fn alarms(&self) -> Option<AlarmsHandle> {
         self.household_context().map(PropertyHandle::new)
+    }
+
+    /// Add an alarm to the household, returning the id Sonos gave it
+    ///
+    /// Every field of `alarm` but `id` is sent. A `play_mode` of `None` is
+    /// sent as `NORMAL`. The alarm is checked before anything is sent:
+    /// `start_time` and `duration` must be `hh:mm:ss`, `volume` 0-100, and
+    /// `recurrence` one Sonos accepts (not [`Recurrence::Other`] holding
+    /// anything else), or this returns [`SdkError::ValidationFailed`].
+    ///
+    /// The SDK does not write the new list itself: Sonos bumps the
+    /// household's `AlarmListVersion`, and a watched [`Self::alarms`]
+    /// fetches the list again when that event arrives. Unwatched,
+    /// `alarms().fetch()` reads it.
+    ///
+    /// ```rust,ignore
+    /// let mut alarm = Alarm::new(0, kitchen.id.clone());
+    /// alarm.start_time = "07:00:00".into();
+    /// alarm.duration = "01:00:00".into();
+    /// alarm.recurrence = Recurrence::Weekdays;
+    /// alarm.enabled = true;
+    /// alarm.program_uri = "x-rincon-buzzer:0".into(); // the Sonos chime
+    /// alarm.volume = 20;
+    /// let id = system.create_alarm(&alarm)?;
+    /// ```
+    ///
+    /// [`Recurrence::Other`]: sonos_state::Recurrence::Other
+    pub fn create_alarm(&self, alarm: &Alarm) -> Result<u32, SdkError> {
+        let op = alarm_clock::create_alarm(alarm_settings(alarm)).build()?;
+        Ok(self.household_exec(op)?.assigned_id)
+    }
+
+    /// Replace every setting of the alarm with `alarm.id` with `alarm`'s
+    ///
+    /// Checked like [`Self::create_alarm`] before anything is sent. Start
+    /// from an alarm read from [`Self::alarms`] so the fields you do not
+    /// change keep their values. Like every alarm write, the list refreshes
+    /// through `AlarmListVersion`, not here.
+    pub fn update_alarm(&self, alarm: &Alarm) -> Result<(), SdkError> {
+        let op = alarm_clock::update_alarm(alarm.id, alarm_settings(alarm)).build()?;
+        self.household_exec(op)
+    }
+
+    /// Delete the alarm with this id
+    ///
+    /// Like every alarm write, the list refreshes through
+    /// `AlarmListVersion`, not here.
+    pub fn delete_alarm(&self, id: u32) -> Result<(), SdkError> {
+        self.household_exec(alarm_clock::destroy_alarm(id).build()?)
+    }
+
+    /// Switch the alarm with this id on or off, keeping its other settings
+    ///
+    /// `UpdateAlarm` replaces every setting, so this first reads the
+    /// household's alarms afresh (`ListAlarms`, which also updates
+    /// [`Self::alarms`]' `get()`), then sends the alarm back with only
+    /// `enabled` changed. [`SdkError::InvalidOperation`] if no alarm has
+    /// this id.
+    pub fn set_alarm_enabled(&self, id: u32, enabled: bool) -> Result<(), SdkError> {
+        let alarms = self.alarms().ok_or_else(no_speakers)?.fetch()?;
+        self.update_alarm(&with_enabled(&alarms, id, enabled)?)
+    }
+
+    /// Run an AlarmClock operation on the speaker [`Self::alarms`] uses.
+    fn household_exec<Op: UPnPOperation>(
+        &self,
+        op: ComposableOperation<Op>,
+    ) -> Result<Op::Response, SdkError> {
+        let context = self.household_context().ok_or_else(no_speakers)?;
+        self.api_client
+            .execute_enhanced(&context.speaker_ip.to_string(), op)
+            .map_err(SdkError::ApiError)
     }
 
     /// The household's Sonos favorites
@@ -1372,6 +1480,107 @@ mod tests {
             .state_manager()
             .set_property(&SpeakerId::new("RINCON_222"), offered.clone());
         assert_eq!(update.get(), Some(offered));
+    }
+
+    fn weekday_alarm() -> sonos_state::Alarm {
+        let mut alarm = sonos_state::Alarm::new(14, SpeakerId::new("RINCON_111"));
+        alarm.start_time = "07:00:00".into();
+        alarm.duration = "02:00:00".into();
+        alarm.recurrence = sonos_state::Recurrence::Weekdays;
+        alarm.program_uri = "x-rincon-buzzer:0".into();
+        alarm.volume = 25;
+        alarm
+    }
+
+    #[test]
+    fn test_alarm_settings_carry_every_field_in_upnp_form() {
+        let mut alarm = weekday_alarm();
+        alarm.recurrence = sonos_state::Recurrence::On(vec![
+            sonos_state::Weekday::Sunday,
+            sonos_state::Weekday::Saturday,
+        ]);
+        alarm.enabled = true;
+        alarm.program_metadata = "<DIDL-Lite/>".into();
+        alarm.play_mode = Some(PlayMode::ShuffleNoRepeat);
+        alarm.include_linked_zones = true;
+
+        assert_eq!(
+            alarm_settings(&alarm),
+            AlarmSettings {
+                start_local_time: "07:00:00".into(),
+                duration: "02:00:00".into(),
+                recurrence: "ON_06".into(),
+                enabled: true,
+                room_uuid: "RINCON_111".into(),
+                program_uri: "x-rincon-buzzer:0".into(),
+                program_metadata: "<DIDL-Lite/>".into(),
+                play_mode: "SHUFFLE_NOREPEAT".into(),
+                volume: 25,
+                include_linked_zones: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_alarm_settings_send_an_unknown_play_mode_as_normal() {
+        assert_eq!(alarm_settings(&weekday_alarm()).play_mode, "NORMAL");
+    }
+
+    #[test]
+    fn test_alarm_writes_refuse_a_bad_alarm_before_any_request() {
+        // The speaker's address is unroutable: reaching the network would
+        // fail with an ApiError, not a ValidationFailed.
+        let system =
+            create_test_system(vec![device("RINCON_111", "Kitchen", "192.0.2.11")]).unwrap();
+        let mut loud = weekday_alarm();
+        loud.volume = 101;
+        let mut odd_days = weekday_alarm();
+        odd_days.recurrence = sonos_state::Recurrence::Other("HOURLY".into());
+        let mut no_seconds = weekday_alarm();
+        no_seconds.start_time = "07:00".into();
+
+        for alarm in [loud, odd_days, no_seconds] {
+            assert!(matches!(
+                system.create_alarm(&alarm),
+                Err(SdkError::ValidationFailed(_))
+            ));
+            assert!(matches!(
+                system.update_alarm(&alarm),
+                Err(SdkError::ValidationFailed(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_alarm_writes_need_a_speaker() {
+        let system = create_test_system(vec![]).unwrap();
+        assert!(matches!(
+            system.create_alarm(&weekday_alarm()),
+            Err(SdkError::InvalidOperation(_))
+        ));
+        assert!(matches!(
+            system.delete_alarm(14),
+            Err(SdkError::InvalidOperation(_))
+        ));
+        assert!(matches!(
+            system.set_alarm_enabled(14, true),
+            Err(SdkError::InvalidOperation(_))
+        ));
+    }
+
+    #[test]
+    fn test_with_enabled_changes_only_the_named_alarm_s_switch() {
+        let mut other = weekday_alarm();
+        other.id = 15;
+        let alarms = sonos_state::Alarms::new(vec![other, weekday_alarm()]);
+
+        let mut expected = weekday_alarm();
+        expected.enabled = true;
+        assert_eq!(with_enabled(&alarms, 14, true).unwrap(), expected);
+        assert!(matches!(
+            with_enabled(&alarms, 99, true),
+            Err(SdkError::InvalidOperation(_))
+        ));
     }
 
     #[test]

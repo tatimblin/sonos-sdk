@@ -72,7 +72,32 @@ for alarm in alarms.iter() {
 `system.alarms()` returns `None` only for a system with no speakers. `watch()`
 on it fetches the list and fetches it again each time an alarm is created,
 changed or deleted, on any speaker or in the Sonos app: events say only that the
-list changed. The list is read-only from the SDK for now.
+list changed.
+
+## Create, change and delete alarms
+
+```rust
+use sonos_sdk::{Alarm, Recurrence};
+
+let mut alarm = Alarm::new(0, kitchen.id.clone()); // the id is ignored on create
+alarm.start_time = "07:00:00".into();
+alarm.duration = "01:00:00".into();
+alarm.recurrence = Recurrence::Weekdays;
+alarm.enabled = true;
+alarm.program_uri = "x-rincon-buzzer:0".into(); // the Sonos chime
+alarm.volume = 20;
+let id = system.create_alarm(&alarm)?;
+
+system.set_alarm_enabled(id, false)?; // keeps every other setting
+system.delete_alarm(id)?;
+```
+
+`update_alarm(&alarm)` replaces every setting of the alarm with `alarm.id`, so
+start from one read from `system.alarms()`. Each write checks the alarm first
+(`hh:mm:ss` times, volume 0-100, a recurrence Sonos accepts) and returns
+`SdkError::ValidationFailed` without contacting a speaker. The writes do not
+change `alarms().get()` themselves: Sonos moves the household's
+`AlarmListVersion`, and a watched `alarms()` fetches the new list.
 
 ## Alarm methods
 

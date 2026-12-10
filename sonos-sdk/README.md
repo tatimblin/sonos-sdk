@@ -261,7 +261,7 @@ These belong to the whole household and hang off `SonosSystem`:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `alarms()` | `Alarms` | Every alarm: `.iter()` over `Alarm { id, start_time, duration, recurrence, enabled, room, program_uri, volume, .. }`. Refetched whenever an alarm is created, changed or deleted. Read-only |
+| `alarms()` | `Alarms` | Every alarm: `.iter()` over `Alarm { id, start_time, duration, recurrence, enabled, room, program_uri, volume, .. }`. Refetched whenever an alarm is created, changed or deleted. Change alarms with `system.create_alarm(&alarm)`, `update_alarm(&alarm)`, `set_alarm_enabled(id, on)` and `delete_alarm(id)` |
 | `favorites()` | `Favorites` | Every Sonos favorite: `.iter()` over `Favorite { id, title, uri, metadata, album_art_uri, description, kind }`. Read again whenever a favorite is added, changed or removed. Read-only |
 | `playlists()` | `Playlists` | Every Sonos playlist: `.iter()` over `Playlist { id, title, uri, album_art_uri }` (no track count). Read again whenever a playlist is saved, edited or deleted. Read-only |
 | `software_update()` | `SoftwareUpdate` | The firmware update Sonos offers: `available: Option<UpdateItem { version, kind, url }>`. `.is_newer_than(&version)` compares it with a speaker's `software_version`. Event-only (no `fetch()`), read-only |

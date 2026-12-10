@@ -95,7 +95,7 @@ cargo check
   RoomCalibrationStatus + SetRelativeVolume, GetOutputFixed), GroupRenderingControl
   (6 ops), GroupManagement (4 ops),
   ZoneGroupTopology (1 op), DeviceProperties (5 ops: GetZoneAttributes, Get/Set
-  LEDState, Get/Set ButtonLockState), AlarmClock (1 op: ListAlarms), HTControl (1 op:
+  LEDState, Get/Set ButtonLockState), AlarmClock (4 ops: ListAlarms, CreateAlarm, UpdateAlarm, DestroyAlarm), HTControl (1 op:
   GetIRRepeaterState; home-theater speakers only), ContentDirectory (2 ops: Browse,
   GetSystemUpdateID; `browse_children()` pages Browse and `DidlObject::parse_list()` reads
   its DIDL-Lite for any container: queue, favorites, playlists), AudioIn (1 op:

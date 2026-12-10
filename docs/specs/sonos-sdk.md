@@ -202,7 +202,18 @@ to check for updates, so its handle has no `fetch()` and `get()` is `None` until
 ZoneGroupTopology NOTIFY arrives. Every
 speaker serves the same household copy, and sonos-state stores it once (`Scope::System`), so `get()` is the same whichever speaker
 the handle picked; picking the same one each call keeps repeated `watch()`es on one
-subscription. Read-only for now.
+subscription. The handles are read-only (no `set()`).
+
+**Alarm writes**: `create_alarm(&Alarm) -> Result<u32>` (the `AssignedID`; `alarm.id` is
+ignored), `update_alarm(&Alarm)`, `delete_alarm(id)` and `set_alarm_enabled(id, bool)` send
+AlarmClock's `CreateAlarm`, `UpdateAlarm` and `DestroyAlarm` to the `household_context()`
+speaker. Each builds its operation first, and `AlarmSettings` validation (times `hh:mm:ss`,
+volume 0-100, recurrence `ONCE`/`WEEKDAYS`/`WEEKENDS`/`DAILY`/`ON_<days 0-6>`, a play mode,
+a room) fails with `SdkError::ValidationFailed` before any request. A `play_mode` of `None`
+is sent as `NORMAL`. `UpdateAlarm` replaces every setting, so `set_alarm_enabled` fetches
+`ListAlarms` afresh and sends the named alarm back with only `enabled` changed
+(`InvalidOperation` if no alarm has the id). No write touches the store: Sonos bumps
+`AlarmListVersion`, whose counter trigger refetches a watched `alarms()`.
 
 **Ownership**: created once per application. `Speaker` and `Group` handles clone the
 `Arc<StateManager>` and the `SonosClient`, so they are cheap and independent of the system's

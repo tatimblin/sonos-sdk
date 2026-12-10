@@ -33,7 +33,7 @@ Sonos devices expose multiple UPnP services, each handling a specific domain:
 | [`zone_group_topology`](zone_group_topology/) | Speaker grouping | GetZoneGroupState | Group membership changes |
 | [`group_management`](group_management/) | Group membership | AddMember, RemoveMember, ReportTrackBufferingResult | Group coordinator and member state |
 | [`device_properties`](device_properties/) | Per-speaker device settings | GetZoneAttributes, Get/SetLEDState, Get/SetButtonLockState | Room name, bonding, battery text, microphone |
-| [`alarm_clock`](alarm_clock/) | Household alarms and clock | ListAlarms | Alarm-list version (the list itself is not evented) |
+| [`alarm_clock`](alarm_clock/) | Household alarms and clock | ListAlarms, CreateAlarm, UpdateAlarm, DestroyAlarm | Alarm-list version (the list itself is not evented) |
 | [`ht_control`](ht_control/) | Home-theater TV input and IR remote (soundbars, Amp) | GetIRRepeaterState | Optical cable connected, IR repeater mode |
 | [`content_directory`](content_directory/) | Queue, Sonos favorites and Sonos playlists | Browse, GetSystemUpdateID | Versions of the favorites, playlists and changed containers (the lists themselves are not evented) |
 | [`audio_in`](audio_in/) | Analog line-in (Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300) | GetLineInLevel | Line-in cable connected, line-in level |

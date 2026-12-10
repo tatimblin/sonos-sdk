@@ -133,7 +133,9 @@ These rows are the exceptions worth knowing:
   sends `AlarmListVersion`, whose counter every create, change or delete moves, and the SDK
   then fetches `ListAlarms`; ContentDirectory sends `FavoritesUpdateID` and
   `SavedQueuesUpdateID`, and the SDK then reads `FV:2` or `SQ:` with `Browse`, 100 entries
-  at a time. A new watch fetches each too. All three are read-only for now. Under polling no
+  at a time. A new watch fetches each too. `SonosSystem` creates, changes and deletes alarms
+  (`create_alarm`, `update_alarm`, `set_alarm_enabled`, `delete_alarm`); the write moves
+  `AlarmListVersion`, which refetches the list. Favorites and playlists are read-only for now. Under polling no
   action reports `FavoritesUpdateID` or `SavedQueuesUpdateID`; the poll reads the speaker's
   own version of `FV:2` and `SQ:` instead, and a watched list is read again when its
   version moves.
