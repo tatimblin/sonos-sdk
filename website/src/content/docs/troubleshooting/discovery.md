@@ -31,8 +31,9 @@ Steps 3–5 require multicast UDP to work on your network.
 
 Because a fresh cache short-circuits SSDP entirely, a speaker you renamed,
 moved, or removed in the last 24 hours can still appear — and a newly added one
-will not. A renamed speaker keeps its old `speaker.name`; `speaker.room_name`
-asks the speaker for its current name. Delete the cache file to force a full
+will not. A renamed speaker keeps its old `speaker.name`, but `speaker.room_name`
+and `system.speaker(name)` use the current name, read from the speakers at
+startup. Delete the cache file to force a full
 SSDP pass:
 
 ```bash

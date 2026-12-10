@@ -53,8 +53,9 @@ if let Some(battery) = speaker.battery.fetch()? {
 `speaker.name` is the name the speaker had when it was discovered, and it never
 changes. `room_name` is the name the Sonos app shows now: a watch follows a
 rename. `system.speaker(name)` and `group.speaker(name)` match the current room
-name once the SDK has seen it (from a `room_name` watch or fetch, or any other
-topology watch), and otherwise the discovery name.
+name, which the SDK reads when the system starts and keeps current through a
+`room_name` watch or fetch or any other topology watch, and otherwise the
+discovery name.
 
 ## Group properties
 

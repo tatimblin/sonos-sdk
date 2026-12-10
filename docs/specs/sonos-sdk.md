@@ -469,7 +469,9 @@ construct(devices, offline = false, seed = noop)      src/system.rs
 
 3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
    the known speaker IPs until one answers, applies the IP updates it reports, and calls
-   `StateManager::initialize(topology)`. Doing this *before* any subscription exists means group
+   `StateManager::initialize(topology)`. It also stores each member's `RoomName`, stamped as a
+   fetch, so `speaker(name)` follows a rename from the first lookup even when the discovery
+   cache is stale. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
@@ -1293,7 +1295,8 @@ A bare `cargo test -p sonos-sdk` fails to compile `tests/property_tests.rs`.
 
 **What is covered**:
 - [x] Name-keyed registry behaviour: satellite exclusion, duplicate room-name disambiguation,
-      case-insensitive lookup, lookup by the live room name after a rename
+      case-insensitive lookup, lookup by the live room name after a rename, including the name seeded by the
+      startup topology read
 - [x] Group navigation: `coordinator()`, `members()`, `speaker()`, `is_coordinator()`,
       `member_count()`, `is_standalone()`
 - [x] Validation and guard clauses that return before any network call —

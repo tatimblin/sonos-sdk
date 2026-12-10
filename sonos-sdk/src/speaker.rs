@@ -123,8 +123,9 @@ pub struct Satellite {
 /// The one speaker whose room name, as the store last saw it, is `name`
 /// (ignoring ASCII case). `None` when no speaker or several match.
 ///
-/// Lookups try this before the discovery name, so they follow a rename once a
-/// topology event or fetch has delivered it.
+/// Lookups try this before the discovery name, so they follow a rename: the
+/// startup topology read seeds the store, and topology events and fetches
+/// keep it current.
 pub(crate) fn find_by_room_name<'a>(
     speakers: impl IntoIterator<Item = &'a Speaker>,
     name: &str,
