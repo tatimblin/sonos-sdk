@@ -262,6 +262,13 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // GroupManagement is action-only; group changes surface via
         // ZoneGroupTopology events. Neither has properties to decode.
         EventData::ZoneGroupTopology(_) | EventData::GroupManagement(_) => vec![],
+        // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
+        // a new service here. Give it an arm above; until then its events decode to
+        // nothing.
+        _ => {
+            tracing::debug!(service = ?event.service, "no decoder for this service's events");
+            vec![]
+        }
     }
 }
 

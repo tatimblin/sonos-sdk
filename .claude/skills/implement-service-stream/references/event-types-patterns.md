@@ -48,6 +48,7 @@ is named for its service with **no `Event` suffix**, and wraps the canonical Sta
 from `sonos-api`:
 
 ```rust
+#[non_exhaustive]
 pub enum EventData {
     /// AVTransport service state
     AVTransport(AVTransportState),
@@ -67,6 +68,10 @@ pub enum EventData {
     // Add new variants here
 }
 ```
+
+`EventData` is `#[non_exhaustive]`, so the new variant is not a breaking change, and
+sonos-state's `decode_event` already has a wildcard arm for it. That arm decodes it to
+nothing: give it a real arm (implement-service-state) for its properties to reach users.
 
 `EventData` carries no service accessor. The originating `Service` travels on the
 enclosing `EnrichedEvent`, so the payload never has to re-derive it — and there is no map

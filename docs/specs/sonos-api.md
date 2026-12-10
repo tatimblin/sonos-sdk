@@ -175,14 +175,15 @@ pub struct SonosClient {
 #### `Service`
 
 ```rust
-// src/service.rs:6 — five variants
+// src/service.rs — five variants
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Service {
-    AVTransport,            // :8
-    RenderingControl,       // :11
-    GroupRenderingControl,  // :14
-    ZoneGroupTopology,      // :17
-    GroupManagement,        // :20
+    AVTransport,            // :40
+    RenderingControl,       // :43
+    GroupRenderingControl,  // :46
+    ZoneGroupTopology,      // :49
+    GroupManagement,        // :52
 }
 ```
 
@@ -190,8 +191,14 @@ pub enum Service {
 
 **Invariants**: each variant maps to exactly one UPnP service with known endpoints.
 
-**Methods**: `name()` (`:52`), `info()` (`:66`, returning `ServiceInfo { endpoint, service_uri,
-event_endpoint }`, `:25`), and `scope()` (`:101`, returning `ServiceScope`, `:38`). The scope
+`#[non_exhaustive]` since 0.15, so adding a service is not a breaking change. Inside sonos-api
+the `name()`, `info()` and `scope()` matches stay exhaustive, so a new variant cannot compile
+without its endpoints and scope. Other crates need a wildcard arm. The workspace's are in
+sonos-events (`poll_sonos`, `convert_api_event_data`); each is commented so a new service's
+author knows to replace it with a real arm.
+
+**Methods**: `name()` (`:84`), `info()` (`:98`, returning `ServiceInfo { endpoint, service_uri,
+event_endpoint }`, `:57`), and `scope()` (`:133`, returning `ServiceScope`, `:70`). The scope
 mapping is what downstream crates use to decide whether a subscription is per-speaker
 (`RenderingControl`), per-network (`ZoneGroupTopology`) or per-coordinator (`AVTransport`,
 `GroupRenderingControl`, `GroupManagement`).
@@ -1198,6 +1205,7 @@ There are no spans. The natural structure, if `execute_enhanced` is instrumented
 | `UPnPOperation` | Stable | The operation trait |
 | `ApiError` | Stable | `#[non_exhaustive]` since 0.14.0 (which added `HttpStatus`), so adding a variant is no longer breaking; matches need a wildcard arm |
 | Service modules | Stable | Adding operations is non-breaking |
+| `Service` | Evolving | `#[non_exhaustive]` since 0.15, so adding a service is not breaking; a downstream `match` needs a wildcard arm. `ServiceScope` stays exhaustive: every planned service fits its three variants |
 | Event types | Evolving | Fields may be added (non-breaking) |
 | Service state structs (`AVTransportState`, `RenderingControlState`, `HomeTheaterState`, `GroupRenderingControlState`, `GroupManagementState`, `ZoneGroupTopologyState`) | Evolving | `#[non_exhaustive]` since 0.15, so a field for a newly modelled event variable is not breaking. Each derives `Default`; outside the crate, build one with `State::default()` and assign fields |
 | Topology info structs (`ZoneGroupInfo`, `ZoneGroupMemberInfo`, `SatelliteInfo`, `NetworkInfo`) | Evolving | `#[non_exhaustive]` since 0.15. Build with `ZoneGroupInfo::new(coordinator, id, members)`, `ZoneGroupMemberInfo::new(uuid, location, zone_name)`, `SatelliteInfo::new(uuid, location, zone_name)`, `ZoneGroupTopologyState::new(zone_groups)` or `NetworkInfo::default()`, then assign the remaining fields |

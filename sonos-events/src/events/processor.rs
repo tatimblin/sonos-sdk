@@ -50,5 +50,9 @@ pub(crate) fn convert_api_event_data(
                 .map_err(mismatch)?
                 .into_state(),
         ),
+        // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
+        // new service here. Give it an `EventData` variant and an arm above; until then
+        // its NOTIFYs are logged at `warn` and dropped.
+        _ => return Err(format!("no EventData for {service:?}: add an arm here")),
     })
 }

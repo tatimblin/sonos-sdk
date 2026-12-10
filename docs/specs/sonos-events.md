@@ -343,6 +343,7 @@ pub enum EventSource {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum EventData {
     AVTransport(AVTransportState),
     RenderingControl(RenderingControlState),
@@ -356,6 +357,10 @@ Each `EventData` variant carries a sonos-api *state* struct, not a raw event, so
 (`into_state()`) and a poll (`state::poll()`) converge on the same shape before they reach the
 consumer. `PartialEq` is what a registration's poll change detection compares (§4.6).
 `sonos-state` records `EventSource` per `(ip, service)` to report whether a watch is polling.
+
+`EventData` is `#[non_exhaustive]` (since 0.15), so a variant for a new service is not a
+breaking change; `sonos-state`'s `decode_event` has a wildcard arm that decodes it to nothing
+and logs at `debug` until the service gets its own arm.
 
 #### `RegistrationId` (public, `src/registration/mod.rs`)
 
@@ -711,7 +716,9 @@ Sonos speaker ── NOTIFY ──▶ axum, Router::new().fallback(handle_notify
    body with sonos-api's `EventProcessor`, converts it with `convert_api_event_data` (one
    `downcast` per `Service`, then `into_state()`), stamps the event with `received_at`, and
    sends it. A parse failure is logged at `warn` ("unparsable NOTIFY dropped") and the event
-   dropped; a closed receiver is ignored.
+   dropped; a closed receiver is ignored. `Service` is `#[non_exhaustive]`, so
+   `convert_api_event_data` ends in a wildcard arm: a service with no `EventData` variant yet
+   fails there and its NOTIFYs take that same path.
 
 ### 3.3 Secondary Flow: renewal and resubscribe
 
@@ -1153,7 +1160,10 @@ pub(crate) enum DeviceStatePoller {
 `poll_sonos` is one `match` over `Service` that picks the service's
 `sonos_api::services::<service>::state::poll` and wraps its result in the matching `EventData`
 variant, then runs it on `spawn_blocking`. A panicked blocking task becomes
-`PollingError::TaskFailed`; an `ApiError` becomes `PollingError::Network`.
+`PollingError::TaskFailed`; an `ApiError` becomes `PollingError::Network`. `Service` is
+`#[non_exhaustive]`, so the `match` ends in a wildcard arm that returns
+`PollingError::Unsupported(service)` without any request: a new service polls nothing, and the
+task logs the failure at `debug` and backs off, until it gets its own arm.
 
 `GroupManagement` is action-only, with no Get operations, so it returns a constant all-`None`
 `GroupManagementState` without touching the network: the first poll of a run emits one event
@@ -1401,6 +1411,7 @@ The one crate-private error enum, in `src/error.rs`:
 pub(crate) enum PollingError {
     Network(String),              // the poll's SOAP call failed
     TaskFailed(String),           // the blocking poll panicked
+    Unsupported(Service),         // poll_sonos has no arm for this service yet
 }
 pub(crate) type PollingResult<T> = Result<T, PollingError>;
 ```
@@ -1445,7 +1456,7 @@ malformed request, not a server fault.
 | `CallbackServer::new` fails | No | The worker logs at `error` and exits; no events are delivered |
 | SUBSCRIBE failure | Yes | Poll, and retry the SUBSCRIBE after 2 s doubling to 150 s |
 | RENEW failure | Yes | 412 or expired: resubscribe at once. Otherwise retried after 2 s doubling to 150 s |
-| `PollingError::Network` / `TaskFailed` | Yes | Backoff capped at 30 s, retried for as long as the registration exists |
+| `PollingError::Network` / `TaskFailed` / `Unsupported` | Yes | Backoff capped at 30 s, retried for as long as the registration exists (`Unsupported` sends no request) |
 | UNSUBSCRIBE failure | No | `debug`; the speaker drops the subscription when it expires |
 | NOTIFY parse failure | Yes | `warn`, drop the event, continue |
 | NOTIFY for an unbound SID | Yes | `debug`, drop the event (a registration just closed or resubscribed) |
@@ -1836,7 +1847,7 @@ None.
 | `WatchGuard` | Internal | Re-exported by `sonos-state` |
 | `WatchRegistry` | Internal | Contract in §2.3 |
 | `EnrichedEvent`, `EventSource` | Internal | All fields public; `observed_at` is the only constructor |
-| `EventData` | Internal | Grows a variant with each new evented service |
+| `EventData` | Internal | Grows a variant with each new evented service; `#[non_exhaustive]` since 0.15, so that is not breaking |
 | `RegistrationId` | Internal | `new` and `Display` |
 | `EventManagerError` | Internal | One variant, not `#[non_exhaustive]` |
 

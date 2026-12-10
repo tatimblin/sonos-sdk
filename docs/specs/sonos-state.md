@@ -442,16 +442,18 @@ handle_event                       src/event_worker.rs:118
 3. **Identity resolution** (`src/event_worker.rs:161`): the event's `speaker_ip` is mapped
    through `ip_to_speaker`. An unknown IP is logged and skipped rather than guessed at.
 4. **Coordinator gate** (`src/event_worker.rs:192`): for `PerCoordinator` services
-   (`sonos-api/src/service.rs:101`), events from non-coordinators are dropped. With no group
+   (`sonos-api/src/service.rs:133`), events from non-coordinators are dropped. With no group
    data yet, the speaker is treated as its own coordinator — the safe default for a
    standalone speaker — and that fallback is logged at `debug` (`:204`), because it is also
    what an incomplete topology looks like and it silently promotes every member to
    coordinator.
-5. **Decode** (`src/decoder.rs:197`): dispatches on `EventData` to
-   `decode_rendering_control` (:215), `decode_av_transport` (:255), or
-   `decode_group_rendering_control` (:325). `GroupManagement` decodes to an empty vec — it is
+5. **Decode** (`src/decoder.rs:255`): dispatches on `EventData` to
+   `decode_rendering_control` (:275), `decode_av_transport` (:369), or
+   `decode_group_rendering_control` (:444). `GroupManagement` decodes to an empty vec — it is
    action-only and surfaces its effects through topology events instead. `ZoneGroupTopology`
-   never reaches this step: the worker diverts it to 3.2 first. `TransportState` goes through
+   never reaches this step: the worker diverts it to 3.2 first. `EventData` is
+   `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to
+   sonos-events but not yet here) to an empty vec and logs it at `debug`. `TransportState` goes through
    `PlaybackState::from_transport_state`, the same mapping the SDK's `fetch()` uses: anything
    unrecognised becomes `Transitioning`, never `Stopped`.
 6. **Apply** (`src/decoder.rs:82`): `PropertyChange::apply(.., stamp)` routes by scope —
@@ -1152,7 +1154,7 @@ also returns `None`: this value is a cache key for `ip_to_speaker`, not somethin
 
 | Crate | Purpose | Why This Dependency |
 |-------|---------|---------------------|
-| `sonos-api` | `Service`, `ServiceScope`, `SpeakerId`, `GroupId`, the per-service state structs inside `EventData` | Canonical service definitions; `ServiceScope` (`sonos-api/src/service.rs:38`) drives coordinator resolution. State types are imported from `sonos_api` directly, not through `sonos-events` |
+| `sonos-api` | `Service`, `ServiceScope`, `SpeakerId`, `GroupId`, the per-service state structs inside `EventData` | Canonical service definitions; `ServiceScope` (`sonos-api/src/service.rs:70`) drives coordinator resolution. State types are imported from `sonos_api` directly, not through `sonos-events` |
 | `sonos-events` (pkg `sonos-sdk-events`) | `SonosEventManager`, `WatchRegistry`, `WatchGuard` (re-exported), `EnrichedEvent`, `EventData`, `EventSource`, `RegistrationId` | Owns subscriptions, their ref counting and grace period, the callback server and the polling fallback, and normalizes NOTIFYs and polls into one event shape |
 | `sonos-discovery` | `Device` | Input type for `add_devices()` |
 | `parking_lot` | `RwLock` | Non-poisoning: a panicking consumer must not poison shared state |
@@ -1518,7 +1520,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 |------|------------|
 | Property | A typed value with a `KEY`, a `Scope`, and an owning `Service` (e.g. `Volume`) |
 | Scope | Where a property is stored: `Speaker` or `Group` (`src/property.rs:39`) |
-| ServiceScope | How a service subscribes: `PerSpeaker`, `PerNetwork`, `PerCoordinator` (`sonos-api/src/service.rs:38`) |
+| ServiceScope | How a service subscribes: `PerSpeaker`, `PerNetwork`, `PerCoordinator` (`sonos-api/src/service.rs:70`) |
 | PropertyBag | `HashMap<TypeId, Box<dyn Any>>` holding one entity's property values |
 | Watched set | `HashMap<(SpeakerId, &'static str), WatchHolds>` gating notification emission; an entry exists while any watcher holds the pair (4.2) |
 | EventFanout | The per-subscriber registry that clones each `ChangeEvent` into one unbounded queue per `ChangeIterator` (4.1b) |

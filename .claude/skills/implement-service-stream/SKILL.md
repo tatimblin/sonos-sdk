@@ -141,12 +141,15 @@ fn convert_api_event_data(
                 .map_err(mismatch)?
                 .into_state(),
         ),
+        // New-service wildcard: ... (keep it, add your arm above it)
+        _ => return Err(format!("no EventData for {service:?}: add an arm here")),
     })
 }
 ```
 
-The match is exhaustive over `Service`, so adding a `Service` variant without this arm is
-a compile error rather than a silent drop.
+`Service` is `#[non_exhaustive]`, so this match ends in a wildcard arm and rustc does **not**
+flag a missing arm: without one the service's NOTIFYs are logged at `warn` and dropped. Find
+every such arm with `grep -rn "New-service wildcard" sonos-events/src sonos-state/src`.
 
 ### Step 4: Add a Polling Arm
 
@@ -162,10 +165,14 @@ let poll: fn(&SonosClient, &str) -> Result<EventData, ApiError> = match service 
     Service::NewService => |client, ip| {
         new_service::state::poll(client, ip).map(EventData::NewService)
     },
+    // New-service wildcard: ... (keep it, add your arm above it)
+    _ => return Err(PollingError::Unsupported(service)),
 };
 ```
 
-The match is exhaustive over `Service`, so a new variant without an arm is a compile error.
+`Service` is `#[non_exhaustive]`, so a new variant without an arm is not a compile error: it
+falls into the wildcard, which sends no request and returns `PollingError::Unsupported`, so the
+registration never delivers a polled state.
 An action-only service (one with no Get operations, like GroupManagement) returns a constant
 state from its arm without a request, so no change is seen after the first poll.
 

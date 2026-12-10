@@ -33,12 +33,14 @@ fn convert_api_event_data(
                 .into_state(),
         ),
         // ... one arm per service; add new services here ...
+        // New-service wildcard: `Service` is #[non_exhaustive] ...
+        _ => return Err(format!("no EventData for {service:?}: add an arm here")),
     })
 }
 ```
 
-The match is exhaustive over `Service`, so a new `Service` variant without an arm is a
-compile error, not a silently dropped event.
+`Service` is `#[non_exhaustive]`, so a new variant without an arm is not a compile error: it
+falls into the wildcard and its NOTIFYs are logged at `warn` and dropped.
 
 ## Implementation Pattern
 
