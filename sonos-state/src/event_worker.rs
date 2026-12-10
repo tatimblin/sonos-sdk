@@ -290,7 +290,7 @@ fn handle_event(
                 view_speaks_for(member, event.speaker_ip, &store, &deliveries)
             });
         }
-        let flipped = apply_topology_changes(
+        let regrouped = apply_topology_changes(
             store,
             watched,
             fanout,
@@ -299,7 +299,7 @@ fn handle_event(
             stamp,
         );
         let mut stale = Vec::new();
-        for (speaker_id, held) in flipped {
+        for (speaker_id, held) in regrouped {
             let recent = held.iter().filter(|held| {
                 event.observed_at.duration_since(held.observed_at) <= HELD_EVENT_WINDOW
             });
@@ -313,12 +313,17 @@ fn handle_event(
                     deliveries,
                 ));
             }
-            stale.extend(coordinator_change_refreshes(
+            for target in coordinator_change_refreshes(
                 COORDINATOR_OWNED,
                 &store.read(),
                 &watched.read(),
                 &speaker_id,
-            ));
+            ) {
+                // Every member of a group that moved asks its coordinator.
+                if !stale.contains(&target) {
+                    stale.push(target);
+                }
+            }
         }
         return stale;
     }
@@ -655,8 +660,9 @@ fn refresh_targets(
 
 /// The key of every property a group member reads from its coordinator
 /// ([`reads_coordinator`]). A speaker that becomes or stops being a
-/// coordinator drops its copy of all of them, so a watched one is fetched
-/// again (see [`coordinator_change_refreshes`]).
+/// coordinator drops its copy of all of them, and any speaker whose
+/// coordinator changed reads another copy, so a watched one is fetched again
+/// (see [`coordinator_change_refreshes`]).
 ///
 /// `ValidPlayModes` and `NextTrack` are coordinator-owned too but are left
 /// out: no action returns them, so there is nothing to fetch. Their dropped
@@ -675,13 +681,12 @@ const COORDINATOR_OWNED: &[&str] = &[
     Queue::KEY,
 ];
 
-/// The `(speaker, property key)` pairs to fetch again after `speaker_id`
-/// became or stopped being a coordinator: every key of `owned` watched on the
-/// speaker or on a member of the group it now coordinates. Such a watch now
-/// reads another speaker's copy, which may be missing or out of date. Its
-/// watch moves to the new coordinator's subscription, but that fills the pair
-/// only with its first NOTIFY, and never if the SUBSCRIBE fails, so the pair is
-/// fetched from the speaker's coordinator.
+/// The `(speaker, property key)` pairs to fetch again after `speaker_id`'s
+/// coordinator changed: every key of `owned` watched on the speaker, from its
+/// new coordinator. Such a watch now reads another speaker's copy, which may
+/// be missing or out of date. Its watch moves to the new coordinator's
+/// subscription, but that fills the pair only with its first NOTIFY, and
+/// never if the SUBSCRIBE fails.
 fn coordinator_change_refreshes(
     owned: &[&'static str],
     store: &StateStore,
@@ -689,14 +694,9 @@ fn coordinator_change_refreshes(
     speaker_id: &SpeakerId,
 ) -> Vec<(SpeakerId, &'static str)> {
     let coordinator = store.resolve_coordinator(speaker_id);
-    let members = resolve_group_members(store, speaker_id);
     owned
         .iter()
-        .filter(|key| {
-            std::iter::once(speaker_id)
-                .chain(&members)
-                .any(|id| is_pair_watched(watched, id, key))
-        })
+        .filter(|key| is_pair_watched(watched, speaker_id, key))
         .map(|key| (coordinator.clone(), *key))
         .collect()
 }
@@ -745,8 +745,10 @@ fn view_speaks_for(
 ///    values. A value its new coordinator does not have yet is told when it
 ///    arrives, by the fetch or the first NOTIFY.
 ///
-/// Returns each such speaker, with the events the coordinator gate held for it
-/// if it is now a coordinator, for the caller to apply.
+/// Returns every listed speaker whose coordinator changed, including a member
+/// that moved straight from one group to another, with the events the
+/// coordinator gate held for it if it is now a coordinator, for the caller to
+/// apply.
 ///
 /// A topology event with no groups is treated as a *partial* event and ignored,
 /// not as "the household has no groups" — see the early return below.
@@ -794,7 +796,7 @@ fn apply_topology_changes(
     let watched_pairs: Vec<(SpeakerId, &'static str)> = watched.read().keys().cloned().collect();
 
     // Apply all changes within a single write lock
-    let (speaker_writes, ip_updates, flipped, moved) = {
+    let (speaker_writes, ip_updates, regrouped, moved) = {
         let mut store = store.write();
         let read_before: Vec<Option<PropertyChange>> = watched_pairs
             .iter()
@@ -805,9 +807,9 @@ fn apply_topology_changes(
             .iter()
             .flat_map(|group| group.member_ids.iter().cloned())
             .collect();
-        let was_coordinator: Vec<bool> = listed
+        let coordinator_before: Vec<SpeakerId> = listed
             .iter()
-            .map(|id| store.resolve_coordinator(id) == *id)
+            .map(|id| store.resolve_coordinator(id))
             .collect();
 
         // 1. Clear existing groups, keeping the cached properties (volume, mute)
@@ -835,10 +837,17 @@ fn apply_topology_changes(
         // coordinator, and one that left kept the ones from when it joined:
         // the gate drops a member's own events, so nothing updated them in
         // between. Reads resolve to its own copy again once it leaves.
-        let mut flipped = Vec::new();
-        for (speaker_id, was) in listed.into_iter().zip(was_coordinator) {
-            let is = store.resolve_coordinator(&speaker_id) == speaker_id;
+        // A member that moved straight to another group flipped neither way,
+        // but reads another coordinator's copy now, so it is listed too.
+        let mut regrouped = Vec::new();
+        for (speaker_id, before) in listed.into_iter().zip(coordinator_before) {
+            let now = store.resolve_coordinator(&speaker_id);
+            if now == before {
+                continue;
+            }
+            let (was, is) = (before == speaker_id, now == speaker_id);
             if is == was {
+                regrouped.push((speaker_id, Vec::new()));
                 continue;
             }
             let held = store.forget_coordinator_values(&speaker_id);
@@ -849,7 +858,7 @@ fn apply_topology_changes(
                 store.forget_counter(&speaker_id, row.key);
             }
             // Held events are a member's own: only a coordinator's apply.
-            flipped.push((speaker_id, if is { held } else { Vec::new() }));
+            regrouped.push((speaker_id, if is { held } else { Vec::new() }));
         }
 
         // 7. What each watched coordinator-owned pair reads now, where it
@@ -931,7 +940,7 @@ fn apply_topology_changes(
         // 6. Store each main speaker's satellites
         store.home_theaters = changes.home_theaters.into_iter().collect();
 
-        (speaker_writes, changed_ips, flipped, moved)
+        (speaker_writes, changed_ips, regrouped, moved)
     };
 
     // Update ip_to_speaker reverse map (outside store lock)
@@ -967,7 +976,7 @@ fn apply_topology_changes(
         }
     }
 
-    flipped
+    regrouped
 }
 
 /// Resolve the non-coordinator group members for the given coordinator speaker.
@@ -3975,6 +3984,112 @@ mod tests {
         );
     }
 
+    impl Regrouping {
+        /// Add an Office speaker, standalone, and return its id.
+        fn add_office(&self) -> SpeakerId {
+            let office = SpeakerId::new("RINCON_OFFICE");
+            self.store.write().add_speaker(make_speaker_info(
+                office.as_str(),
+                office.as_str(),
+                OFFICE_IP,
+            ));
+            self.ip_to_speaker
+                .write()
+                .insert(OFFICE_IP.parse().unwrap(), office.clone());
+            self.run(basement_with_roam_office_alone());
+            office
+        }
+    }
+
+    /// The Basement in the Roam's group, the Office on its own.
+    fn basement_with_roam_office_alone() -> EnrichedEvent {
+        zone_groups(&[
+            (
+                "RINCON_ROAM",
+                "RINCON_ROAM:1",
+                &["RINCON_ROAM", "RINCON_BASEMENT"],
+            ),
+            ("RINCON_OFFICE", "RINCON_OFFICE:3", &["RINCON_OFFICE"]),
+        ])
+    }
+
+    /// The Basement moved straight to the Office's group, the Roam alone.
+    fn basement_with_office() -> EnrichedEvent {
+        zone_groups(&[
+            ("RINCON_ROAM", "RINCON_ROAM:1", &["RINCON_ROAM"]),
+            (
+                "RINCON_OFFICE",
+                "RINCON_OFFICE:3",
+                &["RINCON_OFFICE", "RINCON_BASEMENT"],
+            ),
+        ])
+    }
+
+    /// A member moving from one group to another becomes and stops being
+    /// nobody's coordinator, but reads its new coordinator's copy, which may
+    /// be missing, and the SUBSCRIBE that would fill it may fail. So its
+    /// watched values are fetched from the new coordinator.
+    #[test]
+    fn test_a_member_moving_to_another_group_refetches_from_its_new_coordinator() {
+        let group = Regrouping::new();
+        let office = group.add_office();
+        retain_direct_watch(&group.watched, &group.basement, PlaybackState::KEY);
+
+        assert_eq!(
+            group.run(basement_with_office()),
+            vec![(office, PlaybackState::KEY)]
+        );
+    }
+
+    /// The new coordinator's stored value is told once, by the move. The
+    /// fetch writes the same value again, which changes nothing and so tells
+    /// nobody.
+    #[test]
+    fn test_a_member_moving_to_another_group_reports_its_new_coordinators_values_once() {
+        let group = Regrouping::new();
+        let office = group.add_office();
+        group.run(roam_transport_state("PAUSED_PLAYBACK"));
+        let mut office_avt = AVTransportState::default();
+        office_avt.transport_state = Some("PLAYING".to_string());
+        group.run(notify(
+            OFFICE_IP,
+            Service::AVTransport,
+            EventData::AVTransport(office_avt),
+        ));
+        let events = group.watch_basement_playback_state();
+
+        group.run(basement_with_office());
+        let fetched = group.store.write().set(
+            &office,
+            PlaybackState::Playing,
+            WriteStamp::now(ChangeSource::Fetch),
+        );
+
+        assert_eq!(
+            told(&events),
+            vec![(
+                group.basement.clone(),
+                PropertyChange::PlaybackState(PlaybackState::Playing)
+            )]
+        );
+        assert!(!fetched.changed(), "the fetch tells nobody again");
+    }
+
+    /// Every speaker whose coordinator changed asks for its watched values,
+    /// but a group's members share one coordinator: it is asked once.
+    #[test]
+    fn test_a_coordinator_handover_refetches_each_value_once() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.roam, PlaybackState::KEY);
+        retain_direct_watch(&group.watched, &group.basement, PlaybackState::KEY);
+
+        assert_eq!(
+            group.run(led_by_basement()),
+            vec![(group.basement.clone(), PlaybackState::KEY)]
+        );
+    }
+
     /// A watch of the Basement's `PlaybackState` through a real event
     /// manager. Its SUBSCRIBEs go to TEST-NET addresses and never succeed,
     /// which does not matter: only where the lease is held is checked.
@@ -4284,10 +4399,10 @@ mod tests {
         use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
 
         let member = |uuid: &str| {
-            let ip = if uuid == "RINCON_ROAM" {
-                ROAM_IP
-            } else {
-                BASEMENT_IP
+            let ip = match uuid {
+                "RINCON_ROAM" => ROAM_IP,
+                "RINCON_OFFICE" => OFFICE_IP,
+                _ => BASEMENT_IP,
             };
             let location = format!("http://{ip}:1400/xml/device_description.xml");
             ZoneGroupMemberInfo::new(uuid, &location, uuid)
