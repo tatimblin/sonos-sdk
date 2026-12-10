@@ -21,7 +21,7 @@ use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
     AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode,
-    CurrentTrack, Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume,
+    CurrentTrack, Favorites, GroupInfo, GroupMembership, GroupMute, GroupName, GroupVolume,
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
@@ -41,6 +41,7 @@ use sonos_api::services::rendering_control::HomeTheaterState;
 /// - RoomName for each speaker
 /// - SoftwareVersion for each speaker
 /// - BondedSet for each speaker
+/// - GroupName for each group
 ///
 /// `#[non_exhaustive]` because each newly exposed topology attribute adds a
 /// field. Only [`decode_topology_event`] builds one outside this crate.
@@ -71,6 +72,9 @@ pub struct TopologyChanges {
     /// The bonded set (stereo pair, home theater) of each member, standalone
     /// when it is not bonded. Satellites are absent.
     pub bonded_sets: Vec<(SpeakerId, BondedSet)>,
+    /// The name of each group, keyed by its coordinator: it is read from the
+    /// coordinator's own attributes, so it is filtered like them.
+    pub group_names: Vec<(SpeakerId, GroupName)>,
 }
 
 impl TopologyChanges {
@@ -86,6 +90,8 @@ impl TopologyChanges {
         self.room_names.retain(|(id, _)| keep(id));
         self.software_versions.retain(|(id, _)| keep(id));
         self.bonded_sets.retain(|(id, _)| keep(id));
+        self.group_names
+            .retain(|(coordinator, _)| keep(coordinator));
     }
 }
 
@@ -148,6 +154,7 @@ pub enum PropertyChange {
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
+    GroupName(GroupName),
     /// A variable exactly as a NOTIFY carried it, typed or not. Emitted only
     /// while diagnostics are watched on the speaker (`RawVariable::KEY`), and
     /// never stored: see [`RawVariable`].
@@ -237,6 +244,10 @@ impl PropertyChange {
                     None => self.log_unmapped_group_change(speaker_id),
                 }
             }
+            PropertyChange::GroupName(v) => match store.speaker_to_group.get(speaker_id).cloned() {
+                Some(group_id) => store.set_group(&group_id, v.clone(), stamp),
+                None => self.log_unmapped_group_change(speaker_id),
+            },
             // Not a stored value: the event worker emits it on its own.
             PropertyChange::Diagnostic(_) => WriteOutcome::Unchanged,
         }
@@ -316,6 +327,7 @@ impl PropertyChange {
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
+            PropertyChange::GroupName(_) => GroupName::KEY,
             PropertyChange::Diagnostic(_) => RawVariable::KEY,
         }
     }
@@ -374,6 +386,7 @@ impl PropertyChange {
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
+            PropertyChange::GroupName(_) => GroupName::SCOPE,
             PropertyChange::Diagnostic(_) => crate::property::Scope::Speaker,
         }
     }
@@ -432,6 +445,7 @@ impl PropertyChange {
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
+            PropertyChange::GroupName(_) => GroupName::SERVICE,
             PropertyChange::Diagnostic(raw) => raw.service,
         }
     }
@@ -842,10 +856,14 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     let mut room_names = Vec::new();
     let mut software_versions = Vec::new();
     let mut bonded_sets = Vec::new();
+    let mut group_names = Vec::new();
 
     for zone_group in &event.zone_groups {
         let group_id = GroupId::new(&zone_group.id);
         let coordinator_id = SpeakerId::new(&zone_group.coordinator);
+        if let Some(name) = GroupName::from_zone_group(zone_group) {
+            group_names.push((coordinator_id.clone(), name));
+        }
 
         // Collect all member IDs
         let member_ids: Vec<SpeakerId> = zone_group
@@ -918,6 +936,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         room_names,
         software_versions,
         bonded_sets,
+        group_names,
     }
 }
 

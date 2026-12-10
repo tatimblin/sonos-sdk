@@ -19,8 +19,8 @@ use sonos_api::SonosClient;
 use sonos_state::{GroupId, GroupInfo, GroupMute, GroupVolume, SpeakerId, StateManager};
 
 use crate::property::{
-    GroupContext, GroupMuteHandle, GroupPropertyHandle, GroupVolumeChangeableHandle,
-    GroupVolumeHandle,
+    GroupContext, GroupMuteHandle, GroupNameHandle, GroupPropertyHandle,
+    GroupVolumeChangeableHandle, GroupVolumeHandle,
 };
 use crate::speaker::find_by_room_name;
 use crate::SdkError;
@@ -99,6 +99,13 @@ pub struct Group {
     /// Whether group volume can be changed (event-only, no fetch)
     pub volume_changeable: GroupVolumeChangeableHandle,
 
+    // ========================================================================
+    // ZoneGroupTopology properties
+    // ========================================================================
+    /// The group's name as the Sonos app shows it (`"Bedroom + 3"`); follows
+    /// a rename of the coordinator's room and every regroup
+    pub name: GroupNameHandle,
+
     // Internal references
     context: Arc<GroupContext>,
     state_manager: Arc<StateManager>,
@@ -132,6 +139,7 @@ impl Group {
             volume: GroupPropertyHandle::new(Arc::clone(&group_context)),
             mute: GroupPropertyHandle::new(Arc::clone(&group_context)),
             volume_changeable: GroupPropertyHandle::new(Arc::clone(&group_context)),
+            name: GroupPropertyHandle::new(Arc::clone(&group_context)),
             context: group_context,
             state_manager,
             api_client,

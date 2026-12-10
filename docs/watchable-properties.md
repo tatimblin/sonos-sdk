@@ -54,6 +54,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
+| `GroupName` | `group_name` | ZoneGroupTopology | `group.name` | yes (`GetZoneGroupState`) | yes |
 | `Alarms` | `alarms` | AlarmClock | `system.alarms()` | yes (`ListAlarms`) | yes (fetched when `AlarmListVersion` moves) |
 | `Favorites` | `favorites` | ContentDirectory | `system.favorites()` | yes (`Browse` of `FV:2`, paged) | yes (read when `FavoritesUpdateID` moves) |
 | `Playlists` | `playlists` | ContentDirectory | `system.playlists()` | yes (`Browse` of `SQ:`, paged) | yes (read when `SavedQueuesUpdateID` moves) |

@@ -237,12 +237,16 @@ pub struct ZoneGroupMemberInfo {
     /// is bonded with, in the same format (`RINCON_A:LF,LF;RINCON_B:RF,RF`).
     /// Empty when the attribute is absent.
     pub channel_map_set: String,
+    /// The member's raw `Invisible` attribute: `"1"` for a speaker that is
+    /// not a room of its own, such as the second speaker of a stereo pair.
+    /// Empty when the attribute is absent.
+    pub invisible: String,
 }
 
 impl ZoneGroupMemberInfo {
     /// A member with an empty software version, a `boot_seq` of 0,
-    /// [`NetworkInfo::default`], no satellites and empty `more_info` and
-    /// channel maps.
+    /// [`NetworkInfo::default`], no satellites and empty `more_info`,
+    /// channel maps and `invisible`.
     pub fn new(
         uuid: impl Into<String>,
         location: impl Into<String>,
@@ -259,6 +263,7 @@ impl ZoneGroupMemberInfo {
             more_info: String::new(),
             ht_sat_chan_map_set: String::new(),
             channel_map_set: String::new(),
+            invisible: String::new(),
         }
     }
 }
@@ -403,6 +408,7 @@ fn convert_zone_groups(zone_group_state: &ZoneGroupState) -> Vec<ZoneGroupInfo> 
                     more_info: member.more_info.clone().unwrap_or_default(),
                     ht_sat_chan_map_set: member.ht_sat_chan_map_set.clone().unwrap_or_default(),
                     channel_map_set: member.channel_map_set.clone().unwrap_or_default(),
+                    invisible: member.invisible.clone().unwrap_or_default(),
                 })
                 .collect(),
         })
@@ -464,6 +470,7 @@ mod tests {
             more_info: String::new(),
             ht_sat_chan_map_set: String::new(),
             channel_map_set: String::new(),
+            invisible: String::new(),
         };
 
         let zone_group = ZoneGroupInfo {
@@ -652,5 +659,7 @@ mod xml_parsing_tests {
         assert_eq!(pair[0].ht_sat_chan_map_set, "");
         assert_eq!(tv.ht_sat_chan_map_set, "RINCON_TV:LF,RF;RINCON_SW:SW");
         assert_eq!(tv.channel_map_set, "");
+        assert_eq!(pair[0].invisible, "");
+        assert_eq!(pair[1].invisible, "1");
     }
 }

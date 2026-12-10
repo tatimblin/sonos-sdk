@@ -131,8 +131,8 @@ pub use property::{
 
 // Re-export group property handle types
 pub use property::{
-    GroupContext, GroupFetchable, GroupMuteHandle, GroupPropertyHandle, GroupSettable,
-    GroupVolumeChangeableHandle, GroupVolumeHandle,
+    GroupContext, GroupFetchable, GroupMuteHandle, GroupNameHandle, GroupPropertyHandle,
+    GroupSettable, GroupVolumeChangeableHandle, GroupVolumeHandle,
 };
 
 // Re-export response types for action methods
@@ -159,7 +159,7 @@ pub mod sonos_discovery {
 pub use sonos_state::{
     Alarm, AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember,
     BondedSet, ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
-    CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute,
+    CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute, GroupName,
     GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected,
     LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,

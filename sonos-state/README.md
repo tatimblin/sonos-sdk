@@ -144,6 +144,7 @@ Sonos-specific property types with UPnP service metadata:
 | `GroupVolume` (u16) | Group | GroupRenderingControl | Group master volume |
 | `GroupMute` (bool) | Group | GroupRenderingControl | Group mute state |
 | `GroupVolumeChangeable` (bool) | Group | GroupRenderingControl | Whether group volume is settable |
+| `GroupName` | Group | ZoneGroupTopology | Group name (`"Bedroom + 3"`): coordinator's room name plus the other rooms |
 | `Alarms` | System | AlarmClock | The household's alarms; fetched when `AlarmListVersion` moves |
 | `Favorites` | System | ContentDirectory | The household's Sonos favorites; read with `Browse` of `FV:2` when `FavoritesUpdateID` moves |
 | `Playlists` | System | ContentDirectory | The household's Sonos playlists; read with `Browse` of `SQ:` when `SavedQueuesUpdateID` moves |

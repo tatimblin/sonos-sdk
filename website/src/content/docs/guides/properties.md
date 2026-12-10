@@ -165,17 +165,25 @@ in [`watch_diagnostics()`](#diagnostics-every-variable-a-speaker-sends) while an
 
 ## Group properties
 
-Accessed via `group.volume`, `group.mute`, and `group.volume_changeable`:
+Accessed via `group.volume`, `group.mute`, `group.volume_changeable` and
+`group.name`:
 
 | Property | Type | Read the value with |
 |----------|------|---------------------|
 | `volume` | `GroupVolume(u16)` | `.value() -> u16` |
 | `mute` | `GroupMute(bool)` | `.is_muted() -> bool` |
 | `volume_changeable` | `GroupVolumeChangeable(bool)` | `.is_changeable() -> bool` |
+| `name` | `GroupName` | `.as_str() -> &str` — e.g. `"Bedroom + 3"`, see below |
 
 `volume` and `mute` support all three access patterns. `volume_changeable` has
 `get()` and `watch()` but no `fetch()` — its value arrives with
 GroupRenderingControl events.
+
+`name` is the group's name as the Sonos app shows it: the coordinator's room
+name, followed by `+ N` when N other rooms are grouped with it. The SDK reads
+it when the system starts, so `get()` has a value without a watch, and a watch
+follows a rename of the coordinator's room and every join or leave. It has no
+`set()`: Sonos groups have no name of their own to set.
 
 ## get() — cached value
 

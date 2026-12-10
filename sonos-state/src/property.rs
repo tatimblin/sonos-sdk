@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use sonos_api::services::content_directory::DidlObject;
+use sonos_api::services::zone_group_topology::ZoneGroupInfo;
 use sonos_api::Service;
 
 use crate::model::{channel_map_entries, GroupId, SatelliteRole, SpeakerId, SpeakerInfo};
@@ -604,6 +605,65 @@ impl GroupVolumeChangeable {
 
     pub fn is_changeable(&self) -> bool {
         self.0
+    }
+}
+
+/// The group's name, as the Sonos app shows it: the coordinator's room name,
+/// followed by `+ N` when N other rooms are grouped with it (`"Bedroom + 3"`)
+///
+/// This is the `ZoneGroupName` the coordinator reports. It is built from the
+/// ZoneGroupTopology state rather than read from that variable, because only
+/// the coordinator sends it while every speaker sends the state. A speaker
+/// that is not a room of its own (the second speaker of a stereo pair) is not
+/// counted. The name follows a rename of the coordinator's room and every
+/// regroup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupName(pub String);
+
+impl Property for GroupName {
+    const KEY: &'static str = "group_name";
+}
+
+impl SonosProperty for GroupName {
+    const SCOPE: Scope = Scope::Group;
+    const SERVICE: Service = Service::ZoneGroupTopology;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::GroupName(self.clone()))
+    }
+}
+
+impl GroupName {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// The name of `group`, or `None` when its coordinator is not one of its
+    /// members.
+    pub fn from_zone_group(group: &ZoneGroupInfo) -> Option<Self> {
+        let coordinator = group
+            .members
+            .iter()
+            .find(|member| member.uuid == group.coordinator)?;
+        let others = group
+            .members
+            .iter()
+            .filter(|member| member.uuid != group.coordinator && member.invisible != "1")
+            .count();
+        Some(match others {
+            0 => Self::new(&coordinator.zone_name),
+            n => Self(format!("{} + {n}", coordinator.zone_name)),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for GroupName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -3727,6 +3787,64 @@ mod tests {
         assert_eq!(Battery::from_more_info(""), None);
         // RawBattPct alone is not BattPct.
         assert_eq!(Battery::from_more_info("RawBattPct:89"), None);
+    }
+
+    /// A group as the topology lists it: `coordinator` first, then `others`,
+    /// each `(room, invisible)`.
+    fn zone_group(coordinator: &str, others: &[(&str, bool)]) -> ZoneGroupInfo {
+        use sonos_api::services::zone_group_topology::ZoneGroupMemberInfo;
+        let member = |i: usize, room: &str, invisible: bool| {
+            let mut member = ZoneGroupMemberInfo::new(format!("RINCON_{i}"), "", room);
+            member.invisible = if invisible { "1" } else { "" }.to_string();
+            member
+        };
+        let mut members = vec![member(0, coordinator, false)];
+        for (i, (room, invisible)) in others.iter().enumerate() {
+            members.push(member(i + 1, room, *invisible));
+        }
+        ZoneGroupInfo::new("RINCON_0", "RINCON_9:1", members)
+    }
+
+    #[test]
+    fn test_group_name_counts_the_other_rooms() {
+        let name = |group: &ZoneGroupInfo| GroupName::from_zone_group(group).map(|n| n.0);
+
+        assert_eq!(
+            name(&zone_group("Office / Roam", &[])).as_deref(),
+            Some("Office / Roam")
+        );
+        let bedroom = zone_group(
+            "Bedroom",
+            &[
+                ("Bathroom", false),
+                ("Kitchen", false),
+                ("Living Room", false),
+            ],
+        );
+        assert_eq!(name(&bedroom).as_deref(), Some("Bedroom + 3"));
+    }
+
+    /// The second speaker of a stereo pair is a member but not a room.
+    #[test]
+    fn test_group_name_skips_invisible_members() {
+        let pair = zone_group("Den", &[("Den", true)]);
+        assert_eq!(
+            GroupName::from_zone_group(&pair),
+            Some(GroupName::new("Den"))
+        );
+
+        let pair_and_kitchen = zone_group("Den", &[("Den", true), ("Kitchen", false)]);
+        assert_eq!(
+            GroupName::from_zone_group(&pair_and_kitchen),
+            Some(GroupName::new("Den + 1"))
+        );
+    }
+
+    #[test]
+    fn test_group_name_needs_its_coordinator() {
+        let mut group = zone_group("Den", &[("Kitchen", false)]);
+        group.coordinator = "RINCON_GONE".to_string();
+        assert_eq!(GroupName::from_zone_group(&group), None);
     }
 
     #[test]

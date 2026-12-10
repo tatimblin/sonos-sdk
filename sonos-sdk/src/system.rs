@@ -14,7 +14,7 @@ use sonos_discovery::{self, Device};
 #[cfg(feature = "test-support")]
 use sonos_state::GroupInfo;
 use sonos_state::{
-    ChangeSource, EventInitFn, GroupId, SpeakerId, StateManager, Topology, WriteStamp,
+    ChangeSource, EventInitFn, GroupId, RoomName, SpeakerId, StateManager, Topology, WriteStamp,
 };
 
 use crate::property::{
@@ -973,6 +973,12 @@ impl SonosSystem {
             self.state_manager
                 .set_property_stamped(&speaker_id, set, stamp);
         }
+        for (coordinator_id, name) in topology_changes.group_names {
+            if let Some(group) = self.state_manager.get_group_for_speaker(&coordinator_id) {
+                self.state_manager
+                    .set_group_property_stamped(&group.id, name, stamp);
+            }
+        }
     }
 
     /// Ensure group topology has been fetched.
@@ -1129,8 +1135,11 @@ impl SonosSystem {
     /// Get a group by its coordinator speaker name (sync)
     ///
     /// Sonos groups don't have independent names — they are identified by the
-    /// coordinator speaker's friendly name. This method matches groups by looking
-    /// up the coordinator's name in the state manager.
+    /// coordinator speaker's room name ([`Group::name`] is that name plus
+    /// `+ N`). Like [`Self::speaker`], this first matches the coordinator's
+    /// current room name (see [`Speaker::room_name`]) when exactly one
+    /// coordinator has it, so it follows a rename. Otherwise it matches the
+    /// name the coordinator was discovered under.
     ///
     /// Returns `None` if no group's coordinator matches the given name.
     ///
@@ -1143,14 +1152,25 @@ impl SonosSystem {
     /// ```
     pub fn group(&self, name: &str) -> Option<Group> {
         self.ensure_topology();
-        self.state_manager
-            .groups()
-            .into_iter()
-            .find(|info| {
-                self.state_manager
-                    .speaker_info(&info.coordinator_id)
-                    .is_some_and(|si| si.name.eq_ignore_ascii_case(name))
+        let groups = self.state_manager.groups();
+        let mut live = groups.iter().filter(|info| {
+            self.state_manager
+                .get_property::<RoomName>(&info.coordinator_id)
+                .is_some_and(|room| room.as_str().eq_ignore_ascii_case(name))
+        });
+        let unique_live = match (live.next(), live.next()) {
+            (Some(info), None) => Some(info),
+            _ => None,
+        };
+        unique_live
+            .or_else(|| {
+                groups.iter().find(|info| {
+                    self.state_manager
+                        .speaker_info(&info.coordinator_id)
+                        .is_some_and(|si| si.name.eq_ignore_ascii_case(name))
+                })
             })
+            .cloned()
             .and_then(|info| {
                 Group::from_info(
                     info,
@@ -1989,6 +2009,103 @@ mod tests {
         assert_eq!(
             system.speaker("Basement").unwrap().id.as_str(),
             "RINCON_111"
+        );
+    }
+
+    /// Kitchen and Den, each coordinating a group of one, swap names in the
+    /// Sonos app. Once the store has the new room names, each name finds the
+    /// group its speaker coordinates now; a name nobody took over still finds
+    /// its old coordinator's group.
+    #[test]
+    fn test_group_lookup_follows_a_coordinator_rename() {
+        let device = |id: &str, room: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: room.to_string(),
+            room_name: room.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let system = create_test_system(vec![
+            device("RINCON_111", "Kitchen", "192.168.1.100"),
+            device("RINCON_222", "Den", "192.168.1.101"),
+        ])
+        .unwrap();
+        let alone = |id: &str| {
+            let id = SpeakerId::new(id);
+            GroupInfo::new(
+                GroupId::new(format!("{}:1", id.as_str())),
+                id.clone(),
+                vec![id],
+            )
+        };
+        system.state_manager.initialize(Topology::new(
+            system.state_manager.speaker_infos(),
+            vec![alone("RINCON_111"), alone("RINCON_222")],
+        ));
+        let coordinator = |name: &str| {
+            system
+                .group(name)
+                .map(|group| group.coordinator_id.as_str().to_string())
+        };
+        let rename = |speaker: &str, name: &str| {
+            system
+                .state_manager()
+                .set_property(&SpeakerId::new(speaker), RoomName::new(name));
+        };
+        rename("RINCON_111", "Den");
+        rename("RINCON_222", "Kitchen");
+
+        assert_eq!(coordinator("kitchen").as_deref(), Some("RINCON_222"));
+        assert_eq!(coordinator("Den").as_deref(), Some("RINCON_111"));
+
+        rename("RINCON_222", "Office");
+        assert_eq!(coordinator("Office").as_deref(), Some("RINCON_222"));
+        assert_eq!(coordinator("Kitchen").as_deref(), Some("RINCON_111"));
+    }
+
+    /// The topology polled at startup fills each group's `name.get()` with no
+    /// watch or fetch.
+    #[test]
+    fn test_startup_topology_seeds_the_group_name() {
+        use sonos_api::services::zone_group_topology::{ZoneGroupInfo, ZoneGroupMemberInfo};
+
+        let device = |id: &str, room: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: room.to_string(),
+            room_name: room.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let member = |id: &str, room: &str, ip: &str| {
+            ZoneGroupMemberInfo::new(
+                id,
+                format!("http://{ip}:1400/xml/device_description.xml"),
+                room,
+            )
+        };
+        let polled = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111",
+            "RINCON_222:5",
+            vec![
+                member("RINCON_111", "Bedroom", "192.168.1.100"),
+                member("RINCON_222", "Kitchen", "192.168.1.101"),
+            ],
+        )]);
+        let system = SonosSystem::from_devices_offline_with_topology(
+            vec![
+                device("RINCON_111", "Bedroom", "192.168.1.100"),
+                device("RINCON_222", "Kitchen", "192.168.1.101"),
+            ],
+            |system| system.apply_polled_topology(&polled, Instant::now()),
+        )
+        .unwrap();
+
+        let group = system.group("Bedroom").unwrap();
+        assert_eq!(
+            group.name.get(),
+            Some(sonos_state::GroupName::new("Bedroom + 1"))
         );
     }
 
