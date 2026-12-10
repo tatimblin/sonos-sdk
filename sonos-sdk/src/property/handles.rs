@@ -903,13 +903,16 @@ impl PropertyHandle<Balance> {
 
     /// Write the left and right channel volumes + update cache (sync)
     ///
-    /// Two `SetVolume` calls, `LF` then `RF`; Master volume is untouched. If
-    /// the second call fails the first has already been applied, and the cache
-    /// is left alone: the device's next event reports what it holds. Use
-    /// [`Balance::from_position`] to set the app's slider position.
+    /// Two `SetVolume` calls, one per channel; Master volume is untouched.
+    /// The channel with the higher target is written first (see
+    /// [`balance_write_order`]), so crossing from one side to the other never
+    /// passes through both channels at 0. If the second call fails the first
+    /// has already been applied, and the cache is left alone: the device's next
+    /// event reports what it holds. Use [`Balance::from_position`] to set the
+    /// app's slider position.
     pub fn set(&self, value: Balance) -> Result<(), SdkError> {
         let ip = self.context.current_ip().to_string();
-        for (channel, volume) in [("LF", value.left), ("RF", value.right)] {
+        for (channel, volume) in balance_write_order(value) {
             let operation = rendering_control::set_volume(channel.to_string(), volume).build()?;
             self.context.api_client.execute_enhanced(&ip, operation)?;
         }
@@ -917,6 +920,23 @@ impl PropertyHandle<Balance> {
             .state_manager
             .set_property(&self.context.speaker_id, value);
         Ok(())
+    }
+}
+
+/// The `(channel, volume)` writes for `value`, higher target first.
+///
+/// Every [`Balance::from_position`] value has one side at 100. Writing that
+/// side first means the intermediate state, and the state a failed second
+/// call leaves behind, always has a channel at least as loud as the target's
+/// louder one. Writing `LF` first instead would take `(100, 0)` to `(0, 100)`
+/// through `(0, 0)`: a silent speaker.
+fn balance_write_order(value: Balance) -> [(&'static str, u8); 2] {
+    let left = ("LF", value.left);
+    let right = ("RF", value.right);
+    if value.right > value.left {
+        [right, left]
+    } else {
+        [left, right]
     }
 }
 
@@ -2496,6 +2516,19 @@ mod tests {
             sonos_state::PropertyChange::Balance(b) if b == Balance::new(0, 100)
         ));
         assert_eq!(wh.value(), Some(Balance::new(0, 100)));
+    }
+
+    #[test]
+    fn test_balance_writes_the_louder_channel_first() {
+        // Panning fully right from fully left must raise RF before LF drops.
+        assert_eq!(
+            balance_write_order(Balance::from_position(100)),
+            [("RF", 100), ("LF", 0)]
+        );
+        assert_eq!(
+            balance_write_order(Balance::from_position(-100)),
+            [("LF", 100), ("RF", 0)]
+        );
     }
 
     #[test]

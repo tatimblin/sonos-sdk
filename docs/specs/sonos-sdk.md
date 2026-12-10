@@ -295,8 +295,9 @@ speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>
 is a speaker with no battery.
 
 `Balance` gets a concrete `fetch()` and `set()` too: it spans two SOAP calls, `GetVolume` or
-`SetVolume` on the `LF` channel and then the `RF` channel, which neither `Fetchable` nor
-`Settable` can express. It is not in the refresh table, so it has no `watch_or_fetch()`;
+`SetVolume` on the `LF` and `RF` channels, which neither `Fetchable` nor `Settable` can
+express. `set()` writes the channel with the higher target first, so moving from one side
+to the other never passes through `0`/`0` (a silent speaker), even if the second call fails. It is not in the refresh table, so it has no `watch_or_fetch()`;
 the first RenderingControl NOTIFY after `watch()` carries it.
 
 `GroupVolumeChangeable` has no `fetch()` at all (explained at `src/property/handles.rs`):
