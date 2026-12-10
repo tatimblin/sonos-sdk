@@ -130,6 +130,7 @@ Sonos-specific property types with UPnP service metadata:
 | `SoftwareVersion` | Speaker | ZoneGroupTopology | Firmware build (`SoftwareVersion`), following an update |
 | `StatusLight` (bool) | Speaker | DeviceProperties | Status light on; fetched after every DeviceProperties event |
 | `ButtonLock` (bool) | Speaker | DeviceProperties | Physical buttons locked; fetched after every DeviceProperties event |
+| `MicEnabled` (bool) | Speaker | DeviceProperties | Microphone on (event-only; never sent by a speaker without one) |
 | `GroupVolume` (u16) | Group | GroupRenderingControl | Group master volume |
 | `GroupMute` (bool) | Group | GroupRenderingControl | Group mute state |
 | `GroupVolumeChangeable` (bool) | Group | GroupRenderingControl | Whether group volume is settable |

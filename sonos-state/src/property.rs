@@ -1836,6 +1836,40 @@ impl ButtonLock {
     }
 }
 
+/// Whether the speaker's microphone is on (`MicEnabled`)
+///
+/// Read-only: on most models the microphone is switched by a physical
+/// button. Event-only: no DeviceProperties action returns it, so only a
+/// DeviceProperties NOTIFY fills it. Only speakers with a microphone (Roam,
+/// One, Era, Move, Arc, Beam...) send the variable. A speaker without one
+/// never does, so its value stays unknown (`None` from `get()`) rather than
+/// `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicEnabled(pub bool);
+
+impl Property for MicEnabled {
+    const KEY: &'static str = "mic_enabled";
+}
+
+impl SonosProperty for MicEnabled {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::DeviceProperties;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::MicEnabled(*self))
+    }
+}
+
+impl MicEnabled {
+    pub fn new(enabled: bool) -> Self {
+        Self(enabled)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.0
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.

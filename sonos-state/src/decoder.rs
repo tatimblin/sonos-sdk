@@ -20,7 +20,7 @@ use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, Speake
 use crate::property::{
     Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
-    MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
+    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
     PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
     SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
     ValidPlayModes, Volume,
@@ -122,6 +122,7 @@ pub enum PropertyChange {
     SoftwareVersion(SoftwareVersion),
     StatusLight(StatusLight),
     ButtonLock(ButtonLock),
+    MicEnabled(MicEnabled),
     Alarms(Alarms),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
@@ -181,6 +182,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::StatusLight(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::ButtonLock(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::MicEnabled(v) => store.set(speaker_id, *v, stamp),
             // System-scoped: the store keeps one household copy, whichever
             // speaker reported it.
             PropertyChange::Alarms(v) => store.set(speaker_id, v.clone(), stamp),
@@ -263,6 +265,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::KEY,
             PropertyChange::StatusLight(_) => StatusLight::KEY,
             PropertyChange::ButtonLock(_) => ButtonLock::KEY,
+            PropertyChange::MicEnabled(_) => MicEnabled::KEY,
             PropertyChange::Alarms(_) => Alarms::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
@@ -308,6 +311,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SCOPE,
             PropertyChange::StatusLight(_) => StatusLight::SCOPE,
             PropertyChange::ButtonLock(_) => ButtonLock::SCOPE,
+            PropertyChange::MicEnabled(_) => MicEnabled::SCOPE,
             PropertyChange::Alarms(_) => Alarms::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
@@ -353,6 +357,7 @@ impl PropertyChange {
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SERVICE,
             PropertyChange::StatusLight(_) => StatusLight::SERVICE,
             PropertyChange::ButtonLock(_) => ButtonLock::SERVICE,
+            PropertyChange::MicEnabled(_) => MicEnabled::SERVICE,
             PropertyChange::Alarms(_) => Alarms::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
@@ -644,9 +649,12 @@ fn decode_group_rendering_control(event: &GroupRenderingControlState) -> Vec<Pro
 
 /// Decode DeviceProperties event data
 ///
-/// A NOTIFY carries neither the status light nor the button lock, so it
-/// decodes to nothing here; the event worker fetches them on every
-/// DeviceProperties event instead. Only a poll carries them.
+/// A NOTIFY carries neither the status light nor the button lock (the event
+/// worker fetches them after every DeviceProperties event instead); only a
+/// poll carries them. `MicEnabled` is the reverse: only a NOTIFY carries it,
+/// since no action returns it. Every NOTIFY is a full dump, so it repeats
+/// unchanged and the store's dedup keeps it from emitting again. A speaker
+/// without a microphone leaves the variable out, so nothing decodes there.
 fn decode_device_properties(event: &DevicePropertiesState) -> Vec<PropertyChange> {
     let mut changes = vec![];
 
@@ -656,6 +664,10 @@ fn decode_device_properties(event: &DevicePropertiesState) -> Vec<PropertyChange
 
     if let Some(locked) = event.button_lock_state {
         changes.push(PropertyChange::ButtonLock(ButtonLock(locked)));
+    }
+
+    if let Some(enabled) = event.mic_enabled {
+        changes.push(PropertyChange::MicEnabled(MicEnabled(enabled)));
     }
 
     changes

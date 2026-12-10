@@ -74,6 +74,7 @@
 //! - `software_version` - Firmware version, following a firmware update
 //! - `status_light` - Whether the status light is on
 //! - `button_lock` - Whether the physical buttons are locked
+//! - `mic_enabled` - Whether the microphone is on (read-only, event-only)
 //!
 //! On the system, for the whole household:
 //! - `alarms()` - Every alarm (time, days, room, what it plays), fetched again
@@ -140,11 +141,12 @@ pub mod sonos_discovery {
 pub use sonos_state::{
     Alarm, Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, ChangeEvent, ChangeIterator,
     ChangeSource, ChargingState, CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume,
-    GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource, MusicSurroundLevel, Mute,
-    NextTrack, NightMode, OutputFixed, PlaybackSource, PlaybackState, PropertyChange, RawVariable,
-    Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement,
-    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
+    GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource, MicEnabled,
+    MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlaybackSource, PlaybackState,
+    PropertyChange, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion,
+    SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
+    SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume, Weekday,
+    WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

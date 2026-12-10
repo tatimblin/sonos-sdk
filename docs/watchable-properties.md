@@ -40,6 +40,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `SoftwareVersion` | `software_version` | ZoneGroupTopology | `speaker.software_version` | yes (`GetZoneGroupState`) | yes |
 | `StatusLight` | `status_light` | DeviceProperties | `speaker.status_light` | yes (`GetLEDState`) | yes (fetched after every DeviceProperties event) |
 | `ButtonLock` | `button_lock` | DeviceProperties | `speaker.button_lock` | yes (`GetButtonLockState`) | yes (fetched after every DeviceProperties event) |
+| `MicEnabled` | `mic_enabled` | DeviceProperties | `speaker.mic_enabled` | **no** | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
@@ -62,6 +63,13 @@ These rows are the exceptions worth knowing:
   empty here). The first NOTIFY after `watch()` fills it and polling leaves it `None`. It
   is the coordinator's value; on Spotify Connect and other sources with no next track it
   `is_empty()`.
+- **`MicEnabled` has no `fetch()` and no `set()`.** Every DeviceProperties NOTIFY carries
+  `MicEnabled`, but no action returns or sets it: most models switch the microphone with a
+  physical button. The first NOTIFY after `watch()` fills it and polling leaves it `None`.
+  Only a speaker with a microphone sends it (a Roam, One or Era does; a Playbar, Amp or
+  Connect:Amp does not), so on a speaker without one `get()` stays `None`, not `false`.
+  The topology's `MicEnabled` attribute is not used: it says `0` for every speaker, with a
+  microphone or without.
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
   or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero

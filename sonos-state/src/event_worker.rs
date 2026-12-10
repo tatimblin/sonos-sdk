@@ -980,7 +980,7 @@ mod tests {
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
     use crate::property::{
-        Battery, ChargingState, GroupInfo, GroupMembership, Mute, Property, RoomName,
+        Battery, ChargingState, GroupInfo, GroupMembership, MicEnabled, Mute, Property, RoomName,
         SoftwareVersion, Volume,
     };
     use crate::state::retain_direct_watch;
@@ -2967,6 +2967,46 @@ mod tests {
                 "DeviceProperties.SettingsReplicationState R_A,6",
             ]
         );
+    }
+
+    /// Every DeviceProperties NOTIFY repeats `MicEnabled`; only a new value is
+    /// a change. A speaker without a microphone leaves it out, which is not
+    /// `false`.
+    #[test]
+    fn mic_enabled_emits_each_new_value_from_device_properties_events() {
+        use sonos_api::services::device_properties::state::DevicePropertiesState;
+
+        let (store, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
+        retain_direct_watch(&watched, &id, MicEnabled::KEY);
+        let notify = |mic_enabled| {
+            let mut event = dp_notify(ip, "Den", "R_A,4");
+            let mut state = DevicePropertiesState::default();
+            state.mic_enabled = mic_enabled;
+            event.event_data = EventData::DeviceProperties(state);
+            event
+        };
+        let events = vec![notify(Some(false)), notify(Some(false)), notify(Some(true))];
+        run_events(events, &store, &watched, &fanout, &ip_to_speaker);
+
+        let emitted: Vec<_> = iter
+            .try_iter()
+            .filter_map(|event| match event.change {
+                PropertyChange::MicEnabled(mic) => Some(mic.is_enabled()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(emitted, [false, true]);
+
+        let (store, watched, fanout, _iter, ip_to_speaker, id, _) = one_speaker_worker_fixture();
+        retain_direct_watch(&watched, &id, MicEnabled::KEY);
+        run_events(
+            vec![notify(None)],
+            &store,
+            &watched,
+            &fanout,
+            &ip_to_speaker,
+        );
+        assert_eq!(store.read().get::<MicEnabled>(&id), None, "no microphone");
     }
 
     #[test]

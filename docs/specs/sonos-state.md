@@ -428,6 +428,10 @@ coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fe
 keeps one value per type, with an empty URI read as `None` (`is_empty()`: no next track). Every
 AVTransport NOTIFY carries it, no action returns it, and it is coordinator-owned but not in
 `COORDINATOR_OWNED`.
+`MicEnabled` is DeviceProperties' `MicEnabled` (`0`/`1`), per speaker and event-only: no action
+returns it. Only a speaker with a microphone sends it; on one without, the value stays absent,
+because the topology's `MicEnabled` attribute says `0` for every speaker and cannot tell
+"no microphone" from "off".
 `MediaSource` is the transport URI (`AVTransportURI`, `""` when nothing is loaded) with the
 `dc:title` of its metadata (`AVTransportURIMetaData`); both arrive in the same NOTIFY when the
 source changes, and the decoder emits it only for an event carrying the URI. A group member
@@ -504,9 +508,12 @@ handle_event                       src/event_worker.rs:118
    `decode_rendering_control` (:275), `decode_av_transport` (:369), or
    `decode_group_rendering_control` (:444). `GroupManagement` decodes to an empty vec — it is
    action-only and surfaces its effects through topology events instead. `DeviceProperties`
-   goes to `decode_device_properties`, which decodes only the status light and button lock, and
-   only from a poll: no NOTIFY carries them, so a NOTIFY decodes to an empty vec and the refresh
-   step (9) fetches them instead. Its other variables reach consumers only as diagnostics (4.7).
+   goes to `decode_device_properties`, which decodes the status light and button lock only
+   from a poll: no NOTIFY carries them, so the refresh step (9) fetches them instead. It
+   decodes `MicEnabled` only from a NOTIFY: every NOTIFY repeats it, and the store's dedup
+   keeps a repeat from emitting; a speaker without a microphone leaves it out and a poll
+   never carries it (no action returns it), so neither decodes to a value. Its other
+   variables reach consumers only as diagnostics (4.7).
    `AlarmClock` decodes to an empty vec: its events never carry the alarm list, only
    `AlarmListVersion`, which step 9 reads to refetch `Alarms`. `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is

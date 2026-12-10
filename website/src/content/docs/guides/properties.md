@@ -32,6 +32,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `software_version` | `SoftwareVersion` | `.as_str() -> &str` — e.g. `"92.0-71170"`, see below |
 | `status_light` | `StatusLight(bool)` | `.is_on() -> bool` — see below |
 | `button_lock` | `ButtonLock(bool)` | `.is_locked() -> bool` — see below |
+| `mic_enabled` | `MicEnabled(bool)` | `.is_enabled() -> bool` — read-only, events only, no `fetch()`, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
@@ -76,6 +77,20 @@ trip. Both can be set:
 
 ```rust
 speaker.status_light.set(StatusLight(false))?;
+```
+
+`mic_enabled` says whether the microphone is on. It is read-only, because most
+models switch the microphone with a physical button, and no action returns it,
+so `watch()` it and the first event fills it. Only a speaker with a microphone
+reports it: on a Playbar, Amp or Connect:Amp `get()` stays `None`, not `false`.
+
+```rust
+let _watch = speaker.mic_enabled.watch()?;
+// ...after the first event:
+match speaker.mic_enabled.get() {
+    Some(mic) => println!("microphone {}", if mic.is_enabled() { "on" } else { "off" }),
+    None => println!("no microphone, or no event yet"),
+}
 ```
 
 ## Group properties
