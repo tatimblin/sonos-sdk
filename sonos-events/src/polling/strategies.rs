@@ -8,8 +8,8 @@
 //! `tokio::task::spawn_blocking` to avoid starving the async runtime.
 
 use sonos_api::services::{
-    av_transport, group_management::state::GroupManagementState, group_rendering_control,
-    rendering_control, zone_group_topology,
+    av_transport, device_properties, group_management::state::GroupManagementState,
+    group_rendering_control, rendering_control, zone_group_topology,
 };
 use std::net::IpAddr;
 
@@ -77,6 +77,11 @@ async fn poll_sonos(
         // decoder ignores GroupManagement events anyway.
         Service::GroupManagement => {
             return Ok(EventData::GroupManagement(GroupManagementState::default()));
+        }
+        // One request (GetZoneAttributes): zone name, icon and configuration. The
+        // other variables have no Get action and poll as `None`.
+        Service::DeviceProperties => {
+            |client, ip| device_properties::state::poll(client, ip).map(EventData::DeviceProperties)
         }
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an arm above; until then no request goes out, and

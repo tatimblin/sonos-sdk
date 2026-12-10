@@ -206,18 +206,6 @@ mod tests {
         assert!(matches!(event, EventData::NewService(_)));
     }
 
-    #[test]
-    fn test_serialization_roundtrip() {
-        let mut event = NewServiceState::default();
-        event.field1 = Some("test".to_string());
-        event.field2 = Some(42);
-
-        let json = serde_json::to_string(&event).unwrap();
-        let restored: NewServiceState = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(event.field1, restored.field1);
-        assert_eq!(event.field2, restored.field2);
-    }
 }
 ```
 
@@ -233,4 +221,5 @@ mod tests {
 - [ ] `EventData::{Service}({Service}State)` variant added
 - [ ] `convert_api_event_data()` arm added in `sonos-events/src/events/processor.rs`
 - [ ] Unit tests for creation
-- [ ] Serialization roundtrip test — the poller round-trips this type through JSON
+- [ ] `PartialEq` is stable across polls of an unchanged device — the registration task
+      delivers a poll only when it differs from the last one

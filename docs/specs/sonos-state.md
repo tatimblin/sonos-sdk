@@ -164,6 +164,8 @@ src/
 |                     #   its speaker's coordinator across regroups
 +-- decoder.rs        # PropertyChange enum + per-service decode functions
 +-- diagnostic.rs     # RawVariable + the generic NOTIFY body reader for diagnostics
++-- replication_filter.rs # drops DeviceProperties NOTIFYs that only bump the
+|                     #   household-wide settings counters
 +-- iter.rs           # EventFanout, ChangeIterator, TryIter, TimeoutIter
 +-- property.rs       # Property, Scope, SonosProperty, the 13 property types + GroupInfo
 +-- model/            # SpeakerId/GroupId re-exports, SpeakerInfo
@@ -180,6 +182,7 @@ src/
 | `coordinator_watch` | `CoordinatorWatches`, the registry of live `CoordinatorWatch`es that the event worker moves after a topology change | private (`CoordinatorWatch` re-exported) |
 | `decoder` | `EnrichedEvent` -> `Vec<PropertyChange>` (`decode_event` is `pub(crate)`; `decode_topology_event` and `parse_track_metadata` are `pub` for the SDK's polling and `fetch()` paths) | `pub` |
 | `diagnostic` | `RawVariable`; `raw_variables` reads every variable out of a NOTIFY body, whatever the service | private (`RawVariable` re-exported) |
+| `replication_filter` | `ReplicationFilter`: tells the event worker to drop a DeviceProperties NOTIFY whose only change is `SettingsReplicationState` | private |
 | `iter` | Per-subscriber fan-out; blocking / try / timeout iteration over `ChangeEvent` | `pub` (`EventFanout` is `pub(crate)`) |
 | `property` | `Scope`, `SonosProperty`, built-in property types | `pub` |
 | `model` | Identity and static device metadata | `pub` |
@@ -435,6 +438,8 @@ SonosEventManager::new() (receiver) sonos-events/src/manager.rs
         v
 run_event_loop                     src/event_worker.rs:82
         |  catch_unwind per event -> panic logs at error! and skips one event
+        |  ReplicationFilter: a DeviceProperties NOTIFY that only bumps
+        |  SettingsReplicationState is dropped here
         v
 handle_event                       src/event_worker.rs:118
         |
@@ -485,7 +490,9 @@ handle_event                       src/event_worker.rs:118
 5. **Decode** (`src/decoder.rs:255`): dispatches on `EventData` to
    `decode_rendering_control` (:275), `decode_av_transport` (:369), or
    `decode_group_rendering_control` (:444). `GroupManagement` decodes to an empty vec — it is
-   action-only and surfaces its effects through topology events instead. `ZoneGroupTopology`
+   action-only and surfaces its effects through topology events instead. `DeviceProperties`
+   decodes to an empty vec too, for now: none of its variables is a typed property yet, so its
+   NOTIFYs reach consumers only as diagnostics (4.7). `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is
    `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to
    sonos-events but not yet here) to an empty vec and logs it at `debug`. `TransportState` goes through
@@ -1191,6 +1198,15 @@ an SDK developer needs to see what a speaker actually sent.
   RenderingControl, a member's GroupRenderingControl) would push the device into polling. Polls
   have no body and report nothing. Values are passed whole, `ZoneGroupState` XML and DIDL-Lite
   metadata included; shortening them is the consumer's call.
+- **Settings-replication noise is dropped.** DeviceProperties' `SettingsReplicationState` is a
+  household-wide list of counters, and a settings change on any speaker sends every
+  DeviceProperties subscriber a full NOTIFY that differs only there. `ReplicationFilter`
+  (`src/replication_filter.rs`) keeps each speaker's last DeviceProperties NOTIFY and, when the
+  next one on the same registration differs only in that variable, `run_event_loop` drops it
+  before diagnostics, decoding and refresh triggers. A NOTIFY in which nothing changed is kept:
+  that is how a speaker announces a status-light or button-lock change, neither of which is
+  evented. The first NOTIFY of a new registration is always kept. So diagnostics report the
+  counters once per watch and then only alongside another change.
 
 #### Trade-offs
 

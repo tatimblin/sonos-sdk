@@ -357,6 +357,7 @@ pub enum EventData {
     ZoneGroupTopology(ZoneGroupTopologyState),
     GroupManagement(GroupManagementState),
     GroupRenderingControl(GroupRenderingControlState),
+    DeviceProperties(DevicePropertiesState),
 }
 ```
 
@@ -1176,8 +1177,13 @@ task logs the failure at `debug` and backs off, until it gets its own arm.
 `GroupManagementState` without touching the network: the first poll of a run emits one event
 and no change is detected after it. `sonos-state` ignores GroupManagement events.
 
-One `match` rather than a trait object per service because the service set is the closed
-`Service` enum: a missing arm is a compile error.
+`DeviceProperties` polls with one `GetZoneAttributes` request, which fills the zone name, icon
+and configuration. No action returns its other variables (bonding, battery text, microphone,
+settings counters), so they poll as `None` and change only through NOTIFYs.
+
+One `match` rather than a trait object per service because the service set is the
+`Service` enum. It is `#[non_exhaustive]`, so a missing arm is not a compile error: it falls
+into the wildcard above.
 
 **Change detection is `PartialEq` on `EventData`.** The task keeps the last polled state
 (`Task::last_polled`, cleared at each `StartPolling`) and sends an event only when the new one

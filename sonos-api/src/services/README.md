@@ -32,6 +32,7 @@ Sonos devices expose multiple UPnP services, each handling a specific domain:
 | [`group_rendering_control`](group_rendering_control/) | Group audio control | GroupVolume, GroupMute, SnapshotGroupVolume | Group volume and mute changes |
 | [`zone_group_topology`](zone_group_topology/) | Speaker grouping | GetZoneGroupState | Group membership changes |
 | [`group_management`](group_management/) | Group membership | AddMember, RemoveMember, ReportTrackBufferingResult | Group coordinator and member state |
+| [`device_properties`](device_properties/) | Per-speaker device settings | GetZoneAttributes | Room name, bonding, battery text, microphone |
 
 ### Service Mapping
 
@@ -44,13 +45,15 @@ pub enum Service {
     GroupRenderingControl, // urn:schemas-upnp-org:service:GroupRenderingControl:1
     ZoneGroupTopology,     // urn:schemas-upnp-org:service:ZoneGroupTopology:1
     GroupManagement,       // urn:schemas-upnp-org:service:GroupManagement:1
+    DeviceProperties,      // urn:schemas-upnp-org:service:DeviceProperties:1
 }
 ```
 
 `Service::info()` returns the control endpoint, service URI and event endpoint.
 `Service::scope()` returns a `ServiceScope` — `PerSpeaker`, `PerNetwork` or `PerCoordinator` —
-which tells subscribers how many subscriptions the service warrants. `RenderingControl` is
-per-speaker, `ZoneGroupTopology` is per-network, and the remaining three are per-coordinator.
+which tells subscribers how many subscriptions the service warrants. `RenderingControl`
+and `DeviceProperties` are per-speaker, `ZoneGroupTopology` is per-network, and the remaining
+three are per-coordinator.
 
 ## Directory Structure
 

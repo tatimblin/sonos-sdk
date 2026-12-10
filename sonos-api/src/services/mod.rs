@@ -21,6 +21,7 @@
 //! ```
 
 pub mod av_transport;
+pub mod device_properties;
 pub(crate) mod events;
 pub mod group_management;
 pub mod group_rendering_control;

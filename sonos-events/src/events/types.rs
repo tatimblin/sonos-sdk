@@ -11,6 +11,7 @@ use crate::registration::RegistrationId;
 
 // The sonos-api state types EventData wraps
 pub(crate) use sonos_api::services::av_transport::state::AVTransportState;
+pub(crate) use sonos_api::services::device_properties::state::DevicePropertiesState;
 pub(crate) use sonos_api::services::group_management::state::GroupManagementState;
 pub(crate) use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
 pub(crate) use sonos_api::services::rendering_control::state::RenderingControlState;
@@ -132,6 +133,7 @@ pub enum EventSource {
 ///         EventData::ZoneGroupTopology(_) => "ZoneGroupTopology",
 ///         EventData::GroupManagement(_) => "GroupManagement",
 ///         EventData::GroupRenderingControl(_) => "GroupRenderingControl",
+///         EventData::DeviceProperties(_) => "DeviceProperties",
 ///     }
 /// }
 /// ```
@@ -152,4 +154,7 @@ pub enum EventData {
 
     /// GroupRenderingControl service state
     GroupRenderingControl(GroupRenderingControlState),
+
+    /// DeviceProperties service state
+    DeviceProperties(DevicePropertiesState),
 }

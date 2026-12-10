@@ -24,7 +24,8 @@ impl EventProcessor {
     ///
     /// Returns the service's event type, boxed: `AVTransportEvent`,
     /// `RenderingControlEvent`, `GroupRenderingControlEvent`,
-    /// `ZoneGroupTopologyEvent` or `GroupManagementEvent`. Downcast on `service`.
+    /// `ZoneGroupTopologyEvent`, `GroupManagementEvent` or
+    /// `DevicePropertiesEvent`. Downcast on `service`.
     pub fn process_upnp_event(
         &self,
         service: Service,
@@ -56,6 +57,11 @@ impl EventProcessor {
             Service::GroupManagement => {
                 let event =
                     crate::services::group_management::GroupManagementEvent::from_xml(event_xml)?;
+                Ok(Box::new(event))
+            }
+            Service::DeviceProperties => {
+                let event =
+                    crate::services::device_properties::DevicePropertiesEvent::from_xml(event_xml)?;
                 Ok(Box::new(event))
             }
         }
