@@ -924,3 +924,31 @@ fn test_audio_in() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_playlists() -> Result<(), Box<dyn std::error::Error>> {
+    let system = require_real_speakers()?;
+    let handle = system.playlists().ok_or("no speakers")?;
+
+    // Read-only: the watch reads SQ: when it starts, and the subscription's
+    // first NOTIFY (a nonzero SavedQueuesUpdateID) asks for it again.
+    let iter = system.iter();
+    let _watch = handle.watch()?;
+    let mut emitted = false;
+    for event in iter.timeout_iter(Duration::from_secs(5)) {
+        if let PropertyChange::Playlists(playlists) = &event.change {
+            emitted = true;
+            for playlist in playlists.iter() {
+                println!(
+                    "  {} {:?} uri {:?} art {:?}",
+                    playlist.id, playlist.title, playlist.uri, playlist.album_art_uri
+                );
+            }
+        }
+    }
+    let fetched = handle.fetch()?;
+    assert!(emitted, "the watch never reported the playlists");
+    assert_eq!(handle.get(), Some(fetched), "watch and fetch disagree");
+    Ok(())
+}

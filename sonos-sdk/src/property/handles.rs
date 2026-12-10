@@ -1022,15 +1022,35 @@ impl PropertyHandle<Favorites> {
     /// so not [`Fetchable`].
     #[must_use = "returns the fetched value from the device"]
     pub fn fetch(&self) -> Result<Favorites, SdkError> {
+        self.browse_into_store(Favorites::CONTAINER, Favorites::from_didl)
+    }
+}
+
+impl PropertyHandle<Playlists> {
+    /// Fetch the household's Sonos playlists + update cache (sync)
+    ///
+    /// `Browse` of `SQ:`, 100 playlists per request until it has them all,
+    /// so not [`Fetchable`].
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<Playlists, SdkError> {
+        self.browse_into_store(Playlists::CONTAINER, Playlists::from_didl)
+    }
+}
+
+impl<P: SonosProperty> PropertyHandle<P> {
+    /// Read every child of `container` with paged `Browse`, build `P` from
+    /// them, and store it.
+    fn browse_into_store(
+        &self,
+        container: &str,
+        from_didl: fn(&[DidlObject]) -> P,
+    ) -> Result<P, SdkError> {
         let ip = self.context.current_ip().to_string();
         // Stamped before the requests — see `Fetchable::fetch`.
         let observed_at = Instant::now();
-        let children = content_directory::browse_children(
-            &self.context.api_client,
-            &ip,
-            Favorites::CONTAINER,
-        )?;
-        let value = Favorites::from_didl(&children.objects);
+        let children =
+            content_directory::browse_children(&self.context.api_client, &ip, container)?;
+        let value = from_didl(&children.objects);
 
         self.context.state_manager.set_property_stamped(
             &self.context.speaker_id,
@@ -1073,7 +1093,7 @@ use sonos_api::services::{
         GetRemainingSleepTimerDurationResponse, GetTransportInfoOperation,
         GetTransportInfoResponse, GetTransportSettingsOperation, GetTransportSettingsResponse,
     },
-    content_directory,
+    content_directory::{self, DidlObject},
     device_properties::{
         self, GetButtonLockStateOperation, GetButtonLockStateResponse, GetLEDStateOperation,
         GetLEDStateResponse, SetButtonLockStateOperation, SetLEDStateOperation,
@@ -1099,9 +1119,9 @@ use sonos_state::{
     Favorites, GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
     HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
     MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    PlayMode, PlaybackState, Playlists, Position, QueuePosition, RoomName, SleepTimer,
+    SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
+    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1844,6 +1864,10 @@ pub type AlarmsHandle = PropertyHandle<Alarms>;
 /// Handle for the household's Sonos favorites, from
 /// [`crate::SonosSystem::favorites`]
 pub type FavoritesHandle = PropertyHandle<Favorites>;
+
+/// Handle for the household's Sonos playlists, from
+/// [`crate::SonosSystem::playlists`]
+pub type PlaylistsHandle = PropertyHandle<Playlists>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;

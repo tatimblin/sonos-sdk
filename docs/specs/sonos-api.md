@@ -790,7 +790,7 @@ No list in ContentDirectory is evented: a NOTIFY says only that a version moved
 (`FavoritesUpdateID`, `SavedQueuesUpdateID`, `ContainerUpdateIDs`). Every list therefore
 comes from `Browse`, and every container answers in the same DIDL-Lite shape, so one pager
 and one parser serve them all. A consumer maps `DidlObject` to its own type
-(sonos-state's `Favorites::from_didl`); the queue and playlists can do the same.
+(sonos-state's `Favorites::from_didl` and `Playlists::from_didl`); the queue can do the same.
 
 #### How
 

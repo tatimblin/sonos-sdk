@@ -91,6 +91,8 @@
 //!   whenever one is created, changed or deleted
 //! - `favorites()` - Every Sonos favorite (title, what it plays, artwork),
 //!   read again whenever one is added, changed or removed
+//! - `playlists()` - Every Sonos playlist (title, URI, artwork), read again
+//!   whenever one is saved, edited or deleted
 //!
 //! ## Architecture
 //!
@@ -119,8 +121,8 @@ pub use system::SonosSystem;
 
 // Re-export the generic PropertyHandle, SpeakerContext, and watch types
 pub use property::{
-    AlarmsHandle, DiagnosticsHandle, FavoritesHandle, PropertyHandle, Settable, SpeakerContext,
-    WatchHandle, WatchMode,
+    AlarmsHandle, DiagnosticsHandle, FavoritesHandle, PlaylistsHandle, PropertyHandle, Settable,
+    SpeakerContext, WatchHandle, WatchMode,
 };
 
 // Re-export group property handle types
@@ -156,11 +158,11 @@ pub use sonos_state::{
     CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute,
     GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected,
     LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
-    OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, PropertyChange, QueuePosition,
-    RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume, Weekday,
-    WriteOutcome, WriteStamp,
+    OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,
+    PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer,
+    SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble,
+    ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

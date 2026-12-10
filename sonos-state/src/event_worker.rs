@@ -13,6 +13,7 @@ use parking_lot::RwLock;
 
 use sonos_events::{EnrichedEvent, EventData, EventSource};
 
+use sonos_api::services::content_directory::ContentDirectoryState;
 use sonos_api::{Service, ServiceScope};
 
 use crate::coordinator_watch::CoordinatorWatches;
@@ -22,7 +23,7 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
-    PlaybackState, Position, Property, QueuePosition, Scope, SleepTimer, StatusLight,
+    PlaybackState, Playlists, Position, Property, QueuePosition, Scope, SleepTimer, StatusLight,
     TransportActions, TransportStatus,
 };
 use crate::replication_filter::ReplicationFilter;
@@ -511,6 +512,11 @@ const REFRESH_TRIGGERS: &[RefreshTrigger] = &[
         when: Trigger::Counter(favorites_version),
         reads_coordinator: reads_coordinator::<Favorites>,
     },
+    RefreshTrigger {
+        key: Playlists::KEY,
+        when: Trigger::Counter(playlists_version),
+        reads_coordinator: reads_coordinator::<Playlists>,
+    },
 ];
 
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
@@ -551,22 +557,41 @@ fn alarm_list_version(data: &EventData) -> Option<u32> {
     }
 }
 
-/// Events carry only `FavoritesUpdateID`, `<speaker that made the last
-/// edit>,<counter>`, never the list. The counter is household-wide and rises
-/// on every favorite added, changed or removed; `0`
-/// (`RINCON_FFFFFFFFFFFF99999,0`) means the list was never edited.
-///
-/// A poll cannot read `FavoritesUpdateID`. It reports the speaker's own
-/// version of the `FV:2` container instead, which also moves on every edit,
-/// so the counter falls back to that. The two numbers differ, so switching
-/// between NOTIFYs and polls fetches the list once more than needed.
+/// Events carry only `FavoritesUpdateID`, never the list. See
+/// [`household_list_version`].
 fn favorites_version(data: &EventData) -> Option<u32> {
     let EventData::ContentDirectory(state) = data else {
         return None;
     };
-    match state.favorites_update_id.as_deref() {
+    household_list_version(state, |s| &s.favorites_update_id, Favorites::CONTAINER)
+}
+
+/// Events carry only `SavedQueuesUpdateID`, never the list. See
+/// [`household_list_version`].
+fn playlists_version(data: &EventData) -> Option<u32> {
+    let EventData::ContentDirectory(state) = data else {
+        return None;
+    };
+    household_list_version(state, |s| &s.saved_queues_update_id, Playlists::CONTAINER)
+}
+
+/// The counter of a household list's version, `<speaker that made the last
+/// edit>,<counter>` (`FavoritesUpdateID`, `SavedQueuesUpdateID`). The counter
+/// is household-wide and rises on every entry added, changed or removed; `0`
+/// (`RINCON_FFFFFFFFFFFF99999,0`) means the list was never edited.
+///
+/// A poll cannot read those versions. It reports the speaker's own version of
+/// the list's `container` instead, which also moves on every edit, so the
+/// counter falls back to that. The two numbers differ, so switching between
+/// NOTIFYs and polls fetches the list once more than needed.
+fn household_list_version(
+    state: &ContentDirectoryState,
+    version: fn(&ContentDirectoryState) -> &Option<String>,
+    container: &str,
+) -> Option<u32> {
+    match version(state).as_deref() {
         Some(id) => id.rsplit(',').next()?.trim().parse().ok(),
-        None => state.container_update_id(Favorites::CONTAINER),
+        None => state.container_update_id(container),
     }
 }
 
@@ -3338,6 +3363,72 @@ mod tests {
             fetch,
             "a favorite edited"
         );
+    }
+
+    /// A ContentDirectory NOTIFY with these household versions.
+    fn household_versions(favorites: &str, saved_queues: &str) -> EventData {
+        let mut state = ContentDirectoryState::default();
+        state.favorites_update_id = Some(favorites.to_string());
+        state.saved_queues_update_id = Some(saved_queues.to_string());
+        EventData::ContentDirectory(state)
+    }
+
+    #[test]
+    fn test_playlists_fetched_when_the_saved_queues_version_moves() {
+        let (mut store, watched, speaker, _) = refresh_fixture();
+        retain_direct_watch(&watched, &speaker, Playlists::KEY);
+        let mut targets = |data: EventData| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &speaker,
+                Service::ContentDirectory,
+                &data,
+                &[],
+            )
+        };
+        let fetch = vec![(speaker.clone(), Playlists::KEY)];
+
+        assert_eq!(
+            targets(household_versions("RINCON_A,6", "RINCON_A,5")),
+            fetch,
+            "the first version seen"
+        );
+        assert_eq!(
+            targets(household_versions("RINCON_A,7", "RINCON_A,5")),
+            vec![],
+            "only a favorite edited"
+        );
+        assert_eq!(
+            targets(household_versions("RINCON_A,7", "RINCON_B,6")),
+            fetch,
+            "a playlist saved on another speaker"
+        );
+    }
+
+    #[test]
+    fn test_playlists_fetched_under_polling_when_the_sq_version_moves() {
+        let (mut store, watched, speaker, _) = refresh_fixture();
+        retain_direct_watch(&watched, &speaker, Playlists::KEY);
+        let mut targets = |ids: &str| {
+            let mut state = ContentDirectoryState::default();
+            state.container_update_ids = Some(ids.to_string());
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &speaker,
+                Service::ContentDirectory,
+                &EventData::ContentDirectory(state),
+                &[],
+            )
+        };
+        let fetch = vec![(speaker.clone(), Playlists::KEY)];
+
+        assert_eq!(targets("FV:2,3,SQ:,2"), fetch, "the first poll");
+        assert_eq!(targets("FV:2,4,SQ:,2"), vec![], "only a favorite edited");
+        assert_eq!(targets("FV:2,4,SQ:,3"), fetch, "a playlist edited");
     }
 
     #[test]

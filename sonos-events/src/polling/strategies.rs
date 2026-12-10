@@ -93,7 +93,8 @@ async fn poll_sonos(
         Service::HTControl => {
             |client, ip| ht_control::state::poll(client, ip).map(EventData::HTControl)
         }
-        // One request (GetSystemUpdateID). No action returns FavoritesUpdateID or
+        // Three requests (GetSystemUpdateID, and a one-object Browse of FV:2 and of
+        // SQ: for their container versions). No action returns FavoritesUpdateID or
         // the other household versions, so they poll as `None`.
         Service::ContentDirectory => {
             |client, ip| content_directory::state::poll(client, ip).map(EventData::ContentDirectory)
