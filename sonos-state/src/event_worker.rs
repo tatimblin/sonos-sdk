@@ -660,11 +660,11 @@ fn view_speaks_for(
 /// This function:
 /// 1. Clears existing groups from the store
 /// 2. Adds new groups from the TopologyChanges
-/// 3. Updates GroupMembership, Battery, RoomName and SoftwareVersion for each
-///    speaker
+/// 3. Updates GroupMembership, Battery, RoomName, SoftwareVersion and
+///    BondedSet for each speaker
 /// 4. Updates boot_seq, speaker IPs, and home theaters
-/// 5. Emits change events for watched GroupMembership, Battery, RoomName and
-///    SoftwareVersion properties
+/// 5. Emits change events for watched GroupMembership, Battery, RoomName,
+///    SoftwareVersion and BondedSet properties
 /// 6. Forgets the coordinator-owned values and counters of every speaker that
 ///    became or stopped being a coordinator (see
 ///    [`StateStore::forget_coordinator_values`])
@@ -795,8 +795,8 @@ fn apply_topology_changes(
             })
             .collect();
 
-        // 3. Update GroupMembership, Battery, RoomName and SoftwareVersion for
-        //    each speaker and track
+        // 3. Update GroupMembership, Battery, RoomName, SoftwareVersion and
+        //    BondedSet for each speaker and track
         //    which ones changed. The value is kept alongside the flag because
         //    the change event carries it, and re-reading it afterwards would
         //    race a subsequent topology event. Every snapshot repeats both, so
@@ -825,6 +825,10 @@ fn apply_topology_changes(
                 outcome,
                 PropertyChange::SoftwareVersion(version),
             ));
+        }
+        for (speaker_id, set) in changes.bonded_sets {
+            let outcome = store.set(&speaker_id, set.clone(), stamp);
+            speaker_writes.push((speaker_id, outcome, PropertyChange::BondedSet(set)));
         }
 
         // 4. Update boot_seq for each speaker
@@ -996,8 +1000,8 @@ mod tests {
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
     use crate::property::{
-        Battery, ChargingState, GroupInfo, GroupMembership, MicEnabled, Mute, Property, RoomName,
-        SoftwareVersion, Volume,
+        Battery, BondKind, BondedSet, ChargingState, GroupInfo, GroupMembership, MicEnabled, Mute,
+        Property, RoomName, SoftwareVersion, Volume,
     };
     use crate::state::retain_direct_watch;
 
@@ -1232,6 +1236,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1280,6 +1285,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let apply = |changes| {
@@ -1347,6 +1353,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1423,6 +1430,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1474,6 +1482,7 @@ mod tests {
                 batteries: vec![(roam.clone(), battery)],
                 room_names: vec![],
                 software_versions: vec![],
+                bonded_sets: vec![],
             };
             apply_topology_changes(
                 &store,
@@ -1736,6 +1745,45 @@ mod tests {
         );
     }
 
+    /// `view` with the Roam's `ChannelMapSet` set to `map`.
+    fn view_with_roam_channel_map(from_ip: &str, map: &str) -> EnrichedEvent {
+        let mut event = view(from_ip, "RINCON_ROAM:1", 99);
+        if let EventData::ZoneGroupTopology(state) = &mut event.event_data {
+            state.zone_groups[0].members[0].channel_map_set = map.to_string();
+        }
+        event
+    }
+
+    /// Bonding reaches a bonded set watcher once. Another speaker's view still
+    /// showing the speaker unbonded cannot roll it back.
+    #[test]
+    fn test_bonded_set_follows_bonding_in_the_speakers_own_view() {
+        let views = TwoViews::new();
+        let changes = ChangeIterator::new(&views.fanout);
+        let roam = SpeakerId::new("RINCON_ROAM");
+        views
+            .registry
+            .register_watch(&roam, BondedSet::KEY, Service::ZoneGroupTopology);
+        let pair = "RINCON_ROAM:LF,LF;RINCON_OFFICE:RF,RF";
+
+        views.run(view_with_roam_channel_map(ROAM_IP, ""));
+        views.run(view_with_roam_channel_map(ROAM_IP, ""));
+        views.run(view_with_roam_channel_map(ROAM_IP, pair));
+        views.run(view_with_roam_channel_map(OFFICE_IP, ""));
+
+        let kinds: Vec<BondKind> = std::iter::from_fn(|| changes.try_recv())
+            .filter_map(|event| match event.change {
+                PropertyChange::BondedSet(set) => Some(set.kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [BondKind::Standalone, BondKind::StereoPair]);
+        assert_eq!(
+            views.store.read().get::<BondedSet>(&roam),
+            Some(BondedSet::from_channel_maps("", pair))
+        );
+    }
+
     /// The watch bookkeeping over `watched` and `ip_to_speaker`, with no
     /// subscription live.
     fn registry(
@@ -1812,6 +1860,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1875,6 +1924,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1934,6 +1984,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1998,6 +2049,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
         apply_topology_changes(
@@ -2404,6 +2456,7 @@ mod tests {
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
+            bonded_sets: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));

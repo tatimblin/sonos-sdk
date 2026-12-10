@@ -19,9 +19,9 @@ use std::net::IpAddr;
 use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
-    Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
-    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater,
-    Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
+    GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel,
+    IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position, QueuePosition, RoomName,
     SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
     SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
@@ -37,6 +37,7 @@ use sonos_api::services::rendering_control::HomeTheaterState;
 /// - Battery for each speaker that reports one
 /// - RoomName for each speaker
 /// - SoftwareVersion for each speaker
+/// - BondedSet for each speaker
 ///
 /// `#[non_exhaustive]` because each newly exposed topology attribute adds a
 /// field. Only [`decode_topology_event`] builds one outside this crate.
@@ -64,6 +65,9 @@ pub struct TopologyChanges {
     /// Firmware version (`SoftwareVersion`) of each member that reports one.
     /// Satellites are absent.
     pub software_versions: Vec<(SpeakerId, SoftwareVersion)>,
+    /// The bonded set (stereo pair, home theater) of each member, standalone
+    /// when it is not bonded. Satellites are absent.
+    pub bonded_sets: Vec<(SpeakerId, BondedSet)>,
 }
 
 impl TopologyChanges {
@@ -78,6 +82,7 @@ impl TopologyChanges {
         self.batteries.retain(|(id, _)| keep(id));
         self.room_names.retain(|(id, _)| keep(id));
         self.software_versions.retain(|(id, _)| keep(id));
+        self.bonded_sets.retain(|(id, _)| keep(id));
     }
 }
 
@@ -119,6 +124,7 @@ pub enum PropertyChange {
     NextTrack(NextTrack),
     QueuePosition(QueuePosition),
     GroupMembership(GroupMembership),
+    BondedSet(BondedSet),
     Battery(Battery),
     RoomName(RoomName),
     SoftwareVersion(SoftwareVersion),
@@ -182,6 +188,7 @@ impl PropertyChange {
             PropertyChange::NextTrack(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::QueuePosition(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::BondedSet(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::SoftwareVersion(v) => store.set(speaker_id, v.clone(), stamp),
@@ -268,6 +275,7 @@ impl PropertyChange {
             PropertyChange::NextTrack(_) => NextTrack::KEY,
             PropertyChange::QueuePosition(_) => QueuePosition::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
+            PropertyChange::BondedSet(_) => BondedSet::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::KEY,
@@ -317,6 +325,7 @@ impl PropertyChange {
             PropertyChange::NextTrack(_) => NextTrack::SCOPE,
             PropertyChange::QueuePosition(_) => QueuePosition::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
+            PropertyChange::BondedSet(_) => BondedSet::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SCOPE,
@@ -366,6 +375,7 @@ impl PropertyChange {
             PropertyChange::NextTrack(_) => NextTrack::SERVICE,
             PropertyChange::QueuePosition(_) => QueuePosition::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
+            PropertyChange::BondedSet(_) => BondedSet::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SERVICE,
@@ -738,6 +748,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     let mut batteries = Vec::new();
     let mut room_names = Vec::new();
     let mut software_versions = Vec::new();
+    let mut bonded_sets = Vec::new();
 
     for zone_group in &event.zone_groups {
         let group_id = GroupId::new(&zone_group.id);
@@ -772,6 +783,10 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
                     SoftwareVersion::new(&member.software_version),
                 ));
             }
+            bonded_sets.push((
+                speaker_id.clone(),
+                BondedSet::from_channel_maps(&member.ht_sat_chan_map_set, &member.channel_map_set),
+            ));
 
             if let Some(ip) = extract_ip_from_location(&member.location) {
                 speaker_ips.push((speaker_id, ip));
@@ -809,6 +824,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         batteries,
         room_names,
         software_versions,
+        bonded_sets,
     }
 }
 
@@ -1812,6 +1828,44 @@ mod tests {
                 (SpeakerId::new("RINCON_MAIN"), RoomName::new("Basement")),
             ]
         );
+    }
+
+    /// Every member gets a bonded set: both speakers of a stereo pair, the main
+    /// speaker of a home theater, and a standalone speaker. A satellite gets
+    /// none.
+    #[test]
+    fn test_decode_topology_bonded_set_for_every_member() {
+        use crate::property::BondKind;
+        use sonos_api::services::zone_group_topology::events::SatelliteInfo;
+
+        let pair = "RINCON_L:LF,LF;RINCON_R:RF,RF";
+        let mut left = make_member("RINCON_L", "Den");
+        left.channel_map_set = pair.to_string();
+        let mut right = make_member("RINCON_R", "Den");
+        right.channel_map_set = pair.to_string();
+        let mut tv = make_member("RINCON_TV", "Basement");
+        tv.ht_sat_chan_map_set = "RINCON_TV:LF,RF;RINCON_SAT:RR".to_string();
+        tv.satellites = vec![SatelliteInfo::new("RINCON_SAT", "", "Basement")];
+        let roam = make_member("RINCON_ROAM", "Office");
+        let event = ZoneGroupTopologyState::new(vec![
+            ZoneGroupInfo::new("RINCON_L", "RINCON_L:1", vec![left, right]),
+            ZoneGroupInfo::new("RINCON_TV", "RINCON_TV:1", vec![tv, roam]),
+        ]);
+
+        let kinds: Vec<(String, BondKind)> = decode_topology_event(&event)
+            .bonded_sets
+            .into_iter()
+            .map(|(id, set)| (id.as_str().to_string(), set.kind))
+            .collect();
+
+        let expected = [
+            ("RINCON_L", BondKind::StereoPair),
+            ("RINCON_R", BondKind::StereoPair),
+            ("RINCON_TV", BondKind::HomeTheater),
+            ("RINCON_ROAM", BondKind::Standalone),
+        ]
+        .map(|(id, kind)| (id.to_string(), kind));
+        assert_eq!(kinds, expected);
     }
 
     /// Each member reports its own firmware version. A satellite gets none,

@@ -129,6 +129,7 @@ Sonos-specific property types with UPnP service metadata:
 | `Battery` | Speaker | ZoneGroupTopology | Level, charging state and temperature (Roam, Move only) |
 | `RoomName` | Speaker | ZoneGroupTopology | Room name (`ZoneName`), following a rename |
 | `SoftwareVersion` | Speaker | ZoneGroupTopology | Firmware build (`SoftwareVersion`), following an update |
+| `BondedSet` | Speaker | ZoneGroupTopology | Stereo pair or home theater and each member's channels (`HTSatChanMapSet`, `ChannelMapSet`) |
 | `StatusLight` (bool) | Speaker | DeviceProperties | Status light on; fetched after every DeviceProperties event |
 | `ButtonLock` (bool) | Speaker | DeviceProperties | Physical buttons locked; fetched after every DeviceProperties event |
 | `MicEnabled` (bool) | Speaker | DeviceProperties | Microphone on (event-only; never sent by a speaker without one) |

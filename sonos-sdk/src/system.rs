@@ -875,9 +875,10 @@ impl SonosSystem {
     // ========================================================================
 
     /// Apply a topology `ensure_topology` polled at `observed`: speaker IPs,
-    /// groups, home theaters and each member's room name and software version.
+    /// groups, home theaters and each member's room name, software version and
+    /// bonded set.
     ///
-    /// The room names and software versions are stored as a fetch, so
+    /// The per-member values are stored as a fetch, so
     /// [`Self::speaker`] follows a rename from the first lookup and `get()`
     /// has a value without waiting for a watch, and any later NOTIFY outranks
     /// them.
@@ -906,6 +907,10 @@ impl SonosSystem {
         for (speaker_id, version) in topology_changes.software_versions {
             self.state_manager
                 .set_property_stamped(&speaker_id, version, stamp);
+        }
+        for (speaker_id, set) in topology_changes.bonded_sets {
+            self.state_manager
+                .set_property_stamped(&speaker_id, set, stamp);
         }
     }
 
@@ -1816,6 +1821,44 @@ mod tests {
         assert_eq!(
             kitchen.software_version.get(),
             Some(sonos_state::SoftwareVersion::new("92.0-71170"))
+        );
+    }
+
+    /// The topology polled at startup fills `bonded_set.get()` with no watch
+    /// or fetch.
+    #[test]
+    fn test_startup_topology_seeds_the_bonded_set() {
+        use sonos_api::services::zone_group_topology::{ZoneGroupInfo, ZoneGroupMemberInfo};
+
+        let device = Device {
+            id: "RINCON_111".to_string(),
+            name: "Basement".to_string(),
+            room_name: "Basement".to_string(),
+            ip_address: "192.168.1.100".to_string(),
+            port: 1400,
+            model_name: "Sonos Playbar".to_string(),
+        };
+        let map = "RINCON_111:LF,RF;RINCON_SUB:SW";
+        let mut member = ZoneGroupMemberInfo::new(
+            "RINCON_111",
+            "http://192.168.1.100:1400/xml/device_description.xml",
+            "Basement",
+        );
+        member.ht_sat_chan_map_set = map.to_string();
+        let polled = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111",
+            "RINCON_111:1",
+            vec![member],
+        )]);
+        let system = SonosSystem::from_devices_offline_with_topology(vec![device], |system| {
+            system.apply_polled_topology(&polled, Instant::now());
+        })
+        .unwrap();
+
+        let basement = system.speaker("Basement").unwrap();
+        assert_eq!(
+            basement.bonded_set.get(),
+            Some(sonos_state::BondedSet::from_channel_maps(map, ""))
         );
     }
 

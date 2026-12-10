@@ -83,6 +83,9 @@ struct ZoneGroupMember {
     #[serde(rename = "@HTSatChanMapSet", default)]
     ht_sat_chan_map_set: Option<String>,
 
+    #[serde(rename = "@ChannelMapSet", default)]
+    channel_map_set: Option<String>,
+
     #[serde(rename = "@Icon", default)]
     icon: Option<String>,
 
@@ -225,11 +228,21 @@ pub struct ZoneGroupMemberInfo {
     /// Connect:Amp sends `TargetRoomName:<room>`; most speakers send nothing.
     /// Empty when the attribute is absent.
     pub more_info: String,
+    /// The member's raw `HTSatChanMapSet` attribute: the home theater it is
+    /// the main speaker of, as `;`-separated `UUID:CHANNELS` entries
+    /// (`RINCON_A:LF,RF;RINCON_B:LR;RINCON_C:RR`). Empty when the attribute
+    /// is absent.
+    pub ht_sat_chan_map_set: String,
+    /// The member's raw `ChannelMapSet` attribute: the stereo pair or sub it
+    /// is bonded with, in the same format (`RINCON_A:LF,LF;RINCON_B:RF,RF`).
+    /// Empty when the attribute is absent.
+    pub channel_map_set: String,
 }
 
 impl ZoneGroupMemberInfo {
     /// A member with an empty software version, a `boot_seq` of 0,
-    /// [`NetworkInfo::default`], no satellites and an empty `more_info`.
+    /// [`NetworkInfo::default`], no satellites and empty `more_info` and
+    /// channel maps.
     pub fn new(
         uuid: impl Into<String>,
         location: impl Into<String>,
@@ -244,6 +257,8 @@ impl ZoneGroupMemberInfo {
             network_info: NetworkInfo::default(),
             satellites: Vec::new(),
             more_info: String::new(),
+            ht_sat_chan_map_set: String::new(),
+            channel_map_set: String::new(),
         }
     }
 }
@@ -386,6 +401,8 @@ fn convert_zone_groups(zone_group_state: &ZoneGroupState) -> Vec<ZoneGroupInfo> 
                         })
                         .collect(),
                     more_info: member.more_info.clone().unwrap_or_default(),
+                    ht_sat_chan_map_set: member.ht_sat_chan_map_set.clone().unwrap_or_default(),
+                    channel_map_set: member.channel_map_set.clone().unwrap_or_default(),
                 })
                 .collect(),
         })
@@ -445,6 +462,8 @@ mod tests {
             },
             satellites: Vec::new(),
             more_info: String::new(),
+            ht_sat_chan_map_set: String::new(),
+            channel_map_set: String::new(),
         };
 
         let zone_group = ZoneGroupInfo {
@@ -609,5 +628,29 @@ mod xml_parsing_tests {
             "RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35"
         );
         assert_eq!(members[1].more_info, "");
+    }
+
+    #[test]
+    fn test_member_channel_maps_are_kept() {
+        // A stereo pair (the right speaker is an invisible member) and a home
+        // theater main, as Sonos sends them.
+        let xml = r#"<ZoneGroupState><ZoneGroups>
+            <ZoneGroup Coordinator="RINCON_L" ID="RINCON_L:1">
+                <ZoneGroupMember UUID="RINCON_L" Location="http://192.168.1.100:1400/xml/device_description.xml" ZoneName="Den" ChannelMapSet="RINCON_L:LF,LF;RINCON_R:RF,RF"/>
+                <ZoneGroupMember UUID="RINCON_R" Location="http://192.168.1.101:1400/xml/device_description.xml" ZoneName="Den" Invisible="1" ChannelMapSet="RINCON_L:LF,LF;RINCON_R:RF,RF"/>
+            </ZoneGroup>
+            <ZoneGroup Coordinator="RINCON_TV" ID="RINCON_TV:1">
+                <ZoneGroupMember UUID="RINCON_TV" Location="http://192.168.1.102:1400/xml/device_description.xml" ZoneName="Basement" HTSatChanMapSet="RINCON_TV:LF,RF;RINCON_SW:SW"/>
+            </ZoneGroup>
+        </ZoneGroups></ZoneGroupState>"#;
+
+        let groups = parse_zone_group_state_xml(xml).unwrap();
+        let (pair, tv) = (&groups[0].members, &groups[1].members[0]);
+
+        assert_eq!(pair[0].channel_map_set, "RINCON_L:LF,LF;RINCON_R:RF,RF");
+        assert_eq!(pair[1].channel_map_set, "RINCON_L:LF,LF;RINCON_R:RF,RF");
+        assert_eq!(pair[0].ht_sat_chan_map_set, "");
+        assert_eq!(tv.ht_sat_chan_map_set, "RINCON_TV:LF,RF;RINCON_SW:SW");
+        assert_eq!(tv.channel_map_set, "");
     }
 }

@@ -75,7 +75,7 @@ impl SeekTarget {
 pub use sonos_state::PlayMode;
 
 use crate::property::{
-    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
+    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, BondedSetHandle, ButtonLockHandle,
     CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
     HeightChannelLevelHandle, IrRepeaterHandle, LoudnessHandle, MediaSourceHandle,
     MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle,
@@ -267,6 +267,11 @@ pub struct Speaker {
     /// build number rather than the version the Sonos app shows. A watch
     /// follows a firmware update.
     pub software_version: SoftwareVersionHandle,
+    /// The stereo pair or home theater this speaker belongs to, with each
+    /// member's channels; [`BondKind::Standalone`](crate::BondKind) when it
+    /// is not bonded. A watch follows bonding and unbonding in the Sonos app.
+    /// Read-only: the SDK does not bond or unbond speakers.
+    pub bonded_set: BondedSetHandle,
 
     // ========================================================================
     // DeviceProperties
@@ -358,6 +363,7 @@ impl Speaker {
             battery: PropertyHandle::new(Arc::clone(&context)),
             room_name: PropertyHandle::new(Arc::clone(&context)),
             software_version: PropertyHandle::new(Arc::clone(&context)),
+            bonded_set: PropertyHandle::new(Arc::clone(&context)),
             // DeviceProperties properties
             status_light: PropertyHandle::new(Arc::clone(&context)),
             button_lock: PropertyHandle::new(Arc::clone(&context)),

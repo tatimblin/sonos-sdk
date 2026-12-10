@@ -1824,6 +1824,184 @@ impl std::fmt::Display for SoftwareVersion {
     }
 }
 
+/// What kind of bonded set a speaker belongs to
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BondKind {
+    /// Not bonded: the speaker plays every channel itself.
+    Standalone,
+    /// Two speakers playing left and right (`ChannelMapSet`), perhaps with a
+    /// sub.
+    StereoPair,
+    /// A soundbar or Amp with surrounds or a sub (`HTSatChanMapSet`).
+    HomeTheater,
+    /// One speaker bonded only to a sub (a `ChannelMapSet` with no left and
+    /// right pair).
+    WithSub,
+}
+
+/// The channels one speaker of a bonded set plays
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChannelRole {
+    /// Left and right (`LF,RF`): the main speaker of a home theater, or a
+    /// speaker bonded only to a sub.
+    Main,
+    /// Left of a stereo pair (`LF,LF`).
+    Left,
+    /// Right of a stereo pair (`RF,RF`).
+    Right,
+    /// Left rear surround (`LR`).
+    LeftSurround,
+    /// Right rear surround (`RR`).
+    RightSurround,
+    /// Subwoofer (`SW`, or `SW,SW` in a `ChannelMapSet`).
+    Sub,
+    /// A channel list this version doesn't recognise, kept verbatim.
+    Other(String),
+}
+
+impl ChannelRole {
+    /// Map a channel list such as `LF,LF` or `LR` to a role.
+    pub fn from_channels(channels: &str) -> Self {
+        let channels = channels.trim();
+        let mut codes = channels.split(',').map(str::trim);
+        let first = codes.next().unwrap_or_default();
+        let repeated = codes.all(|code| code == first);
+        match (first, repeated) {
+            ("LF", true) => Self::Left,
+            ("RF", true) => Self::Right,
+            ("LR", true) => Self::LeftSurround,
+            ("RR", true) => Self::RightSurround,
+            ("SW", true) => Self::Sub,
+            _ if channels == "LF,RF" => Self::Main,
+            _ => Self::Other(channels.to_string()),
+        }
+    }
+}
+
+/// One speaker of a bonded set and the channels it plays
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BondedMember {
+    /// The speaker's ID, which may be an invisible satellite or the hidden
+    /// right speaker of a stereo pair.
+    pub id: SpeakerId,
+    /// Its channel list as Sonos sends it, e.g. `"LF,RF"` or `"RR"`.
+    pub channels: String,
+}
+
+impl BondedMember {
+    pub fn new(id: SpeakerId, channels: impl Into<String>) -> Self {
+        Self {
+            id,
+            channels: channels.into(),
+        }
+    }
+
+    /// The role its channels give it.
+    pub fn role(&self) -> ChannelRole {
+        ChannelRole::from_channels(&self.channels)
+    }
+}
+
+/// The bonded set (stereo pair or home theater) a speaker belongs to
+///
+/// Read from the speaker's `HTSatChanMapSet` and `ChannelMapSet` attributes in
+/// the ZoneGroupTopology state, so it changes when speakers are bonded or
+/// unbonded in the Sonos app. Every speaker in the topology has one: an
+/// unbonded speaker's is [`BondKind::Standalone`] with no members. Both
+/// speakers of a stereo pair carry the same set; of a home theater, only the
+/// main speaker does (satellites are not tracked).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BondedSet {
+    /// What kind of set this is.
+    pub kind: BondKind,
+    /// Every speaker in the set with its channels, in the order Sonos lists
+    /// them (the main or left speaker first). Empty when standalone.
+    pub members: Vec<BondedMember>,
+}
+
+impl Property for BondedSet {
+    const KEY: &'static str = "bonded_set";
+}
+
+impl SonosProperty for BondedSet {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::ZoneGroupTopology;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::BondedSet(self.clone()))
+    }
+}
+
+impl BondedSet {
+    pub fn new(kind: BondKind, members: Vec<BondedMember>) -> Self {
+        Self { kind, members }
+    }
+
+    /// An unbonded speaker's set: [`BondKind::Standalone`], no members.
+    pub fn standalone() -> Self {
+        Self::new(BondKind::Standalone, Vec::new())
+    }
+
+    /// Build the set from a topology member's `HTSatChanMapSet` and
+    /// `ChannelMapSet` values.
+    ///
+    /// Each is `;`-separated `UUID:CHANNELS` entries, for example
+    /// `RINCON_A:LF,RF;RINCON_B:LR;RINCON_C:RR` (home theater) or
+    /// `RINCON_A:LF,LF;RINCON_B:RF,RF` (stereo pair). A non-empty
+    /// `HTSatChanMapSet` wins. Both empty is [`Self::standalone`].
+    pub fn from_channel_maps(ht_sat_chan_map_set: &str, channel_map_set: &str) -> Self {
+        let members = |map: &str| -> Vec<BondedMember> {
+            map.split(';')
+                .filter_map(|entry| {
+                    let (id, channels) = entry.split_once(':')?;
+                    let id = id.trim();
+                    (!id.is_empty()).then(|| BondedMember::new(SpeakerId::new(id), channels.trim()))
+                })
+                .collect()
+        };
+
+        let home_theater = members(ht_sat_chan_map_set);
+        if !home_theater.is_empty() {
+            return Self::new(BondKind::HomeTheater, home_theater);
+        }
+        let bonded = members(channel_map_set);
+        if bonded.is_empty() {
+            return Self::standalone();
+        }
+        let has = |role: ChannelRole| bonded.iter().any(|m| m.role() == role);
+        let kind = if has(ChannelRole::Left) && has(ChannelRole::Right) {
+            BondKind::StereoPair
+        } else {
+            BondKind::WithSub
+        };
+        Self::new(kind, bonded)
+    }
+
+    /// Whether the speaker is bonded with any other.
+    pub fn is_bonded(&self) -> bool {
+        self.kind != BondKind::Standalone
+    }
+
+    /// The role `id` plays in this set, or `None` when it is not a member.
+    pub fn role_of(&self, id: &SpeakerId) -> Option<ChannelRole> {
+        self.members
+            .iter()
+            .find(|member| &member.id == id)
+            .map(BondedMember::role)
+    }
+
+    /// The members playing `role`, in set order.
+    pub fn members_with(&self, role: ChannelRole) -> impl Iterator<Item = &BondedMember> {
+        self.members
+            .iter()
+            .filter(move |member| member.role() == role)
+    }
+}
+
 /// Whether the speaker's status light is on
 ///
 /// Not evented: changing it sends a DeviceProperties NOTIFY in which no
@@ -2405,6 +2583,87 @@ impl GroupInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `(id, role)` of each member, in set order.
+    fn roles(set: &BondedSet) -> Vec<(&str, ChannelRole)> {
+        set.members
+            .iter()
+            .map(|member| (member.id.as_str(), member.role()))
+            .collect()
+    }
+
+    /// Basement's live map: a Playbar with two Sonos One surrounds.
+    #[test]
+    fn test_bonded_set_reads_a_home_theater() {
+        let set = BondedSet::from_channel_maps(
+            "RINCON_5CAAFDAE58BD01400:LF,RF;RINCON_7828CA128F0001400:LR;RINCON_7828CAFB9D9C01400:RR",
+            "",
+        );
+
+        assert_eq!(set.kind, BondKind::HomeTheater);
+        assert_eq!(
+            roles(&set),
+            [
+                ("RINCON_5CAAFDAE58BD01400", ChannelRole::Main),
+                ("RINCON_7828CA128F0001400", ChannelRole::LeftSurround),
+                ("RINCON_7828CAFB9D9C01400", ChannelRole::RightSurround),
+            ]
+        );
+        assert_eq!(
+            set.role_of(&SpeakerId::new("RINCON_7828CAFB9D9C01400")),
+            Some(ChannelRole::RightSurround)
+        );
+        assert_eq!(set.role_of(&SpeakerId::new("RINCON_OTHER")), None);
+    }
+
+    #[test]
+    fn test_bonded_set_reads_a_stereo_pair_with_a_sub() {
+        let set =
+            BondedSet::from_channel_maps("", "RINCON_L:LF,LF;RINCON_R:RF,RF;RINCON_SUB:SW,SW");
+
+        assert_eq!(set.kind, BondKind::StereoPair);
+        assert_eq!(
+            roles(&set),
+            [
+                ("RINCON_L", ChannelRole::Left),
+                ("RINCON_R", ChannelRole::Right),
+                ("RINCON_SUB", ChannelRole::Sub),
+            ]
+        );
+        let subs: Vec<_> = set.members_with(ChannelRole::Sub).collect();
+        assert_eq!(
+            subs,
+            [&BondedMember::new(SpeakerId::new("RINCON_SUB"), "SW,SW")]
+        );
+    }
+
+    #[test]
+    fn test_bonded_set_kind_without_a_pair() {
+        let with_sub = BondedSet::from_channel_maps("", "RINCON_A:LF,RF;RINCON_SUB:SW,SW");
+        assert_eq!(with_sub.kind, BondKind::WithSub);
+        assert!(with_sub.is_bonded());
+
+        let standalone = BondedSet::from_channel_maps("", "");
+        assert_eq!(standalone, BondedSet::standalone());
+        assert!(!standalone.is_bonded());
+    }
+
+    #[test]
+    fn test_channel_roles_from_channel_lists() {
+        for (channels, role) in [
+            ("LF,RF", ChannelRole::Main),
+            ("LF,LF", ChannelRole::Left),
+            ("RF,RF", ChannelRole::Right),
+            ("LR", ChannelRole::LeftSurround),
+            ("RR", ChannelRole::RightSurround),
+            ("SW", ChannelRole::Sub),
+            ("SW,SW", ChannelRole::Sub),
+            ("LF,SW", ChannelRole::Other("LF,SW".to_string())),
+            ("", ChannelRole::Other(String::new())),
+        ] {
+            assert_eq!(ChannelRole::from_channels(channels), role, "{channels}");
+        }
+    }
 
     #[test]
     fn test_volume_clamping() {

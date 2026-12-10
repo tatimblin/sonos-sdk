@@ -39,6 +39,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |
 | `SoftwareVersion` | `software_version` | ZoneGroupTopology | `speaker.software_version` | yes (`GetZoneGroupState`) | yes |
+| `BondedSet` | `bonded_set` | ZoneGroupTopology | `speaker.bonded_set` | yes (`GetZoneGroupState`) | yes |
 | `StatusLight` | `status_light` | DeviceProperties | `speaker.status_light` | yes (`GetLEDState`) | yes (fetched after every DeviceProperties event) |
 | `ButtonLock` | `button_lock` | DeviceProperties | `speaker.button_lock` | yes (`GetButtonLockState`) | yes (fetched after every DeviceProperties event) |
 | `MicEnabled` | `mic_enabled` | DeviceProperties | `speaker.mic_enabled` | **no** | yes |

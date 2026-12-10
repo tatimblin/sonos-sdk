@@ -910,6 +910,19 @@ impl PropertyHandle<SoftwareVersion> {
     }
 }
 
+impl PropertyHandle<BondedSet> {
+    /// Fetch the bonded set from the zone group topology + update cache (sync)
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<BondedSet, SdkError> {
+        fetch_with_context(&self.context)?.ok_or_else(|| {
+            SdkError::FetchFailed(format!(
+                "Speaker {} is not a member in the topology response",
+                self.context.speaker_id.as_str()
+            ))
+        })
+    }
+}
+
 impl PropertyHandle<Balance> {
     /// Fetch the left and right channel volumes + update cache (sync)
     ///
@@ -1053,9 +1066,9 @@ use sonos_api::services::{
     },
 };
 use sonos_state::{
-    Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
-    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater,
-    Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
+    GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel,
+    IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position, QueuePosition, RoomName,
     SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
     SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
@@ -1629,6 +1642,27 @@ impl FetchableWithContext for SoftwareVersion {
     }
 }
 
+impl FetchableWithContext for BondedSet {
+    type Operation = GetZoneGroupStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        get_zone_group_state()
+    }
+
+    fn from_response_with_context(
+        response: GetZoneGroupStateResponse,
+        speaker_id: &SpeakerId,
+    ) -> Option<Self> {
+        parse_zone_groups(&response, speaker_id)?
+            .iter()
+            .flat_map(|group| &group.members)
+            .find(|member| member.uuid == speaker_id.as_str())
+            .map(|member| {
+                BondedSet::from_channel_maps(&member.ht_sat_chan_map_set, &member.channel_map_set)
+            })
+    }
+}
+
 // ============================================================================
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
@@ -1688,6 +1722,9 @@ pub type RoomNameHandle = PropertyHandle<RoomName>;
 
 /// Handle for the firmware version, which changes after a firmware update
 pub type SoftwareVersionHandle = PropertyHandle<SoftwareVersion>;
+
+/// Handle for the bonded set (stereo pair, home theater) a speaker belongs to
+pub type BondedSetHandle = PropertyHandle<BondedSet>;
 
 /// Handle for the status light (fetched after every DeviceProperties event)
 pub type StatusLightHandle = PropertyHandle<StatusLight>;
@@ -3143,6 +3180,43 @@ mod tests {
         );
         assert_eq!(version("RINCON_SAT"), None);
         assert_eq!(version("RINCON_OLD"), None);
+    }
+
+    /// Basement's live topology (a Playbar with two Sonos One surrounds) plus
+    /// a stereo pair whose right speaker is an invisible member.
+    #[test]
+    fn test_bonded_set_fetch_reads_this_speakers_channel_map() {
+        use sonos_state::{BondKind, ChannelRole};
+
+        let response = GetZoneGroupStateResponse {
+            zone_group_state: r#"<ZoneGroupState><ZoneGroups>
+                <ZoneGroup Coordinator="RINCON_5CAAFDAE58BD01400" ID="RINCON_5CAAFDAE58BD01400:1">
+                    <ZoneGroupMember UUID="RINCON_5CAAFDAE58BD01400" Location="http://192.168.5.89:1400/xml/device_description.xml" ZoneName="Basement" HTSatChanMapSet="RINCON_5CAAFDAE58BD01400:LF,RF;RINCON_7828CA128F0001400:LR;RINCON_7828CAFB9D9C01400:RR">
+                        <Satellite UUID="RINCON_7828CAFB9D9C01400" Location="http://192.168.5.14:1400/xml/device_description.xml" ZoneName="Basement" HTSatChanMapSet="RINCON_5CAAFDAE58BD01400:LF,RF;RINCON_7828CAFB9D9C01400:RR" Invisible="1"/>
+                    </ZoneGroupMember>
+                </ZoneGroup>
+                <ZoneGroup Coordinator="RINCON_L" ID="RINCON_L:1">
+                    <ZoneGroupMember UUID="RINCON_L" Location="http://192.168.1.20:1400/xml/device_description.xml" ZoneName="Den" ChannelMapSet="RINCON_L:LF,LF;RINCON_R:RF,RF"/>
+                    <ZoneGroupMember UUID="RINCON_R" Location="http://192.168.1.21:1400/xml/device_description.xml" ZoneName="Den" Invisible="1" ChannelMapSet="RINCON_L:LF,LF;RINCON_R:RF,RF"/>
+                    <ZoneGroupMember UUID="RINCON_ROAM" Location="http://192.168.1.22:1400/xml/device_description.xml" ZoneName="Office"/>
+                </ZoneGroup>
+            </ZoneGroups></ZoneGroupState>"#
+                .to_string(),
+        };
+        let set =
+            |id: &str| BondedSet::from_response_with_context(response.clone(), &SpeakerId::new(id));
+
+        let basement = set("RINCON_5CAAFDAE58BD01400").unwrap();
+        assert_eq!(basement.kind, BondKind::HomeTheater);
+        assert_eq!(basement.members.len(), 3);
+        let right = set("RINCON_R").unwrap();
+        assert_eq!(right.kind, BondKind::StereoPair);
+        assert_eq!(
+            right.role_of(&SpeakerId::new("RINCON_R")),
+            Some(ChannelRole::Right)
+        );
+        assert_eq!(set("RINCON_ROAM"), Some(BondedSet::standalone()));
+        assert_eq!(set("RINCON_7828CAFB9D9C01400"), None);
     }
 
     #[test]
