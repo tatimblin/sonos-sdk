@@ -17,8 +17,9 @@ use ureq::Agent;
 
 /// Iterator that discovers Sonos devices on the local network.
 ///
-/// The first call to `next()` sends the SSDP M-SEARCH and blocks until no
-/// response has arrived for the timeout. After that, each call fetches one
+/// The first call to `next()` sends the SSDP M-SEARCH and blocks until the
+/// timeout has elapsed since it went out. That is a fixed deadline, so replies
+/// from other UPnP devices cannot stretch it. After that, each call fetches one
 /// device description over HTTP and yields `DeviceEvent::Found` for it, so
 /// devices arrive one description fetch at a time rather than all at the end.
 /// Responses are deduplicated by location and non-Sonos devices are skipped.

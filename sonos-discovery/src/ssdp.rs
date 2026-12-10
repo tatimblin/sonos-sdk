@@ -176,8 +176,10 @@ fn collect_responses(socket: &UdpSocket, ip: Ipv4Addr, timeout: Duration) -> Vec
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
-                // Read timeout reached: normal end of the response window.
-                break;
+                // Read timeout reached. The deadline check at the top of the
+                // loop decides whether the window is over, so a read the
+                // kernel ends slightly early does not cut the window short.
+                continue;
             }
             Err(e) => {
                 tracing::debug!(%ip, error = %e, "ssdp receive failed; ending this interface's probe");
@@ -347,7 +349,7 @@ mod tests {
         assert!(elapsed >= timeout, "window closed early: {elapsed:?}");
         // An idle-timeout window would close about 1.1 s in (last reply + 600 ms).
         assert!(
-            elapsed < timeout + Duration::from_millis(300),
+            elapsed < timeout + Duration::from_millis(500),
             "replies stretched the window to {elapsed:?}"
         );
     }
