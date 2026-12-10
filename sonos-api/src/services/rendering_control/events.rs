@@ -41,7 +41,7 @@ struct RenderingControlInstance {
     #[serde(rename = "Mute", default)]
     pub mutes: Vec<ChannelValueAttribute>,
 
-    // Bass/Treble/Loudness/Balance are per-channel state variables in UPnP RCS.
+    // Bass/Treble/Loudness are per-channel state variables in UPnP RCS.
     // Devices such as stereo pairs and home theater setups emit one element per
     // channel, so these must be collections: modelling them as a single value
     // made the whole event fail to deserialize with "duplicate field".
@@ -53,9 +53,6 @@ struct RenderingControlInstance {
 
     #[serde(rename = "Loudness", default)]
     pub loudness: Vec<ChannelValueAttribute>,
-
-    #[serde(rename = "Balance", default)]
-    pub balance: Vec<ChannelValueAttribute>,
 
     // Home theater settings (see `EqType`). The event names for the two
     // on/off switches are `SubEnabled`/`SurroundEnabled`, while their `EQType`
@@ -144,11 +141,6 @@ impl RenderingControlEvent {
         Self::master_value(&self.property.last_change.instance.loudness)
     }
 
-    /// Get master balance
-    pub fn balance(&self) -> Option<String> {
-        Self::master_value(&self.property.last_change.instance.balance)
-    }
-
     /// Get other channels as a map of all non-standard channels
     pub fn other_channels(&self) -> HashMap<String, String> {
         let mut channels = HashMap::new();
@@ -235,7 +227,6 @@ impl RenderingControlEvent {
             bass: self.bass(),
             treble: self.treble(),
             loudness: self.loudness(),
-            balance: self.balance(),
             other_channels: self.other_channels(),
             home_theater: self.home_theater(),
         }
@@ -280,7 +271,6 @@ mod tests {
                         bass: vec![master("0")],
                         treble: vec![master("0")],
                         loudness: vec![master("true")],
-                        balance: vec![master("0")],
                         ..Default::default()
                     },
                 },
@@ -486,7 +476,6 @@ mod tests {
                         bass: vec![master("5")],
                         treble: vec![master("-3")],
                         loudness: vec![master("1")],
-                        balance: vec![],
                         ..Default::default()
                     },
                 },

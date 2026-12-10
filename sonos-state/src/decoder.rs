@@ -17,10 +17,10 @@ use std::net::IpAddr;
 use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
-    AudioDelay, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership, GroupMute,
-    GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode, PlayMode,
-    PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, Treble, Volume,
+    AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
+    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
+    PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, Treble, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -68,6 +68,7 @@ pub enum PropertyChange {
     Bass(Bass),
     Treble(Treble),
     Loudness(Loudness),
+    Balance(Balance),
     SubEnabled(SubEnabled),
     SubLevel(SubLevel),
     SurroundEnabled(SurroundEnabled),
@@ -115,6 +116,7 @@ impl PropertyChange {
             PropertyChange::Bass(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Treble(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Loudness(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::Balance(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SubEnabled(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SubLevel(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SurroundEnabled(v) => store.set(speaker_id, *v, stamp),
@@ -183,6 +185,7 @@ impl PropertyChange {
             PropertyChange::Bass(_) => Bass::KEY,
             PropertyChange::Treble(_) => Treble::KEY,
             PropertyChange::Loudness(_) => Loudness::KEY,
+            PropertyChange::Balance(_) => Balance::KEY,
             PropertyChange::SubEnabled(_) => SubEnabled::KEY,
             PropertyChange::SubLevel(_) => SubLevel::KEY,
             PropertyChange::SurroundEnabled(_) => SurroundEnabled::KEY,
@@ -216,6 +219,7 @@ impl PropertyChange {
             PropertyChange::Bass(_) => Bass::SCOPE,
             PropertyChange::Treble(_) => Treble::SCOPE,
             PropertyChange::Loudness(_) => Loudness::SCOPE,
+            PropertyChange::Balance(_) => Balance::SCOPE,
             PropertyChange::SubEnabled(_) => SubEnabled::SCOPE,
             PropertyChange::SubLevel(_) => SubLevel::SCOPE,
             PropertyChange::SurroundEnabled(_) => SurroundEnabled::SCOPE,
@@ -249,6 +253,7 @@ impl PropertyChange {
             PropertyChange::Bass(_) => Bass::SERVICE,
             PropertyChange::Treble(_) => Treble::SERVICE,
             PropertyChange::Loudness(_) => Loudness::SERVICE,
+            PropertyChange::Balance(_) => Balance::SERVICE,
             PropertyChange::SubEnabled(_) => SubEnabled::SERVICE,
             PropertyChange::SubLevel(_) => SubLevel::SERVICE,
             PropertyChange::SurroundEnabled(_) => SurroundEnabled::SERVICE,
@@ -333,6 +338,17 @@ fn decode_rendering_control(event: &RenderingControlState) -> Vec<PropertyChange
     if let Some(loudness_str) = &event.loudness {
         let loudness = loudness_str == "1" || loudness_str.eq_ignore_ascii_case("true");
         changes.push(PropertyChange::Loudness(Loudness(loudness)));
+    }
+
+    // Balance: Sonos sends LF and RF together in every volume NOTIFY. A lone
+    // side can't be paired with the other, so it is skipped.
+    if let (Some(lf), Some(rf)) = (&event.lf_volume, &event.rf_volume) {
+        match (lf.trim().parse::<u8>(), rf.trim().parse::<u8>()) {
+            (Ok(left), Ok(right)) => {
+                changes.push(PropertyChange::Balance(Balance::new(left, right)));
+            }
+            _ => tracing::debug!("skipping Balance update: unparseable LF {lf:?} / RF {rf:?}"),
+        }
     }
 
     decode_home_theater(&event.home_theater, &mut changes);
@@ -1114,6 +1130,33 @@ mod tests {
         } else {
             panic!("Expected Mute change");
         }
+    }
+
+    #[test]
+    fn test_decode_rendering_control_balance_from_lf_rf() {
+        let mut event = RenderingControlState::default();
+        event.lf_volume = Some("0".to_string());
+        event.rf_volume = Some("100".to_string());
+
+        let changes = decode_rendering_control(&event);
+
+        assert!(matches!(
+            changes[..],
+            [PropertyChange::Balance(Balance {
+                left: 0,
+                right: 100
+            })]
+        ));
+    }
+
+    #[test]
+    fn test_decode_rendering_control_skips_balance_without_both_sides() {
+        let mut event = RenderingControlState::default();
+        event.lf_volume = Some("98".to_string());
+        assert!(decode_rendering_control(&event).is_empty());
+
+        event.rf_volume = Some("loud".to_string());
+        assert!(decode_rendering_control(&event).is_empty());
     }
 
     #[test]

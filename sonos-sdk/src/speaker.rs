@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use sonos_api::SonosClient;
 use sonos_state::{
-    Bass, CrossfadeMode, Loudness, Mute, PlaybackState, SatelliteRole, SleepTimer, SpeakerId,
-    StateManager, Treble, Volume,
+    Balance, Bass, CrossfadeMode, Loudness, Mute, PlaybackState, SatelliteRole, SleepTimer,
+    SpeakerId, StateManager, Treble, Volume,
 };
 
 use crate::Group;
@@ -77,11 +77,12 @@ impl SeekTarget {
 pub use sonos_state::PlayMode;
 
 use crate::property::{
-    AudioDelayHandle, BassHandle, BatteryHandle, CrossfadeModeHandle, CurrentTrackHandle,
-    DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle, MusicSurroundLevelHandle, MuteHandle,
-    NightModeHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
-    SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
-    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TrebleHandle, VolumeHandle,
+    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
+    CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle,
+    MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
+    PositionHandle, PropertyHandle, SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle,
+    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
+    SurroundModeHandle, TrebleHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -144,6 +145,8 @@ pub struct Speaker {
     pub treble: TrebleHandle,
     /// Loudness compensation setting
     pub loudness: LoudnessHandle,
+    /// Left/right balance, the LF and RF channel volumes (Master untouched)
+    pub balance: BalanceHandle,
 
     // ========================================================================
     // Home theater settings (RenderingControl GetEQ/SetEQ)
@@ -229,6 +232,7 @@ impl Speaker {
             bass: PropertyHandle::new(Arc::clone(&context)),
             treble: PropertyHandle::new(Arc::clone(&context)),
             loudness: PropertyHandle::new(Arc::clone(&context)),
+            balance: PropertyHandle::new(Arc::clone(&context)),
             // Home theater settings
             sub_enabled: PropertyHandle::new(Arc::clone(&context)),
             sub_level: PropertyHandle::new(Arc::clone(&context)),
@@ -749,6 +753,13 @@ impl Speaker {
     pub fn set_loudness(&self, enabled: bool) -> Result<(), SdkError> {
         self.loudness.set(Loudness(enabled))
     }
+
+    /// Set the balance slider: -100 fully left, 0 centred, 100 fully right
+    ///
+    /// Equivalent to `speaker.balance.set(Balance::from_position(position))`.
+    pub fn set_balance(&self, position: i8) -> Result<(), SdkError> {
+        self.balance.set(Balance::from_position(position))
+    }
 }
 
 #[cfg(test)]
@@ -877,6 +888,7 @@ mod tests {
         assert_void(speaker.set_bass(0));
         assert_void(speaker.set_treble(0));
         assert_void(speaker.set_loudness(true));
+        assert_void(speaker.set_balance(0));
 
         // Group convenience methods
         let group = create_test_group_for_speaker(speaker);

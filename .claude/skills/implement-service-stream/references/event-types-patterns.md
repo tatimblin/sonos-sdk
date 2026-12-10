@@ -122,7 +122,6 @@ pub struct RenderingControlState {
     pub bass: Option<String>,                 // -10 to +10
     pub treble: Option<String>,               // -10 to +10
     pub loudness: Option<String>,             // Boolean as string
-    pub balance: Option<String>,              // -100 to +100
     pub other_channels: std::collections::HashMap<String, String>,
 }
 ```

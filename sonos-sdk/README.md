@@ -198,6 +198,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `bass` | `Bass` (i8) | Bass EQ (-10 to +10) |
 | `treble` | `Treble` (i8) | Treble EQ (-10 to +10) |
 | `loudness` | `Loudness` (bool) | Loudness compensation |
+| `balance` | `Balance` (`left`, `right`: u8) | Left/right channel volumes, 100/100 when centred; `.position()` gives -100..=100 |
 
 ### Playback (AVTransport)
 | Property | Type | Description |
@@ -290,6 +291,7 @@ speaker.set_mute(false)?;
 speaker.set_bass(2)?;
 speaker.set_treble(-1)?;
 speaker.set_loudness(true)?;
+speaker.set_balance(0)?; // -100 fully left .. 100 fully right
 ```
 
 Writes update the state cache optimistically once the SOAP call succeeds, so

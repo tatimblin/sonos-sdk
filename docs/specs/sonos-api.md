@@ -779,7 +779,7 @@ pub struct RenderingControlEvent {
 // Provides accessors for:
 // - master_volume(), lf_volume(), rf_volume()
 // - master_mute(), lf_mute(), rf_mute()
-// - bass(), treble(), loudness(), balance()
+// - bass(), treble(), loudness()
 // - other_channels()
 ```
 
@@ -1216,6 +1216,10 @@ There are no spans. The natural structure, if `execute_enhanced` is instrumented
 **Policy**: Semantic versioning. Breaking changes require major version bump.
 
 **Current deprecations**: none.
+
+**0.15**: `RenderingControlState::balance` and `RenderingControlEvent::balance()` are gone.
+They read a `<Balance>` element that no Sonos device sends. Balance is the `LF`/`RF` channel
+volumes, `lf_volume` and `rf_volume`, which `poll()` now fills as well.
 
 ### 13.3 Version
 

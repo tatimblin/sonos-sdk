@@ -208,6 +208,7 @@ pub struct Speaker {
     pub bass: BassHandle,
     pub treble: TrebleHandle,
     pub loudness: LoudnessHandle,
+    pub balance: BalanceHandle,               // LF/RF volumes; concrete fetch()/set()
 
     // AVTransport
     pub playback_state: PlaybackStateHandle,
@@ -292,6 +293,11 @@ Rust forbids two generic impl blocks defining the same method and those properti
 `FetchableWithContext` rather than `Fetchable`. Both read `GetZoneGroupState` and pick this
 speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
 is a speaker with no battery.
+
+`Balance` gets a concrete `fetch()` and `set()` too: it spans two SOAP calls, `GetVolume` or
+`SetVolume` on the `LF` channel and then the `RF` channel, which neither `Fetchable` nor
+`Settable` can express. It is not in the refresh table, so it has no `watch_or_fetch()`;
+the first RenderingControl NOTIFY after `watch()` carries it.
 
 `GroupVolumeChangeable` has no `fetch()` at all (explained at `src/property/handles.rs`):
 the value only ever arrives on an event.
@@ -644,7 +650,7 @@ the matching read looks.
 The commands that write the cache are `play`/`pause`/`stop`,
 `set_volume`, `set_relative_volume` (which writes the device's
 *returned* volume rather than the requested delta), `set_mute`, `set_bass`,
-`set_treble`, `set_loudness`, and the group equivalents
+`set_treble`, `set_loudness`, `set_balance`, and the group equivalents
 `Group::set_volume` (`src/group.rs`), `set_relative_volume` and `set_mute`.
 
 `set_volume`, `set_mute`, `set_bass`, `set_treble`, `set_loudness` and the group
@@ -1065,6 +1071,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
 | `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
+| `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |

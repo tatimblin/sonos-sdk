@@ -53,6 +53,7 @@
 //! - `playback_state` - Current playback state (Playing/Paused/Stopped/Transitioning)
 //! - `mute` - Mute state
 //! - `bass`, `treble`, `loudness` - EQ settings
+//! - `balance` - Left/right balance (the LF and RF channel volumes)
 //! - `sub_enabled`, `sub_level`, `surround_enabled`, `surround_level`,
 //!   `music_surround_level`, `surround_mode`, `night_mode`,
 //!   `speech_enhancement`, `audio_delay` - Home theater settings
@@ -124,7 +125,7 @@ pub mod sonos_discovery {
 
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{
-    AudioDelay, Bass, Battery, ChangeEvent, ChangeIterator, ChangeSource, ChargingState,
+    AudioDelay, Balance, Bass, Battery, ChangeEvent, ChangeIterator, ChangeSource, ChargingState,
     CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness,
     MusicSurroundLevel, Mute, NightMode, PlaybackSource, PlaybackState, PropertyChange,
     RawVariable, SatelliteRole, SleepTimer, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,

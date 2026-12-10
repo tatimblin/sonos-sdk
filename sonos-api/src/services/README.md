@@ -455,7 +455,7 @@ Use serde for type-safe XML deserialization:
 
 ### Channel-Based Fields
 
-Bass, Treble, Loudness, Balance, Volume and Mute are per-channel state variables in UPnP RCS.
+Bass, Treble, Loudness, Volume and Mute are per-channel state variables in UPnP RCS.
 Stereo pairs and home theater setups emit one element per channel, so each must be a collection
 — modelling one as a single value makes the whole event fail to deserialize with "duplicate
 field". `rendering_control::events::ChannelValueAttribute` carries the `val` and `channel`

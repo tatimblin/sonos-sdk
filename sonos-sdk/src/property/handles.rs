@@ -47,6 +47,14 @@ impl SpeakerContext {
             api_client,
         })
     }
+
+    /// The speaker's IP as the latest topology reports it, else the one it
+    /// was created with.
+    fn current_ip(&self) -> IpAddr {
+        self.state_manager
+            .get_speaker_ip(&self.speaker_id)
+            .unwrap_or(self.speaker_ip)
+    }
 }
 
 /// Whether this is the first failed event subscription in the process.
@@ -739,12 +747,7 @@ impl<P: Fetchable> PropertyHandle<P> {
                 P::SERVICE,
             )
         } else {
-            let current_ip = self
-                .context
-                .state_manager
-                .get_speaker_ip(&self.context.speaker_id)
-                .unwrap_or(self.context.speaker_ip);
-            (self.context.speaker_id.clone(), current_ip)
+            (self.context.speaker_id.clone(), self.context.current_ip())
         };
 
         // Stamped *before* the request, not after. The device's answer describes
@@ -872,6 +875,51 @@ impl PropertyHandle<Battery> {
     }
 }
 
+impl PropertyHandle<Balance> {
+    /// Fetch the left and right channel volumes + update cache (sync)
+    ///
+    /// Two `GetVolume` calls, one for `LF` and one for `RF`.
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<Balance, SdkError> {
+        let ip = self.context.current_ip().to_string();
+        // Stamped before the requests — see `Fetchable::fetch`.
+        let observed_at = Instant::now();
+        let channel_volume = |channel: &str| -> Result<u8, SdkError> {
+            let operation = rendering_control::get_volume_operation(channel.to_string())
+                .build()
+                .map_err(|e| build_error("GetVolume", e))?;
+            let response = self.context.api_client.execute_enhanced(&ip, operation)?;
+            Ok(response.current_volume)
+        };
+        let balance = Balance::new(channel_volume("LF")?, channel_volume("RF")?);
+
+        self.context.state_manager.set_property_stamped(
+            &self.context.speaker_id,
+            balance,
+            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
+        );
+        Ok(balance)
+    }
+
+    /// Write the left and right channel volumes + update cache (sync)
+    ///
+    /// Two `SetVolume` calls, `LF` then `RF`; Master volume is untouched. If
+    /// the second call fails the first has already been applied, and the cache
+    /// is left alone: the device's next event reports what it holds. Use
+    /// [`Balance::from_position`] to set the app's slider position.
+    pub fn set(&self, value: Balance) -> Result<(), SdkError> {
+        let ip = self.context.current_ip().to_string();
+        for (channel, volume) in [("LF", value.left), ("RF", value.right)] {
+            let operation = rendering_control::set_volume(channel.to_string(), volume).build()?;
+            self.context.api_client.execute_enhanced(&ip, operation)?;
+        }
+        self.context
+            .state_manager
+            .set_property(&self.context.speaker_id, value);
+        Ok(())
+    }
+}
+
 // ============================================================================
 // Type aliases for common property handles
 // ============================================================================
@@ -899,10 +947,10 @@ use sonos_api::services::{
     },
 };
 use sonos_state::{
-    AudioDelay, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership, GroupMute,
-    GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode, PlayMode,
-    PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, Treble, Volume,
+    AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
+    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
+    PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, Treble, Volume,
 };
 
 // ============================================================================
@@ -1346,6 +1394,9 @@ pub type TrebleHandle = PropertyHandle<Treble>;
 
 /// Handle for loudness compensation setting
 pub type LoudnessHandle = PropertyHandle<Loudness>;
+
+/// Handle for left/right balance (the LF and RF channel volumes)
+pub type BalanceHandle = PropertyHandle<Balance>;
 
 /// Handle for current playback position
 pub type PositionHandle = PropertyHandle<Position>;
@@ -2424,6 +2475,27 @@ mod tests {
             sonos_state::PropertyChange::PlayMode(PlayMode::Shuffle)
         ));
         assert_eq!(wh.value(), Some(PlayMode::Shuffle));
+    }
+
+    #[test]
+    fn test_balance_is_watchable() {
+        let state_manager = create_test_state_manager();
+        let speaker_id = SpeakerId::new("RINCON_TEST123");
+        let handle: BalanceHandle =
+            PropertyHandle::new(create_test_context(Arc::clone(&state_manager)));
+
+        let wh = handle.watch().unwrap();
+        let iter = state_manager.iter();
+        state_manager.set_property(&speaker_id, Balance::new(0, 100));
+
+        let event = iter
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .expect("a watched balance write must emit");
+        assert!(matches!(
+            event.change,
+            sonos_state::PropertyChange::Balance(b) if b == Balance::new(0, 100)
+        ));
+        assert_eq!(wh.value(), Some(Balance::new(0, 100)));
     }
 
     #[test]
