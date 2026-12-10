@@ -73,6 +73,10 @@ speaker.seek(SeekTarget::Delta("-0:00:10".into()))?;
 speaker.set_play_mode(PlayMode::Shuffle)?;
 speaker.set_play_mode(PlayMode::RepeatAll)?;
 speaker.set_play_mode(PlayMode::Normal)?;
+
+// Read it back (the group coordinator's mode)
+let mode = speaker.play_mode.fetch()?;
+println!("Play mode: {mode}");
 ```
 
 ## Crossfade
@@ -84,9 +88,9 @@ speaker.set_crossfade_mode(true)?;
 // Disable crossfade
 speaker.set_crossfade_mode(false)?;
 
-// Check current state
-let crossfade = speaker.get_crossfade_mode()?;
-println!("Crossfade: {}", crossfade.crossfade_mode);
+// Check current state (the group coordinator's setting)
+let crossfade = speaker.crossfade_mode.fetch()?;
+println!("Crossfade: {}", crossfade.is_enabled());
 ```
 
 ## Set transport URI
