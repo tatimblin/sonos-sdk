@@ -1149,9 +1149,11 @@ use sonos_api::services::{
     rendering_control::{
         self, EqType, GetBassOperation, GetBassResponse, GetEQOperation, GetEQResponse,
         GetLoudnessOperation, GetLoudnessResponse, GetMuteOperation, GetMuteResponse,
-        GetOutputFixedOperation, GetOutputFixedResponse, GetTrebleOperation, GetTrebleResponse,
+        GetOutputFixedOperation, GetOutputFixedResponse, GetRoomCalibrationStatusOperation,
+        GetRoomCalibrationStatusResponse, GetTrebleOperation, GetTrebleResponse,
         GetVolumeOperation, GetVolumeResponse, SetBassOperation, SetEQOperation,
-        SetLoudnessOperation, SetMuteOperation, SetTrebleOperation, SetVolumeOperation,
+        SetLoudnessOperation, SetMuteOperation, SetRoomCalibrationStatusOperation,
+        SetTrebleOperation, SetVolumeOperation,
     },
     zone_group_topology::{
         self, GetZoneGroupStateOperation, GetZoneGroupStateResponse, ZoneGroupInfo,
@@ -1165,7 +1167,8 @@ use sonos_state::{
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
     SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeechEnhanceEnabled,
     SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    SurroundMode, TransportActions, TransportStatus, Treble, Trueplay, TrueplayAvailable,
+    ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1306,6 +1309,32 @@ impl Fetchable for OutputFixed {
 
     fn from_response(response: GetOutputFixedResponse) -> Self {
         OutputFixed::new(response.current_fixed)
+    }
+}
+
+impl Fetchable for Trueplay {
+    type Operation = GetRoomCalibrationStatusOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        rendering_control::get_room_calibration_status_operation()
+            .build()
+            .map_err(|e| build_error("GetRoomCalibrationStatus", e))
+    }
+
+    fn from_response(response: GetRoomCalibrationStatusResponse) -> Self {
+        Trueplay::new(response.room_calibration_enabled)
+    }
+}
+
+impl Fetchable for TrueplayAvailable {
+    type Operation = GetRoomCalibrationStatusOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Trueplay::build_operation()
+    }
+
+    fn from_response(response: GetRoomCalibrationStatusResponse) -> Self {
+        TrueplayAvailable::new(response.room_calibration_available)
     }
 }
 
@@ -1539,6 +1568,14 @@ impl Settable for Loudness {
 
     fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
         Ok(rendering_control::set_loudness("Master".to_string(), self.0).build()?)
+    }
+}
+
+impl Settable for Trueplay {
+    type Operation = SetRoomCalibrationStatusOperation;
+
+    fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Ok(rendering_control::set_room_calibration_status(self.0).build()?)
     }
 }
 
@@ -1858,6 +1895,12 @@ pub type LoudnessHandle = PropertyHandle<Loudness>;
 
 /// Handle for whether the line-out is fixed (volume changes ignored). Read-only
 pub type OutputFixedHandle = PropertyHandle<OutputFixed>;
+
+/// Handle for whether the speaker applies its Trueplay tuning
+pub type TrueplayHandle = PropertyHandle<Trueplay>;
+
+/// Handle for whether the speaker holds a Trueplay calibration. Read-only
+pub type TrueplayAvailableHandle = PropertyHandle<TrueplayAvailable>;
 
 /// Handle for left/right balance (the LF and RF channel volumes)
 pub type BalanceHandle = PropertyHandle<Balance>;
@@ -3208,6 +3251,8 @@ mod tests {
         assert_fetchable::<Treble>();
         assert_fetchable::<Loudness>();
         assert_fetchable::<OutputFixed>();
+        assert_fetchable::<Trueplay>();
+        assert_fetchable::<TrueplayAvailable>();
         assert_fetchable::<StatusLight>();
         assert_fetchable::<ButtonLock>();
         assert_fetchable::<IrRepeater>();
@@ -3388,6 +3433,7 @@ mod tests {
         assert_settable::<Bass>();
         assert_settable::<Treble>();
         assert_settable::<Loudness>();
+        assert_settable::<Trueplay>();
         assert_settable::<StatusLight>();
         assert_settable::<ButtonLock>();
         assert_settable::<SubEnabled>();

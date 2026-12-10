@@ -225,6 +225,8 @@ pub struct Speaker {
     pub loudness: LoudnessHandle,
     pub balance: BalanceHandle,               // LF/RF volumes; concrete fetch()/set()
     pub output_fixed: OutputFixedHandle,      // read-only: no set()
+    pub trueplay: TrueplayHandle,             // SonarEnabled; set() switches it
+    pub trueplay_available: TrueplayAvailableHandle, // read-only: no set()
 
     // AVTransport
     pub playback_state: PlaybackStateHandle,
@@ -1234,6 +1236,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `BondedSet`, `BondKind`, `BondedMember`, `ChannelRole` | The stereo pair or home theater a speaker belongs to, each member's channels and its role (`HTSatChanMapSet`, `ChannelMapSet`). A satellite's `ChannelRole` converts to and from the `SatelliteRole` that `Speaker::satellites()` reports (`satellite_role()`, `From<SatelliteRole>`), and both parse the map with one parser |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
+| `Trueplay`, `TrueplayAvailable` | Whether Trueplay room calibration is applied, and whether the speaker has one |
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |
 | `MicEnabled` | Whether the microphone is on (read-only, event-only) |
 | `OpticalConnected`, `IrRepeater` | A home-theater speaker's optical input and IR repeater mode (HTControl) |

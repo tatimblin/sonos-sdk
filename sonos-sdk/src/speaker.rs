@@ -85,7 +85,7 @@ use crate::property::{
     SoftwareVersionHandle, SpeakerContext, SpeechEnhanceEnabledHandle, SpeechEnhancementHandle,
     StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
     SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TransportStatusHandle,
-    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    TrebleHandle, TrueplayAvailableHandle, TrueplayHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -177,6 +177,12 @@ pub struct Speaker {
     /// Whether the line-out is fixed: the speaker then ignores volume changes
     /// and leaves volume to the amplifier it feeds. Read-only
     pub output_fixed: OutputFixedHandle,
+    /// Whether the speaker applies its Trueplay (room calibration) tuning. A
+    /// speaker with no calibration (`trueplay_available` false) has none to apply
+    pub trueplay: TrueplayHandle,
+    /// Whether the speaker holds a Trueplay calibration. Read-only: a
+    /// calibration is made in the Sonos app
+    pub trueplay_available: TrueplayAvailableHandle,
 
     // ========================================================================
     // Home theater settings (RenderingControl GetEQ/SetEQ)
@@ -372,6 +378,8 @@ impl Speaker {
             loudness: PropertyHandle::new(Arc::clone(&context)),
             balance: PropertyHandle::new(Arc::clone(&context)),
             output_fixed: PropertyHandle::new(Arc::clone(&context)),
+            trueplay: PropertyHandle::new(Arc::clone(&context)),
+            trueplay_available: PropertyHandle::new(Arc::clone(&context)),
             // Home theater settings
             sub_enabled: PropertyHandle::new(Arc::clone(&context)),
             sub_level: PropertyHandle::new(Arc::clone(&context)),

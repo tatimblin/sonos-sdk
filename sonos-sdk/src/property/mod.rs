@@ -27,5 +27,6 @@ pub use handles::{
     SoftwareUpdateHandle, SoftwareVersionHandle, SpeechEnhanceEnabledHandle,
     SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
     SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
-    TransportStatusHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    TransportStatusHandle, TrebleHandle, TrueplayAvailableHandle, TrueplayHandle,
+    ValidPlayModesHandle, VolumeHandle,
 };

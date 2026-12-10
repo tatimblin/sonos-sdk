@@ -69,6 +69,16 @@ pub struct RenderingControlState {
     /// feeds. Only line-out devices (Connect, Port) can turn it on.
     pub output_fixed: Option<String>,
 
+    /// Whether the speaker applies its Trueplay tuning (`"1"`) or not
+    /// (`"0"`). `SonarEnabled` in events, `RoomCalibrationEnabled` in
+    /// GetRoomCalibrationStatus.
+    pub sonar_enabled: Option<String>,
+
+    /// Whether the speaker holds a Trueplay calibration (`"1"`) or not
+    /// (`"0"`). `SonarCalibrationAvailable` in events,
+    /// `RoomCalibrationAvailable` in GetRoomCalibrationStatus.
+    pub sonar_calibration_available: Option<String>,
+
     /// Additional channel configurations (can be extended)
     pub other_channels: HashMap<String, String>,
 
@@ -124,8 +134,8 @@ pub struct HomeTheaterState {
 /// Poll a speaker for complete RenderingControl state.
 ///
 /// Calls GetVolume for Master (required), then GetMute, GetBass, GetTreble,
-/// GetLoudness, GetOutputFixed and GetVolume for LF and RF (optional — fall
-/// back to None on failure).
+/// GetLoudness, GetOutputFixed, GetRoomCalibrationStatus and GetVolume for LF
+/// and RF (optional — fall back to None on failure).
 pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlState> {
     let volume = client.execute_enhanced(
         ip,
@@ -146,6 +156,11 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlSta
     );
     let output_fixed =
         crate::services::poll_optional(client, ip, super::get_output_fixed_operation().build());
+    let calibration = crate::services::poll_optional(
+        client,
+        ip,
+        super::get_room_calibration_status_operation().build(),
+    );
     let channel_volume = |channel: &str| {
         crate::services::poll_optional(
             client,
@@ -162,6 +177,17 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<RenderingControlSta
         treble: treble.map(|t| t.current_treble.to_string()),
         loudness: loudness.map(|l| if l.current_loudness { "1" } else { "0" }.to_string()),
         output_fixed: output_fixed.map(|f| if f.current_fixed { "1" } else { "0" }.to_string()),
+        sonar_enabled: calibration
+            .as_ref()
+            .map(|c| if c.room_calibration_enabled { "1" } else { "0" }.to_string()),
+        sonar_calibration_available: calibration.map(|c| {
+            if c.room_calibration_available {
+                "1"
+            } else {
+                "0"
+            }
+            .to_string()
+        }),
         lf_volume: channel_volume("LF"),
         rf_volume: channel_volume("RF"),
         lf_mute: None,

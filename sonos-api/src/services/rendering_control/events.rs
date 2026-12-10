@@ -58,6 +58,14 @@ struct RenderingControlInstance {
     #[serde(rename = "OutputFixed", default)]
     pub output_fixed: Vec<ChannelValueAttribute>,
 
+    // Trueplay. Both are sent with no channel attribute, together, in the
+    // first NOTIFY and whenever Trueplay is switched.
+    #[serde(rename = "SonarEnabled", default)]
+    pub sonar_enabled: Vec<ChannelValueAttribute>,
+
+    #[serde(rename = "SonarCalibrationAvailable", default)]
+    pub sonar_calibration_available: Vec<ChannelValueAttribute>,
+
     // Home theater settings (see `EqType`). The event names for the two
     // on/off switches are `SubEnabled`/`SurroundEnabled`, while their `EQType`
     // drops the `d`; both spellings are accepted.
@@ -156,6 +164,22 @@ impl RenderingControlEvent {
         Self::master_value(&self.property.last_change.instance.output_fixed)
     }
 
+    /// Get whether the speaker applies its Trueplay tuning (`"1"`)
+    pub fn sonar_enabled(&self) -> Option<String> {
+        Self::master_value(&self.property.last_change.instance.sonar_enabled)
+    }
+
+    /// Get whether the speaker holds a Trueplay calibration (`"1"`)
+    pub fn sonar_calibration_available(&self) -> Option<String> {
+        Self::master_value(
+            &self
+                .property
+                .last_change
+                .instance
+                .sonar_calibration_available,
+        )
+    }
+
     /// Get other channels as a map of all non-standard channels
     pub fn other_channels(&self) -> HashMap<String, String> {
         let mut channels = HashMap::new();
@@ -245,6 +269,8 @@ impl RenderingControlEvent {
             treble: self.treble(),
             loudness: self.loudness(),
             output_fixed: self.output_fixed(),
+            sonar_enabled: self.sonar_enabled(),
+            sonar_calibration_available: self.sonar_calibration_available(),
             other_channels: self.other_channels(),
             home_theater: self.home_theater(),
         }
@@ -473,6 +499,27 @@ mod tests {
 
         let state = RenderingControlEvent::from_xml(xml).unwrap().into_state();
         assert_eq!(state.output_fixed, Some("1".to_string()));
+    }
+
+    /// The Trueplay pair as the Basement Playbar sent it when Trueplay was
+    /// switched off: the home theater block, then both Sonar variables.
+    #[test]
+    fn test_trueplay_parses() {
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/RCS/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;AudioDelayLeftRear val="1"/&gt;
+                        &lt;SonarEnabled val="0"/&gt;
+                        &lt;SonarCalibrationAvailable val="1"/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = RenderingControlEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(state.sonar_enabled, Some("0".to_string()));
+        assert_eq!(state.sonar_calibration_available, Some("1".to_string()));
     }
 
     #[test]

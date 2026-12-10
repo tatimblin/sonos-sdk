@@ -55,6 +55,8 @@
 //! - `bass`, `treble`, `loudness` - EQ settings
 //! - `balance` - Left/right balance (the LF and RF channel volumes)
 //! - `output_fixed` - Whether the line-out is fixed (volume changes ignored)
+//! - `trueplay`, `trueplay_available` - Whether Trueplay room calibration is on,
+//!   and whether the speaker has a calibration
 //! - `sub_enabled`, `sub_level`, `surround_enabled`, `surround_level`,
 //!   `music_surround_level`, `surround_mode`, `night_mode`,
 //!   `speech_enhancement` (level 0-4), `speech_enhance_enabled`,
@@ -168,8 +170,8 @@ pub use sonos_state::{
     PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
     SatelliteRole, SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeakerId,
     SpeechEnhanceEnabled, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, UpdateItem,
-    ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
+    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, Trueplay,
+    TrueplayAvailable, UpdateItem, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

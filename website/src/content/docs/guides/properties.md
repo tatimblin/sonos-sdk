@@ -16,6 +16,8 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `loudness` | `Loudness(bool)` | `.is_enabled() -> bool` |
 | `balance` | `Balance` | `.left`, `.right` (0-100 each), `.position() -> i8`, −100 (left) to +100 (right) |
 | `output_fixed` | `OutputFixed(bool)` | `.is_fixed() -> bool`; read-only |
+| `trueplay` | `Trueplay(bool)` | `.is_enabled() -> bool` |
+| `trueplay_available` | `TrueplayAvailable(bool)` | `.is_available() -> bool`; read-only |
 | `playback_state` | `PlaybackState` | `Playing`, `Paused`, `Stopped`, `Transitioning`; plus `.is_playing()`, `.is_paused()`, `.is_stopped()` |
 | `position` | `Position` | `.position_ms`, `.duration_ms`, `.progress() -> f64` |
 | `current_track` | `CurrentTrack` | `.title`, `.artist`, `.album`, `.album_art_uri`, `.uri` — each `Option<String>`; `.duration_ms: Option<u64>` (`None` for streams, Spotify Connect, TV, line-in); plus `.display() -> String` and `.album_art_url(ip) -> Option<String>` |

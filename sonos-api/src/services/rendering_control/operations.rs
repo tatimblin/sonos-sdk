@@ -11,6 +11,8 @@
 //! - `get_treble` / `set_treble` - Get/set treble level (-10 to +10)
 //! - `get_loudness` / `set_loudness` - Get/set loudness compensation
 //! - `get_output_fixed` - Whether the line-out is fixed (volume changes ignored)
+//! - `get_room_calibration_status` / `set_room_calibration_status` - Get whether
+//!   Trueplay is on and calibrated / turn it on or off
 //! - `get_eq` / `set_eq` - Get/set a home theater setting ([`EqType`]): sub and
 //!   surround levels, night mode, speech enhancement, audio delay
 
@@ -445,6 +447,79 @@ pub fn get_output_fixed_operation() -> crate::operation::OperationBuilder<GetOut
 impl Validate for GetOutputFixedOperationRequest {}
 
 pub use get_output_fixed_operation as get_output_fixed;
+
+// =============================================================================
+// GET / SET ROOM CALIBRATION STATUS (Trueplay)
+// =============================================================================
+
+// Manual implementation for bool "0"/"1" parsing (same reason as GetMute).
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct GetRoomCalibrationStatusOperationRequest {
+    pub instance_id: u32,
+}
+
+#[derive(serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct GetRoomCalibrationStatusResponse {
+    /// `true` while the speaker applies its Trueplay tuning
+    /// (`SonarEnabled` in events).
+    pub room_calibration_enabled: bool,
+    /// `true` when the speaker holds a Trueplay calibration
+    /// (`SonarCalibrationAvailable` in events).
+    pub room_calibration_available: bool,
+}
+
+pub struct GetRoomCalibrationStatusOperation;
+
+impl crate::operation::UPnPOperation for GetRoomCalibrationStatusOperation {
+    type Request = GetRoomCalibrationStatusOperationRequest;
+    type Response = GetRoomCalibrationStatusResponse;
+
+    const SERVICE: crate::service::Service = crate::service::Service::RenderingControl;
+    const ACTION: &'static str = "GetRoomCalibrationStatus";
+
+    fn build_payload(request: &Self::Request) -> Result<String, crate::operation::ValidationError> {
+        request.validate(crate::operation::ValidationLevel::Basic)?;
+        Ok(format!("<InstanceID>{}</InstanceID>", request.instance_id))
+    }
+
+    fn parse_response(xml: &str) -> Result<Self::Response, crate::error::ApiError> {
+        Ok(GetRoomCalibrationStatusResponse {
+            room_calibration_enabled: parse_sonos_bool(xml, "RoomCalibrationEnabled"),
+            room_calibration_available: parse_sonos_bool(xml, "RoomCalibrationAvailable"),
+        })
+    }
+}
+
+pub fn get_room_calibration_status_operation(
+) -> crate::operation::OperationBuilder<GetRoomCalibrationStatusOperation> {
+    let request = GetRoomCalibrationStatusOperationRequest { instance_id: 0 };
+    crate::operation::OperationBuilder::new(request)
+}
+
+impl Validate for GetRoomCalibrationStatusOperationRequest {}
+
+pub use get_room_calibration_status_operation as get_room_calibration_status;
+
+define_upnp_operation! {
+    operation: SetRoomCalibrationStatusOperation,
+    action: "SetRoomCalibrationStatus",
+    service: RenderingControl,
+    request: {
+        room_calibration_enabled: bool,
+    },
+    response: (),
+    payload: |req| {
+        format!(
+            "<InstanceID>{}</InstanceID><RoomCalibrationEnabled>{}</RoomCalibrationEnabled>",
+            req.instance_id, if req.room_calibration_enabled { "1" } else { "0" }
+        )
+    },
+    parse: |_xml| Ok(()),
+}
+
+impl Validate for SetRoomCalibrationStatusOperationRequest {}
+
+pub use set_room_calibration_status_operation as set_room_calibration_status;
 
 // =============================================================================
 // GET / SET EQ (home theater settings)
@@ -1135,6 +1210,45 @@ mod tests {
         };
         assert!(fixed("1"));
         assert!(!fixed("0"));
+    }
+
+    /// The response shape a Playbar with Trueplay on, and a Roam with no
+    /// calibration, answered live.
+    #[test]
+    fn test_get_room_calibration_status_parse_response() {
+        let status = |enabled: &str, available: &str| {
+            let xml = format!(
+                "<u:GetRoomCalibrationStatusResponse><RoomCalibrationEnabled>{enabled}</RoomCalibrationEnabled><RoomCalibrationAvailable>{available}</RoomCalibrationAvailable></u:GetRoomCalibrationStatusResponse>"
+            );
+            let r = GetRoomCalibrationStatusOperation::parse_response(&xml).unwrap();
+            (r.room_calibration_enabled, r.room_calibration_available)
+        };
+        assert_eq!(status("1", "1"), (true, true));
+        assert_eq!(status("0", "1"), (false, true));
+        assert_eq!(status("0", "0"), (false, false));
+    }
+
+    #[test]
+    fn test_room_calibration_status_payloads() {
+        let get = get_room_calibration_status_operation().build().unwrap();
+        assert_eq!(
+            GetRoomCalibrationStatusOperation::build_payload(get.request()).unwrap(),
+            "<InstanceID>0</InstanceID>"
+        );
+        let set = |enabled| {
+            let op = set_room_calibration_status_operation(enabled)
+                .build()
+                .unwrap();
+            SetRoomCalibrationStatusOperation::build_payload(op.request()).unwrap()
+        };
+        assert_eq!(
+            set(true),
+            "<InstanceID>0</InstanceID><RoomCalibrationEnabled>1</RoomCalibrationEnabled>"
+        );
+        assert_eq!(
+            set(false),
+            "<InstanceID>0</InstanceID><RoomCalibrationEnabled>0</RoomCalibrationEnabled>"
+        );
     }
 
     #[test]
