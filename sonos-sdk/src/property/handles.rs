@@ -257,8 +257,9 @@ fn mode_reader(
 /// - `Coordinator`: PerCoordinator service — the state layer's
 ///   `CoordinatorWatch` leases the subscription of the speaker's coordinator,
 ///   follows it when the topology changes, and holds the speaker's own
-///   watched-set entry. Shared with the handle's mode reader, which asks it
-///   where the subscription is now.
+///   watched-set entry. A group handle's watch follows the group's
+///   coordinator instead, and holds that coordinator's entry. Shared with the
+///   handle's mode reader, which asks it where the subscription is now.
 ///
 /// Fields are never read — they exist solely for their Drop behavior.
 #[allow(dead_code)]
@@ -1833,6 +1834,25 @@ impl GroupContext {
             api_client,
         })
     }
+
+    /// The group's coordinator now and its IP, or the one this context was
+    /// made with when the store does not know the group.
+    fn current_coordinator(&self) -> (SpeakerId, IpAddr) {
+        self.state_manager
+            .get_group(&self.group_id)
+            .and_then(|group| {
+                let ip = self.state_manager.get_speaker_ip(&group.coordinator_id)?;
+                Some((group.coordinator_id, ip))
+            })
+            .unwrap_or_else(|| (self.coordinator_id.clone(), self.coordinator_ip))
+    }
+
+    /// Whether the store knows the topology but no longer has this group:
+    /// its id was dissolved by a regroup, so nothing will write its values.
+    fn is_gone(&self) -> bool {
+        self.state_manager.group_count() > 0
+            && self.state_manager.get_group(&self.group_id).is_none()
+    }
 }
 
 /// Generic property handle for group-scoped properties
@@ -1871,7 +1891,26 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
     /// Like [`PropertyHandle::watch`], this does no network I/O and does not
     /// wait for a value: the handle reads `None` until the first update lands.
     /// Use [`Self::watch_or_fetch`] to seed it.
+    ///
+    /// The watch follows the group, not the speaker that coordinated it when
+    /// this handle was made: when coordination moves to another member (a
+    /// delegation, or the coordinator leaving a group that carries on under
+    /// the same id), the subscription and the `ChangeEvent`s move to the new
+    /// coordinator.
+    ///
+    /// # Errors
+    ///
+    /// [`SdkError::InvalidOperation`] when the group no longer exists: a
+    /// regroup dissolved its id, so nothing would ever update it. Take a new
+    /// [`Group`](crate::Group) from [`SonosSystem`](crate::SonosSystem).
     pub fn watch(&self) -> Result<WatchHandle<P>, SdkError> {
+        if self.context.is_gone() {
+            return Err(SdkError::InvalidOperation(format!(
+                "group {} no longer exists; get a new Group from the system",
+                self.context.group_id
+            )));
+        }
+
         // Trigger lazy event manager init if needed
         if self.context.state_manager.event_manager().is_none() {
             if let Some(init) = self.context.state_manager.event_init() {
@@ -1889,19 +1928,25 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
             }
         }
 
-        let (mode, cleanup) = if let Some(em) = self.context.state_manager.event_manager() {
-            match em.acquire_watch(
-                &self.context.coordinator_id,
+        let (coordinator_id, coordinator_ip) = self.context.current_coordinator();
+        let (mode, cleanup) = if self.context.state_manager.event_manager().is_some() {
+            // The state layer moves the lease, and the coordinator's watched
+            // pair, whenever the topology names another coordinator.
+            match self.context.state_manager.acquire_group_watch(
+                &self.context.group_id,
+                (&coordinator_id, coordinator_ip),
                 P::KEY,
-                self.context.coordinator_ip,
                 P::SERVICE,
             ) {
-                Ok(guard) => (WatchMode::Events, WatchCleanup::Guard(guard)),
+                Ok(watch) => (
+                    WatchMode::Events,
+                    WatchCleanup::Coordinator(Arc::new(watch)),
+                ),
                 Err(e) => {
                     if first_subscribe_failure() {
                         tracing::warn!(
                             group = %self.context.group_id,
-                            coordinator = %self.context.coordinator_id,
+                            coordinator = %coordinator_id,
                             service = ?P::SERVICE,
                             property = P::KEY,
                             error = %e,
@@ -1910,7 +1955,7 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     } else {
                         tracing::debug!(
                             group = %self.context.group_id,
-                            coordinator = %self.context.coordinator_id,
+                            coordinator = %coordinator_id,
                             service = ?P::SERVICE,
                             property = P::KEY,
                             error = %e,
@@ -1919,12 +1964,12 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     }
                     self.context
                         .state_manager
-                        .register_watch(&self.context.coordinator_id, P::KEY);
+                        .register_watch(&coordinator_id, P::KEY);
                     (
                         WatchMode::Polling,
                         WatchCleanup::CacheOnly(CacheOnlyGuard {
                             state_manager: Arc::clone(&self.context.state_manager),
-                            speaker_id: self.context.coordinator_id.clone(),
+                            speaker_id: coordinator_id.clone(),
                             property_key: P::KEY,
                         }),
                     )
@@ -1933,12 +1978,12 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
         } else {
             self.context
                 .state_manager
-                .register_watch(&self.context.coordinator_id, P::KEY);
+                .register_watch(&coordinator_id, P::KEY);
             (
                 WatchMode::CacheOnly,
                 WatchCleanup::CacheOnly(CacheOnlyGuard {
                     state_manager: Arc::clone(&self.context.state_manager),
-                    speaker_id: self.context.coordinator_id.clone(),
+                    speaker_id: coordinator_id.clone(),
                     property_key: P::KEY,
                 }),
             )
@@ -1952,20 +1997,36 @@ impl<P: SonosProperty> GroupPropertyHandle<P> {
                     .state_manager
                     .get_group_property::<P>(&context.group_id)
             }),
-            mode: {
-                let ip = self.context.coordinator_ip;
-                mode_reader(mode, &self.context.state_manager, move || ip, P::SERVICE)
+            mode: match &cleanup {
+                WatchCleanup::Coordinator(watch) => {
+                    let watch = Arc::clone(watch);
+                    mode_reader(
+                        mode,
+                        &self.context.state_manager,
+                        move || watch.target().1,
+                        P::SERVICE,
+                    )
+                }
+                _ => mode_reader(
+                    mode,
+                    &self.context.state_manager,
+                    move || coordinator_ip,
+                    P::SERVICE,
+                ),
             },
             _cleanup: cleanup,
         })
     }
 
     /// Check if this group property is currently being watched
+    ///
+    /// Asks about the group's coordinator now, where its events are emitted.
     #[must_use = "returns whether the property is being watched"]
     pub fn is_watched(&self) -> bool {
+        let (coordinator_id, _) = self.context.current_coordinator();
         self.context
             .state_manager
-            .is_watched(&self.context.coordinator_id, P::KEY)
+            .is_watched(&coordinator_id, P::KEY)
     }
 
     /// Get the group ID this handle is associated with
@@ -1999,7 +2060,7 @@ pub trait GroupSettable: SonosProperty {
 }
 
 impl<P: GroupSettable> GroupPropertyHandle<P> {
-    /// Write a new value through the group coordinator + update group cache (sync)
+    /// Write a new value through the group's coordinator now + update group cache (sync)
     ///
     /// Same contract as [`PropertyHandle::set`]: the cache is updated only on
     /// success, and watchers see a [`ChangeSource::LocalAction`] event.
@@ -2014,7 +2075,7 @@ impl<P: GroupSettable> GroupPropertyHandle<P> {
         let operation = value.build_set_operation()?;
         self.context
             .api_client
-            .execute_enhanced(&self.context.coordinator_ip.to_string(), operation)
+            .execute_enhanced(&self.context.current_coordinator().1.to_string(), operation)
             .map_err(SdkError::ApiError)?;
         self.context
             .state_manager
@@ -2044,7 +2105,7 @@ impl<P: GroupFetchable> GroupPropertyHandle<P> {
         Ok(wh)
     }
 
-    /// Fetch fresh value from coordinator + update group cache (sync)
+    /// Fetch fresh value from the group's coordinator now + update group cache (sync)
     #[must_use = "returns the fetched value from the device"]
     pub fn fetch(&self) -> Result<P, SdkError> {
         let operation = P::build_operation()?;
@@ -2055,7 +2116,7 @@ impl<P: GroupFetchable> GroupPropertyHandle<P> {
         let response = self
             .context
             .api_client
-            .execute_enhanced(&self.context.coordinator_ip.to_string(), operation)
+            .execute_enhanced(&self.context.current_coordinator().1.to_string(), operation)
             .map_err(SdkError::ApiError)?;
 
         let property_value = P::from_response(response);
@@ -2779,6 +2840,84 @@ mod tests {
 
         state_manager.set_group_property(&group_id, GroupVolume::new(21));
         assert_eq!(wh.value(), Some(GroupVolume::new(21)));
+    }
+
+    /// A handle whose group a regroup dissolved would watch a group nothing
+    /// writes any more, so `watch()` says so instead of reading `None` forever.
+    #[test]
+    fn test_group_watch_refuses_a_group_that_is_gone() {
+        let state_manager = create_test_state_manager();
+        let handle: GroupVolumeHandle =
+            GroupPropertyHandle::new(create_test_group_context(Arc::clone(&state_manager)));
+        assert!(
+            handle.watch().is_ok(),
+            "no topology yet: nothing is known gone"
+        );
+
+        let speaker = SpeakerId::new("RINCON_TEST123");
+        state_manager.initialize(sonos_state::Topology {
+            speakers: vec![],
+            groups: vec![sonos_state::GroupInfo::new(
+                GroupId::new("RINCON_TEST123:2"),
+                speaker.clone(),
+                vec![speaker],
+            )],
+        });
+
+        assert!(matches!(
+            handle.watch(),
+            Err(SdkError::InvalidOperation(message)) if message.contains("RINCON_TEST123:1")
+        ));
+
+        let current = GroupContext::new(
+            GroupId::new("RINCON_TEST123:2"),
+            SpeakerId::new("RINCON_TEST123"),
+            "192.168.1.100".parse().unwrap(),
+            Arc::clone(&state_manager),
+            SonosClient::new(),
+        );
+        let current: GroupVolumeHandle = GroupPropertyHandle::new(current);
+        assert!(
+            current.watch().is_ok(),
+            "a group the loaded topology has is not gone"
+        );
+    }
+
+    /// A handle made before coordination moved acts on the coordinator the
+    /// store names now, not the one in its snapshot.
+    #[test]
+    fn test_group_handle_follows_the_store_coordinator() {
+        let state_manager = create_test_state_manager();
+        let old = SpeakerId::new("RINCON_TEST123");
+        let new = SpeakerId::new("RINCON_TEST456");
+        let new_ip: IpAddr = "192.168.1.101".parse().unwrap();
+        state_manager
+            .add_devices(vec![Device {
+                id: new.as_str().to_string(),
+                name: "Second Speaker".to_string(),
+                room_name: "Second Room".to_string(),
+                ip_address: new_ip.to_string(),
+                port: 1400,
+                model_name: "Sonos One".to_string(),
+            }])
+            .unwrap();
+        let context = create_test_group_context(Arc::clone(&state_manager));
+        state_manager.initialize(sonos_state::Topology {
+            speakers: vec![],
+            groups: vec![sonos_state::GroupInfo::new(
+                GroupId::new("RINCON_TEST123:1"),
+                new.clone(),
+                vec![new.clone(), old.clone()],
+            )],
+        });
+
+        assert_eq!(context.current_coordinator(), (new.clone(), new_ip));
+
+        let handle: GroupVolumeHandle = GroupPropertyHandle::new(context);
+        let _watch = handle.watch().unwrap();
+        assert!(state_manager.is_watched(&new, GroupVolume::KEY));
+        assert!(!state_manager.is_watched(&old, GroupVolume::KEY));
+        assert!(handle.is_watched());
     }
 
     #[test]

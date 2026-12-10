@@ -631,6 +631,9 @@ speaker.volume.watch()                     src/property/handles.rs
         |            -> CoordinatorWatch: a WatchGuard on the speaker's coordinator
         |               now, moved to the new coordinator after each topology
         |               change (new lease taken before the old one is released)
+        |     yes, group handle   -> StateManager::acquire_group_watch(..)
+        |            -> CoordinatorWatch on the group id's coordinator, moved
+        |               when the topology names another coordinator for it
         |     no  -> StateManager::register_watch(..) -> CacheOnlyGuard
         |
         +-- build the read closure, capturing Arc<SpeakerContext>
@@ -885,9 +888,9 @@ pub fn value(&self) -> Option<P> { (self.read)() }
 
 | Variant | When | What drop does |
 |---------|------|----------------|
-| `Guard(WatchGuard)` | Event manager present, property of a speaker-owned service (or a group handle's property) | Stops the pair emitting at once if no other watcher holds it, then releases one `(ip, service)` ref count; a 50 ms grace period starts at zero |
+| `Guard(WatchGuard)` | Event manager present, property of a speaker-owned service | Stops the pair emitting at once if no other watcher holds it, then releases one `(ip, service)` ref count; a 50 ms grace period starts at zero |
 | `CacheOnly(CacheOnlyGuard)` | No event manager, or the subscription could not be acquired | Releases one hold on `(speaker_id, property_key)` in the watched set |
-| `Coordinator(Arc<CoordinatorWatch>)` | Event manager present, property of a `PerCoordinator` service | Releases the speaker's own watched-set entry and the lease on whichever coordinator's subscription the watch holds *now* (it follows regroups) |
+| `Coordinator(Arc<CoordinatorWatch>)` | Event manager present, property of a `PerCoordinator` service, or any group handle's property | Releases the watched-set entry it holds (the speaker's own, or a group's coordinator's) and the lease on whichever coordinator's subscription the watch holds *now* (it follows regroups) |
 
 #### Trade-offs
 
@@ -963,8 +966,21 @@ The move needs a topology event, so each such watch also holds the `ZoneGroupTop
 subscription of its own speaker (shared by that speaker's watches); it emits no `group_membership` events unless that is
 watched. On joining, the speaker's watchers are told the coordinator's values once the
 topology event or the coordinator's fetch brings them, after the `x-rincon:` values of the
-speaker's own join NOTIFY. Group handles (`GroupPropertyHandle`) keep the coordinator their
-`Group` snapshot names and do not move.
+speaker's own join NOTIFY.
+
+Group handles (`GroupPropertyHandle`) follow their group id the same way: `watch()` calls
+`StateManager::acquire_group_watch()`, whose `CoordinatorWatch` leases the subscription of
+the group's coordinator now and holds that coordinator's `(id, key)` pair, where group
+`ChangeEvent`s are emitted. When coordination moves to another member under the same group id
+(a delegation, or the coordinator leaving a group that carries on), the state layer moves both.
+`fetch()`, `set()` and `is_watched()` also ask the store for the group's coordinator now,
+falling back to the one the handle was made with when the store does not know the group. The
+rest of `Group` (`coordinator_id`, `member_ids`, `coordinator()`, `set_volume()`, ...)
+is a snapshot. A group id is dissolved when its speakers join another group; `watch()` on a
+handle whose group id the store no longer has (and the store knows some topology) returns
+`SdkError::InvalidOperation`, saying to take a new `Group`, instead of a handle that would
+read `None` forever. Before this, a group watch kept the coordinator its `Group` snapshot
+named and did not move.
 
 ### 4.6 Feature: Disk-cached discovery
 

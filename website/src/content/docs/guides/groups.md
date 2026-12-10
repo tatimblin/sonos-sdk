@@ -164,6 +164,13 @@ snapshot of `id`, `coordinator_id`, and `member_ids` as they stood when it was
 built. Re-read `sonos.groups()` or `speaker.group()` after a join or leave to
 see the new topology.
 
+The group's own properties (`volume`, `mute`, `volume_changeable`) follow the
+group rather than that snapshot: when coordination moves to another member,
+a group watch moves with it, and `fetch()` and `set()` go to the new
+coordinator. A speaker that joins another group dissolves its own group, so
+`watch()` on a handle for that group returns an error telling you to take a
+new `Group`.
+
 ## Home theater satellites
 
 Surrounds and subs bonded to a soundbar (or a sub bonded to any speaker) are
