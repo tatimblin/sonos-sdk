@@ -3,6 +3,7 @@
 //! This module provides a background thread that consumes events from the
 //! SonosEventManager and applies them to the StateStore.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -14,6 +15,7 @@ use sonos_events::{EnrichedEvent, EventData, EventSource};
 use sonos_api::{Service, ServiceScope};
 
 use crate::decoder::{decode_event, decode_topology_event, PropertyChange, TopologyChanges};
+use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{GroupMembership, Position, Property, Scope};
@@ -29,6 +31,8 @@ use crate::state::{
 /// - Decodes them into typed property changes
 /// - Applies changes to the StateStore
 /// - Emits ChangeEvents for watched properties
+/// - Emits each changed raw NOTIFY variable for speakers with diagnostics
+///   watched (see [`emit_diagnostics`])
 /// - Asks for a fresh copy of watched values that events do not carry when an
 ///   event makes them stale (see [`refresh_targets`])
 /// - Records whether each subscription is being delivered by polling (see
@@ -91,6 +95,7 @@ fn run_event_loop<I>(
     I: Iterator<Item = EnrichedEvent>,
 {
     let mut panic_count: u64 = 0;
+    let mut last_raw = LastRaw::default();
 
     for event in events {
         record_delivery(polled, &event);
@@ -106,6 +111,7 @@ fn run_event_loop<I>(
         //    `PropertyChange` is applied under its own lock acquisition), and
         //    the next topology or service event overwrites it wholesale.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            emit_diagnostics(&event, &mut last_raw, watched, fanout, ip_to_speaker);
             let stale = handle_event(&event, store, watched, fanout, ip_to_speaker);
             if let Some(refresh) = refresh.get() {
                 for (speaker_id, key) in stale {
@@ -147,6 +153,48 @@ pub(crate) fn record_delivery(polled: &RwLock<PolledSubscriptions>, event: &Enri
         EventSource::PollingDetection { .. } => polled.write().insert(pair),
         EventSource::UPnPNotification { .. } => polled.write().remove(&pair),
     };
+}
+
+/// The last value of each raw variable per speaker, kept only while
+/// diagnostics are watched on it. Keyed by service, variable and channel.
+type LastRaw = HashMap<SpeakerId, HashMap<(Service, String, Option<String>), String>>;
+
+/// Emit every variable in `event`'s NOTIFY body whose value differs from the
+/// last one seen, as a [`PropertyChange::Diagnostic`] from the speaker that sent
+/// it, if diagnostics are watched on that speaker.
+///
+/// The body is parsed only then, so diagnostics cost nothing when nobody asked.
+/// This runs before the coordinator gate: a group member's own NOTIFYs are
+/// reported as it sent them. Polls carry no body, so they report nothing.
+fn emit_diagnostics(
+    event: &EnrichedEvent,
+    last_raw: &mut LastRaw,
+    watched: &RwLock<WatchCounts>,
+    fanout: &EventFanout,
+    ip_to_speaker: &RwLock<HashMap<IpAddr, SpeakerId>>,
+) {
+    let Some(body) = &event.notify_body else {
+        return;
+    };
+    let Some(speaker_id) = ip_to_speaker.read().get(&event.speaker_ip).cloned() else {
+        return;
+    };
+    if !is_pair_watched(&watched.read(), &speaker_id, RawVariable::KEY) {
+        // Forget it, so a later watch reports the speaker's values afresh.
+        last_raw.remove(&speaker_id);
+        return;
+    }
+    let stamp = WriteStamp::observed_at(ChangeSource::Event, event.observed_at);
+    let seen = last_raw.entry(speaker_id.clone()).or_default();
+    for raw in raw_variables(event.service, body) {
+        let key = (raw.service, raw.variable.clone(), raw.channel.clone());
+        if seen.get(&key) == Some(&raw.value) {
+            continue;
+        }
+        seen.insert(key, raw.value.clone());
+        let change = PropertyChange::Diagnostic(raw);
+        fanout.send(ChangeEvent::new(speaker_id.clone(), change, stamp));
+    }
 }
 
 /// Process a single event: resolve identity, gate on coordinator, decode, apply.
@@ -2110,5 +2158,99 @@ mod tests {
             vec![],
             "the member's volume is its own, not the coordinator's"
         );
+    }
+
+    // ========================================================================
+    // Diagnostics: raw NOTIFY variables
+    // ========================================================================
+
+    /// A RenderingControl NOTIFY with its body, as the speaker sent it.
+    fn rc_notify(ip: IpAddr, volume: u8, bass: i8) -> EnrichedEvent {
+        let mut event = volume_event(ip, volume, std::time::Instant::now());
+        event.notify_body = Some(format!(
+            r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LastChange>&lt;Event&gt;&lt;InstanceID val=&quot;0&quot;&gt;&lt;Volume channel=&quot;Master&quot; val=&quot;{volume}&quot;/&gt;&lt;Bass val=&quot;{bass}&quot;/&gt;&lt;/InstanceID&gt;&lt;/Event&gt;</LastChange></e:property></e:propertyset>"#
+        ));
+        event
+    }
+
+    /// Every diagnostic line emitted so far.
+    fn diagnostic_lines(iter: &ChangeIterator) -> Vec<String> {
+        iter.try_iter()
+            .filter_map(|event| match event.change {
+                PropertyChange::Diagnostic(raw) => Some(raw.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn run_events(
+        events: Vec<EnrichedEvent>,
+        store: &Arc<RwLock<StateStore>>,
+        watched: &Arc<RwLock<WatchCounts>>,
+        fanout: &EventFanout,
+        ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
+    ) {
+        run_event_loop(
+            events.into_iter(),
+            store,
+            watched,
+            fanout,
+            ip_to_speaker,
+            &OnceLock::new(),
+            &RwLock::new(PolledSubscriptions::new()),
+        );
+    }
+
+    #[test]
+    fn diagnostics_are_silent_unless_watched() {
+        let (store, watched, fanout, iter, ip_to_speaker, _, ip) = one_speaker_worker_fixture();
+        run_events(
+            vec![rc_notify(ip, 25, 0)],
+            &store,
+            &watched,
+            &fanout,
+            &ip_to_speaker,
+        );
+        assert_eq!(diagnostic_lines(&iter), Vec::<String>::new());
+    }
+
+    #[test]
+    fn diagnostics_report_each_variable_until_it_stops_changing() {
+        let (store, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
+        retain_direct_watch(&watched, &id, RawVariable::KEY);
+        let events = vec![
+            rc_notify(ip, 25, 0),
+            rc_notify(ip, 25, 0),
+            rc_notify(ip, 30, 0),
+        ];
+        run_events(events, &store, &watched, &fanout, &ip_to_speaker);
+        assert_eq!(
+            diagnostic_lines(&iter),
+            [
+                "RenderingControl.Volume[Master] 25",
+                "RenderingControl.Bass 0",
+                "RenderingControl.Volume[Master] 30",
+            ]
+        );
+    }
+
+    /// Values seen under an earlier watch are forgotten when it ends, so a new
+    /// one reports the speaker's values again rather than only later changes.
+    #[test]
+    fn a_new_diagnostics_watch_reports_values_afresh() {
+        let (_, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
+        let mut last_raw = LastRaw::default();
+        let mut emit =
+            |event| emit_diagnostics(&event, &mut last_raw, &watched, &fanout, &ip_to_speaker);
+
+        retain_direct_watch(&watched, &id, RawVariable::KEY);
+        emit(rc_notify(ip, 25, 0));
+        assert_eq!(diagnostic_lines(&iter).len(), 2);
+
+        watched.write().clear();
+        emit(rc_notify(ip, 25, 0));
+        retain_direct_watch(&watched, &id, RawVariable::KEY);
+        emit(rc_notify(ip, 25, 0));
+        assert_eq!(diagnostic_lines(&iter).len(), 2);
     }
 }

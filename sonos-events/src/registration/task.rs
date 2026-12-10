@@ -367,6 +367,7 @@ impl Task {
             },
             state,
             observed_at,
+            None,
         );
     }
 
@@ -386,12 +387,19 @@ impl Task {
                 },
                 data,
                 payload.received_at,
+                Some(payload.event_xml),
             ),
             Err(error) => warn!(%ip, ?service, %error, "unparsable NOTIFY dropped"),
         }
     }
 
-    fn send(&self, source: EventSource, data: EventData, observed_at: Instant) {
+    fn send(
+        &self,
+        source: EventSource,
+        data: EventData,
+        observed_at: Instant,
+        notify_body: Option<String>,
+    ) {
         let (ip, service) = self.key;
         if let EventData::ZoneGroupTopology(topology) = &data {
             let _ = self
@@ -399,7 +407,8 @@ impl Task {
                 .worker
                 .send(FromTask::BootSeqs(boot_seqs(topology)));
         }
-        let event = EnrichedEvent::observed_at(self.id, ip, service, source, data, observed_at);
+        let mut event = EnrichedEvent::observed_at(self.id, ip, service, source, data, observed_at);
+        event.notify_body = notify_body;
         // A closed receiver means the consumer is gone; the task ends at its `Close`.
         let _ = self.env.events.send(event);
     }
@@ -593,7 +602,9 @@ mod tests {
         let (poller, _) = counting_poller(Duration::ZERO);
         let mut h = Harness::start(false, poller);
 
-        assert!(polled(&h.next_event().await), "polls while unsubscribed");
+        let poll = h.next_event().await;
+        assert!(polled(&poll), "polls while unsubscribed");
+        assert_eq!(poll.notify_body, None, "a poll has no NOTIFY body");
         h.expect_message(is_bind("uuid:late")).await;
         assert_eq!(
             &speaker.requests()[..3],
@@ -615,6 +626,7 @@ mod tests {
             event.event_source,
             EventSource::UPnPNotification { ref subscription_id } if subscription_id == "uuid:late"
         ));
+        assert_eq!(event.notify_body.as_deref(), Some(VOLUME_NOTIFY));
         // Polling has stopped: nothing more arrives.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(h.events.try_iter().all(|e| !polled(&e)));

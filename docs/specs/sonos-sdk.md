@@ -137,7 +137,7 @@ sonos-sdk/src/
 ├── refresh.rs          # Background refetch of watched values events omit (private mod)
 └── property/           # pub mod property
     ├── mod.rs          # Re-exports every handle type
-    └── handles.rs      # PropertyHandle, GroupPropertyHandle, WatchHandle,
+    └── handles.rs      # PropertyHandle, GroupPropertyHandle, WatchHandle, DiagnosticsHandle,
                         #   Fetchable / GroupFetchable (pub), FetchableWithContext (crate),
                         #   SpeakerContext, GroupContext, type aliases
 ```
@@ -960,6 +960,35 @@ the hook nor the worker changes.
 | One lazily spawned worker thread | Fetch on the event thread | A SOAP round trip on the event path would delay every other event behind it |
 | Worker holds a `Weak<StateManager>`; the hook owns the only `Sender` | Strong references | Dropping the system closes the channel and the thread exits, instead of the thread keeping the manager alive (the §3.1 cycle again) |
 | Failed refetches are logged at `debug` and dropped | Retry | The next jump queues another refetch; a retry loop would hammer an unreachable speaker |
+
+### 4.8 Feature: Diagnostic stream
+
+#### What
+
+`speaker.watch_diagnostics()` returns a `DiagnosticsHandle`. While one lives, every variable
+that speaker's NOTIFYs carry, typed or not, arrives in `system.iter()` as
+`PropertyChange::Diagnostic(RawVariable)` whenever its value changes. `RawVariable` is
+re-exported at the crate root; its `Display` reads `AVTransport.CurrentPlayMode REPEAT_ALL`.
+
+#### Why
+
+A consumer such as `sonos watch --diagnostics` can show what a speaker sends that the SDK does
+not type yet, without the SDK naming each variable.
+
+#### How
+
+The handle is one `direct` hold on the speaker's `(speaker_id, RawVariable::KEY)` pair through
+the same `CacheOnlyGuard` a cache-only watch uses, so holds are counted and the last drop turns
+diagnostics off. sonos-state does the rest (its spec, §4.7): it parses a NOTIFY body only for a
+speaker with the pair held, and emits only changed values.
+
+#### Trade-offs
+
+| Decision | Alternative Considered | Why We Chose This |
+|----------|----------------------|-------------------|
+| Opens no subscription | Subscribe every service the SDK knows | A member's GroupRenderingControl and a satellite's RenderingControl never send a first NOTIFY, which pushes the whole device into polling. Diagnostics report the services the consumer's property watches already hold, which `sonos watch` does |
+| Per-speaker handle | One system-wide switch | Mirrors property watches and the watched-pairs rule; a consumer watching every speaker holds one per speaker |
+| Infallible | `Result` like `watch()` | It only registers a pair; there is nothing to fail |
 
 ---
 

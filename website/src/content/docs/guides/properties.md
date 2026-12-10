@@ -126,6 +126,30 @@ device-pushed NOTIFY (or a poll standing in for one), `ChangeSource::LocalAction
 for a value this process wrote after a successful control call, and
 `ChangeSource::Fetch` for an explicit `fetch()` read.
 
+### Diagnostics: every variable a speaker sends
+
+`speaker.watch_diagnostics()` reports every variable in that speaker's
+NOTIFYs, including the many the SDK does not type, as
+`PropertyChange::Diagnostic`. Each arrives only when its value changes. It is
+off until you ask, and opens no subscription of its own: it covers the services
+your other watches subscribe to. Polled updates carry nothing for it.
+
+```rust
+let _volume = speaker.volume.watch()?;
+let _play_mode = speaker.play_mode.watch()?;
+let _diagnostics = speaker.watch_diagnostics();
+
+for event in sonos.iter() {
+    if let PropertyChange::Diagnostic(raw) = &event.change {
+        // e.g. "AVTransport.CurrentCrossfadeMode 1" or "RenderingControl.Volume[LF] 100"
+        println!("{raw}");
+    }
+}
+```
+
+Values are passed whole: `ZoneGroupState` and track metadata run to kilobytes,
+so shorten them for display.
+
 ### Subscription lifecycle
 
 Subscriptions are reference-counted:

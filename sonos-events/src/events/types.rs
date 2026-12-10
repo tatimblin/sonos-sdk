@@ -49,6 +49,13 @@ pub struct EnrichedEvent {
 
     /// The actual event data
     pub event_data: EventData,
+
+    /// The NOTIFY body as the speaker sent it, `None` for a poll.
+    ///
+    /// Moved here unparsed once `event_data` is built from it, so carrying it
+    /// costs nothing. sonos-state reads every variable out of it only for a
+    /// speaker someone watches diagnostics on.
+    pub notify_body: Option<String>,
 }
 
 impl EnrichedEvent {
@@ -72,6 +79,7 @@ impl EnrichedEvent {
             event_source,
             observed_at,
             event_data,
+            notify_body: None,
         }
     }
 }

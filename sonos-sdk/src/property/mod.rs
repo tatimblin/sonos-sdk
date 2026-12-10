@@ -12,7 +12,7 @@ pub use handles::{Fetchable, PropertyHandle, Settable, SpeakerContext};
 pub use handles::{GroupContext, GroupFetchable, GroupPropertyHandle, GroupSettable};
 
 // Re-export watch handle types
-pub use handles::{WatchHandle, WatchMode};
+pub use handles::{DiagnosticsHandle, WatchHandle, WatchMode};
 
 // Re-export type aliases for all property handles
 pub use handles::{

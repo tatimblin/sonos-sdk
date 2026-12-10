@@ -105,6 +105,10 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [ ] ContentDirectory — browse media libraries
 - [ ] AlarmClock, MusicServices, AudioIn, HTControl, ConnectionManager, SystemProperties, VirtualLineIn
 
+- [x] Diagnostic stream: `Speaker::watch_diagnostics()` reports every evented variable of a
+      subscribed service as `PropertyChange::Diagnostic`, so a service added later is covered
+      once its events reach sonos-state
+
 ### Tier 5: Quality and Testing
 
 - [ ] Add integration tests for polling fallback paths (start/stop lifecycle now has

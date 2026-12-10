@@ -77,11 +77,11 @@ impl SeekTarget {
 pub use sonos_state::PlayMode;
 
 use crate::property::{
-    AudioDelayHandle, BassHandle, CrossfadeModeHandle, CurrentTrackHandle, GroupMembershipHandle,
-    LoudnessHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle,
-    PlaybackStateHandle, PositionHandle, PropertyHandle, SleepTimerHandle, SpeakerContext,
-    SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TrebleHandle, VolumeHandle,
+    AudioDelayHandle, BassHandle, CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle,
+    GroupMembershipHandle, LoudnessHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle,
+    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, SleepTimerHandle,
+    SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
+    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TrebleHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -307,6 +307,45 @@ impl Speaker {
                 }
             })
             .collect()
+    }
+
+    // ========================================================================
+    // Diagnostics
+    // ========================================================================
+
+    /// Report every variable this speaker's NOTIFYs carry, typed or not, for
+    /// as long as the handle lives.
+    ///
+    /// Each arrives in `system.iter()` as a [`PropertyChange::Diagnostic`]
+    /// holding a [`RawVariable`] (`AVTransport.CurrentPlayMode REPEAT_ALL`), and
+    /// only when its value differs from the last one seen. The first NOTIFY
+    /// after the call reports every variable it carries.
+    ///
+    /// It opens no subscription of its own: it reports the NOTIFYs of the
+    /// services some `watch()` already holds on this speaker. A group member's
+    /// AVTransport and GroupRenderingControl watches subscribe on the
+    /// coordinator, so those NOTIFYs are reported on the coordinator. Polls
+    /// report nothing. Values are passed whole, `ZoneGroupState` XML and track
+    /// metadata included.
+    ///
+    /// Off by default: until a handle exists, no NOTIFY body is parsed for it.
+    ///
+    /// # Example
+    ///
+    /// ```rust,ignore
+    /// let _volume = speaker.volume.watch()?;
+    /// let _diagnostics = speaker.watch_diagnostics();
+    /// for event in sonos.iter() {
+    ///     if let PropertyChange::Diagnostic(raw) = &event.change {
+    ///         println!("{} {raw}", event.speaker_id);
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// [`PropertyChange::Diagnostic`]: crate::PropertyChange::Diagnostic
+    /// [`RawVariable`]: crate::RawVariable
+    pub fn watch_diagnostics(&self) -> DiagnosticsHandle {
+        DiagnosticsHandle::new(&self.context)
     }
 
     // ========================================================================
@@ -754,6 +793,26 @@ mod tests {
         let speaker = create_test_speaker();
         let result = speaker.set_treble(-15);
         assert!(matches!(result, Err(SdkError::ValidationFailed(_))));
+    }
+
+    /// Diagnostics are on while any handle lives, and off once the last drops.
+    #[test]
+    fn diagnostics_are_watched_while_a_handle_lives() {
+        let speaker = create_test_speaker();
+        let watched = || {
+            speaker
+                .context
+                .state_manager
+                .is_watched(&speaker.id, sonos_state::RawVariable::KEY)
+        };
+        assert!(!watched());
+
+        let first = speaker.watch_diagnostics();
+        let second = speaker.watch_diagnostics();
+        drop(first);
+        assert!(watched(), "the second handle still holds it");
+        drop(second);
+        assert!(!watched());
     }
 
     /// Compile-time assertion that all action method signatures are correct.
