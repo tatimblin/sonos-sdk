@@ -817,6 +817,34 @@ impl<P: Settable> PropertyHandle<P> {
 // defining the same `fetch()` method, so context-dependent properties get a
 // concrete impl instead.
 
+/// Fetch, pick this speaker's value out of the response, and cache it.
+/// `None` when the response has no value for this speaker.
+fn fetch_with_context<P: FetchableWithContext>(
+    context: &SpeakerContext,
+) -> Result<Option<P>, SdkError> {
+    let operation = P::build_operation()?;
+
+    // Stamped before the request — see `Fetchable::fetch`.
+    let observed_at = Instant::now();
+
+    let response = context
+        .api_client
+        .execute_enhanced(&context.speaker_ip.to_string(), operation)
+        .map_err(SdkError::ApiError)?;
+
+    let property_value = P::from_response_with_context(response, &context.speaker_id);
+
+    if let Some(value) = &property_value {
+        context.state_manager.set_property_stamped(
+            &context.speaker_id,
+            value.clone(),
+            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
+        );
+    }
+
+    Ok(property_value)
+}
+
 impl PropertyHandle<GroupMembership> {
     /// Fetch fresh value from device using speaker context + update cache (sync)
     ///
@@ -824,33 +852,23 @@ impl PropertyHandle<GroupMembership> {
     /// property value from the full topology response.
     #[must_use = "returns the fetched value from the device"]
     pub fn fetch(&self) -> Result<GroupMembership, SdkError> {
-        let operation = <GroupMembership as FetchableWithContext>::build_operation()?;
+        fetch_with_context(&self.context)?.ok_or_else(|| {
+            SdkError::FetchFailed(format!(
+                "Speaker {} not found in topology response",
+                self.context.speaker_id.as_str()
+            ))
+        })
+    }
+}
 
-        // Stamped before the request — see `Fetchable::fetch`.
-        let observed_at = Instant::now();
-
-        let response = self
-            .context
-            .api_client
-            .execute_enhanced(&self.context.speaker_ip.to_string(), operation)
-            .map_err(SdkError::ApiError)?;
-
-        let property_value =
-            GroupMembership::from_response_with_context(response, &self.context.speaker_id)
-                .ok_or_else(|| {
-                    SdkError::FetchFailed(format!(
-                        "Speaker {} not found in topology response",
-                        self.context.speaker_id.as_str()
-                    ))
-                })?;
-
-        self.context.state_manager.set_property_stamped(
-            &self.context.speaker_id,
-            property_value.clone(),
-            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
-        );
-
-        Ok(property_value)
+impl PropertyHandle<Battery> {
+    /// Fetch the battery state from the zone group topology + update cache (sync)
+    ///
+    /// Returns `Ok(None)` for a speaker without a battery (anything but a Roam
+    /// or Move), and for one missing from the topology.
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<Option<Battery>, SdkError> {
+        fetch_with_context(&self.context)
     }
 }
 
@@ -876,10 +894,12 @@ use sonos_api::services::{
         SetBassOperation, SetEQOperation, SetLoudnessOperation, SetMuteOperation,
         SetTrebleOperation, SetVolumeOperation,
     },
-    zone_group_topology::{self, GetZoneGroupStateOperation, GetZoneGroupStateResponse},
+    zone_group_topology::{
+        self, GetZoneGroupStateOperation, GetZoneGroupStateResponse, ZoneGroupInfo,
+    },
 };
 use sonos_state::{
-    AudioDelay, Bass, CrossfadeMode, CurrentTrack, GroupId, GroupMembership, GroupMute,
+    AudioDelay, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership, GroupMute,
     GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode, PlayMode,
     PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
     SurroundLevel, SurroundMode, Treble, Volume,
@@ -1222,32 +1242,43 @@ fn clamp_i8(v: i32) -> i8 {
 // FetchableWithContext implementations
 // ============================================================================
 
+fn get_zone_group_state() -> Result<ComposableOperation<GetZoneGroupStateOperation>, SdkError> {
+    zone_group_topology::get_zone_group_state_operation()
+        .build()
+        .map_err(|e| build_error("GetZoneGroupState", e))
+}
+
+/// Parse a `GetZoneGroupState` response, logging (not failing) a bad one.
+fn parse_zone_groups(
+    response: &GetZoneGroupStateResponse,
+    speaker_id: &SpeakerId,
+) -> Option<Vec<ZoneGroupInfo>> {
+    match zone_group_topology::parse_zone_group_state_xml(&response.zone_group_state) {
+        Ok(groups) => Some(groups),
+        Err(e) => {
+            tracing::debug!(
+                speaker = %speaker_id,
+                error = %e,
+                "could not parse zone group state"
+            );
+            tracing::trace!(xml = %response.zone_group_state, "unparsed zone group state");
+            None
+        }
+    }
+}
+
 impl FetchableWithContext for GroupMembership {
     type Operation = GetZoneGroupStateOperation;
 
     fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
-        zone_group_topology::get_zone_group_state_operation()
-            .build()
-            .map_err(|e| build_error("GetZoneGroupState", e))
+        get_zone_group_state()
     }
 
     fn from_response_with_context(
         response: GetZoneGroupStateResponse,
         speaker_id: &SpeakerId,
     ) -> Option<Self> {
-        let zone_groups =
-            match zone_group_topology::parse_zone_group_state_xml(&response.zone_group_state) {
-                Ok(groups) => groups,
-                Err(e) => {
-                    tracing::debug!(
-                        speaker = %speaker_id,
-                        error = %e,
-                        "could not parse zone group state for group membership"
-                    );
-                    tracing::trace!(xml = %response.zone_group_state, "unparsed zone group state");
-                    return None;
-                }
-            };
+        let zone_groups = parse_zone_groups(&response, speaker_id)?;
 
         for group in &zone_groups {
             let is_member = group.members.iter().any(|m| m.uuid == speaker_id.as_str());
@@ -1261,6 +1292,25 @@ impl FetchableWithContext for GroupMembership {
         }
 
         None
+    }
+}
+
+impl FetchableWithContext for Battery {
+    type Operation = GetZoneGroupStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        get_zone_group_state()
+    }
+
+    fn from_response_with_context(
+        response: GetZoneGroupStateResponse,
+        speaker_id: &SpeakerId,
+    ) -> Option<Self> {
+        parse_zone_groups(&response, speaker_id)?
+            .iter()
+            .flat_map(|group| &group.members)
+            .find(|member| member.uuid == speaker_id.as_str())
+            .and_then(|member| Battery::from_more_info(&member.more_info))
     }
 }
 
@@ -1305,6 +1355,9 @@ pub type CurrentTrackHandle = PropertyHandle<CurrentTrack>;
 
 /// Handle for group membership information
 pub type GroupMembershipHandle = PropertyHandle<GroupMembership>;
+
+/// Handle for battery state (Roam, Move; never set on other speakers)
+pub type BatteryHandle = PropertyHandle<Battery>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;
@@ -1684,7 +1737,7 @@ pub type GroupVolumeChangeableHandle = GroupPropertyHandle<GroupVolumeChangeable
 mod tests {
     use super::*;
     use sonos_discovery::Device;
-    use sonos_state::Property;
+    use sonos_state::{ChargingState, Property};
 
     fn create_test_state_manager() -> Arc<StateManager> {
         let manager = StateManager::new();
@@ -2504,6 +2557,30 @@ mod tests {
             Err(SdkError::ValidationFailed(_))
         ));
         assert_eq!(sub.get(), None);
+    }
+
+    #[test]
+    fn test_battery_fetch_picks_this_speakers_more_info() {
+        let response = GetZoneGroupStateResponse {
+            zone_group_state: r#"<ZoneGroupState><ZoneGroups>
+                <ZoneGroup Coordinator="RINCON_AMP" ID="RINCON_AMP:1">
+                    <ZoneGroupMember UUID="RINCON_AMP" Location="http://192.168.1.10:1400/xml/device_description.xml" ZoneName="Bathroom" MoreInfo="TargetRoomName:Bathroom"/>
+                </ZoneGroup>
+                <ZoneGroup Coordinator="RINCON_ROAM" ID="RINCON_ROAM:1">
+                    <ZoneGroupMember UUID="RINCON_ROAM" Location="http://192.168.1.11:1400/xml/device_description.xml" ZoneName="Office" MoreInfo="RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35"/>
+                </ZoneGroup>
+            </ZoneGroups></ZoneGroupState>"#
+                .to_string(),
+        };
+        let battery =
+            |id: &str| Battery::from_response_with_context(response.clone(), &SpeakerId::new(id));
+
+        assert_eq!(
+            battery("RINCON_ROAM"),
+            Some(Battery::new(99, ChargingState::Charging, Some(35)))
+        );
+        assert_eq!(battery("RINCON_AMP"), None);
+        assert_eq!(battery("RINCON_GONE"), None);
     }
 
     #[test]

@@ -219,11 +219,17 @@ pub struct ZoneGroupMemberInfo {
     pub boot_seq: u32,
     pub network_info: NetworkInfo,
     pub satellites: Vec<SatelliteInfo>,
+    /// The member's raw `MoreInfo` attribute: comma-separated `key:value`
+    /// pairs whose keys depend on the model. A battery speaker (Roam, Move)
+    /// sends `RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35`; a
+    /// Connect:Amp sends `TargetRoomName:<room>`; most speakers send nothing.
+    /// Empty when the attribute is absent.
+    pub more_info: String,
 }
 
 impl ZoneGroupMemberInfo {
     /// A member with an empty software version, a `boot_seq` of 0,
-    /// [`NetworkInfo::default`] and no satellites.
+    /// [`NetworkInfo::default`], no satellites and an empty `more_info`.
     pub fn new(
         uuid: impl Into<String>,
         location: impl Into<String>,
@@ -237,6 +243,7 @@ impl ZoneGroupMemberInfo {
             boot_seq: 0,
             network_info: NetworkInfo::default(),
             satellites: Vec::new(),
+            more_info: String::new(),
         }
     }
 }
@@ -378,6 +385,7 @@ fn convert_zone_groups(zone_group_state: &ZoneGroupState) -> Vec<ZoneGroupInfo> 
                             invisible: sat.invisible.clone().unwrap_or_default(),
                         })
                         .collect(),
+                    more_info: member.more_info.clone().unwrap_or_default(),
                 })
                 .collect(),
         })
@@ -436,6 +444,7 @@ mod tests {
                 behind_wifi_extender: "0".to_string(),
             },
             satellites: Vec::new(),
+            more_info: String::new(),
         };
 
         let zone_group = ZoneGroupInfo {
@@ -581,5 +590,24 @@ mod xml_parsing_tests {
         assert_eq!(groups[0].members.len(), 2);
         assert_eq!(groups[0].members[0].zone_name, "Living Room");
         assert_eq!(groups[0].members[1].zone_name, "Kitchen");
+    }
+
+    #[test]
+    fn test_member_more_info_is_kept() {
+        // As a Roam 2 and a Connect:Amp sent it (firmware 92.0).
+        let xml = r#"<ZoneGroupState><ZoneGroups>
+            <ZoneGroup Coordinator="RINCON_111" ID="RINCON_111:1">
+                <ZoneGroupMember UUID="RINCON_111" Location="http://192.168.1.100:1400/xml/device_description.xml" ZoneName="Office" MoreInfo="RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35"/>
+                <ZoneGroupMember UUID="RINCON_222" Location="http://192.168.1.101:1400/xml/device_description.xml" ZoneName="Kitchen"/>
+            </ZoneGroup>
+        </ZoneGroups></ZoneGroupState>"#;
+
+        let members = &parse_zone_group_state_xml(xml).unwrap()[0].members;
+
+        assert_eq!(
+            members[0].more_info,
+            "RawBattPct:89,BattPct:99,BattChg:CHARGING,BattTmp:35"
+        );
+        assert_eq!(members[1].more_info, "");
     }
 }

@@ -159,8 +159,8 @@ re-exports, so the module layout is free to change without breaking callers.
 `Fetchable` and `GroupFetchable` are deliberately **not** re-exported at the crate root: they
 are the extension points for adding a property to this crate, not part of a consumer's
 vocabulary. They are reachable as `sonos_sdk::property::Fetchable`. `FetchableWithContext` is
-crate-private: its only implementor, `GroupMembership`, gets a concrete `fetch()`, so no caller
-outside the crate can use the trait.
+crate-private: its implementors, `GroupMembership` and `Battery`, each get a concrete
+`fetch()`, so no caller outside the crate can use the trait.
 
 ### 2.3 Key Types
 
@@ -219,6 +219,7 @@ pub struct Speaker {
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
+    pub battery: BatteryHandle,               // Roam/Move only; fetch() -> Result<Option<Battery>>
 
     context: Arc<SpeakerContext>,
 }
@@ -286,9 +287,11 @@ implementation of each verb regardless of property.
 | `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
 | `fetch(&self) -> Result<P, SdkError>` | One SOAP round trip — requires `P: Fetchable` |
 
-`GroupMembership` gets a concrete `fetch()` rather than a generic one, because Rust
-forbids two generic impl blocks defining the same method and that property is
-`FetchableWithContext` rather than `Fetchable`.
+`GroupMembership` and `Battery` get a concrete `fetch()` rather than a generic one, because
+Rust forbids two generic impl blocks defining the same method and those properties are
+`FetchableWithContext` rather than `Fetchable`. Both read `GetZoneGroupState` and pick this
+speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
+is a speaker with no battery.
 
 `GroupVolumeChangeable` has no `fetch()` at all (explained at `src/property/handles.rs`):
 the value only ever arrives on an event.
@@ -1061,6 +1064,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
 | `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer |
+| `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |

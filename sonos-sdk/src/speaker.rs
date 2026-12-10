@@ -77,10 +77,10 @@ impl SeekTarget {
 pub use sonos_state::PlayMode;
 
 use crate::property::{
-    AudioDelayHandle, BassHandle, CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle,
-    GroupMembershipHandle, LoudnessHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle,
-    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, SleepTimerHandle,
-    SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
+    AudioDelayHandle, BassHandle, BatteryHandle, CrossfadeModeHandle, CurrentTrackHandle,
+    DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle, MusicSurroundLevelHandle, MuteHandle,
+    NightModeHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
+    SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle,
     SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TrebleHandle, VolumeHandle,
 };
 
@@ -194,6 +194,10 @@ pub struct Speaker {
     // ========================================================================
     /// Group membership information (group_id, is_coordinator)
     pub group_membership: GroupMembershipHandle,
+    /// Battery level, charging state and temperature. Only a battery speaker
+    /// (Roam, Move) ever has a value; on any other speaker `get()` stays
+    /// `None` and `fetch()` returns `Ok(None)`.
+    pub battery: BatteryHandle,
 
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
@@ -244,6 +248,7 @@ impl Speaker {
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
+            battery: PropertyHandle::new(Arc::clone(&context)),
             // Internal
             context,
         }

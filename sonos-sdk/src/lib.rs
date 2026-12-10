@@ -61,6 +61,8 @@
 //! - `play_mode` - Repeat / shuffle mode
 //! - `crossfade_mode` - Crossfade between tracks
 //! - `sleep_timer` - Sleep timer state (fetched when an event says it changed)
+//! - `group_membership` - Group id and whether this speaker coordinates it
+//! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //!
 //! ## Architecture
 //!
@@ -122,11 +124,11 @@ pub mod sonos_discovery {
 
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{
-    AudioDelay, Bass, ChangeEvent, ChangeIterator, ChangeSource, CrossfadeMode, CurrentTrack,
-    GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute,
-    NightMode, PlaybackSource, PlaybackState, PropertyChange, RawVariable, SatelliteRole,
-    SleepTimer, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, Treble, Volume, WriteOutcome, WriteStamp,
+    AudioDelay, Bass, Battery, ChangeEvent, ChangeIterator, ChangeSource, ChargingState,
+    CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness,
+    MusicSurroundLevel, Mute, NightMode, PlaybackSource, PlaybackState, PropertyChange,
+    RawVariable, SatelliteRole, SleepTimer, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, Treble, Volume, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is
