@@ -120,9 +120,23 @@ Sonos-specific property types with UPnP service metadata:
 | `OutputFixed` (bool) | Speaker | RenderingControl | Line-out fixed: volume changes are ignored |
 | `Trueplay` (bool) | Speaker | RenderingControl | Trueplay room calibration applied (`SonarEnabled`) |
 | `TrueplayAvailable` (bool) | Speaker | RenderingControl | The speaker holds a Trueplay calibration (`SonarCalibrationAvailable`) |
+| `SubEnabled` (bool) | Speaker | RenderingControl | The bonded sub plays (`SubEnabled`; home theater) |
+| `SubLevel` (i8) | Speaker | RenderingControl | Sub level, -15 to +15 (`SubGain`) |
+| `SurroundEnabled` (bool) | Speaker | RenderingControl | The bonded surrounds play |
+| `SurroundLevel` (i8) | Speaker | RenderingControl | Surround level while playing TV, -15 to +15 |
+| `MusicSurroundLevel` (i8) | Speaker | RenderingControl | Surround level while playing music, -15 to +15 |
+| `SurroundMode` | Speaker | RenderingControl | How the surrounds play music: ambient or full |
+| `NightMode` (bool) | Speaker | RenderingControl | Night mode |
+| `SpeechEnhancement` (u8) | Speaker | RenderingControl | Speech enhancement level, 0 (off) to 4 (`DialogLevel`) |
+| `SpeechEnhanceEnabled` (bool) | Speaker | RenderingControl | The separate speech enhancement switch of newer soundbars |
+| `AudioDelay` (u8) | Speaker | RenderingControl | Lip-sync delay, 0 to 5 |
+| `HeightChannelLevel` (i8) | Speaker | RenderingControl | Height (Atmos) channel level, -10 to +10 |
 | `PlaybackState` | Speaker | AVTransport | Playing/Paused/Stopped/Transitioning |
 | `Position` | Speaker | AVTransport | Track position and duration, in milliseconds |
 | `CurrentTrack` | Speaker | AVTransport | Track metadata |
+| `PlayMode` | Speaker | AVTransport | Repeat and shuffle mode (`CurrentPlayMode`) |
+| `CrossfadeMode` (bool) | Speaker | AVTransport | Crossfade between tracks |
+| `SleepTimer` | Speaker | AVTransport | Time left on the sleep timer; fetched when `SleepTimerGeneration` moves |
 | `TransportActions` | Speaker | AVTransport | Transport actions the current source allows |
 | `TransportStatus` | Speaker | AVTransport | `OK`, or `ERROR_OCCURRED` after a failed playback |
 | `MediaSource` | Speaker | AVTransport | Transport URI and source name (what the group plays from) |
