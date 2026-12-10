@@ -358,6 +358,7 @@ pub enum EventData {
     GroupManagement(GroupManagementState),
     GroupRenderingControl(GroupRenderingControlState),
     DeviceProperties(DevicePropertiesState),
+    AlarmClock(AlarmClockState),
 }
 ```
 
@@ -1182,6 +1183,9 @@ configuration, plus `GetLEDState` and `GetButtonLockState` (optional: `None` whe
 Those two are not evented, so only a poll carries them. No action returns the other variables
 (bonding, battery text, microphone, settings counters), so they poll as `None` and change only
 through NOTIFYs.
+
+`AlarmClock` polls with one `ListAlarms` request and keeps only its `CurrentAlarmListVersion`,
+the evented `AlarmListVersion`. sonos-state fetches the list itself when that version moves.
 
 One `match` rather than a trait object per service because the service set is the
 `Service` enum. It is `#[non_exhaustive]`, so a missing arm is not a compile error: it falls

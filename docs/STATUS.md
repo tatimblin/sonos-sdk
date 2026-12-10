@@ -20,6 +20,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | ZoneGroupTopology | Done | Done | Done | Done | Partial [2] | Done | — |
 | GroupManagement | Done | Done | Done [3] | None | None | — | Deferred [4] |
 | DeviceProperties | Partial [5] | Done | Partial [6] | Partial [7] | Partial [7] | Partial [7] | Partial [7] |
+| AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | None [12] |
 
 **Footnotes:**
 
@@ -30,6 +31,11 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 5. `Service::DeviceProperties` (per-speaker), `DevicePropertiesEvent`/`DevicePropertiesState` and five operations: `GetZoneAttributes`, `GetLEDState`/`SetLEDState` and `GetButtonLockState`/`SetButtonLockState`. Other DeviceProperties actions are not added
 6. Polls `GetZoneAttributes` (zone name, icon, configuration), `GetLEDState` and `GetButtonLockState`; the other modelled variables have no Get action and change only through NOTIFYs
 7. `StatusLight` and `ButtonLock` on Speaker (`status_light`, `button_lock`: get, fetch, watch, set). Neither is evented: a change sends a NOTIFY in which nothing changed, so each watched one is fetched again after every DeviceProperties event. The other variables reach consumers only as diagnostics. sonos-state drops NOTIFYs that only bump the household-wide `SettingsReplicationState`
+8. `Service::AlarmClock` (per-network), `AlarmClockEvent`/`AlarmClockState` (`AlarmListVersion` only) and one operation, `ListAlarms`. `CreateAlarm`, `UpdateAlarm`, `DestroyAlarm` and the clock and time-zone actions are not added yet
+9. Polls `ListAlarms` for `CurrentAlarmListVersion`
+10. `Alarms` is the first system-scoped property (`Scope::System`): the store keeps one household copy. Events never carry the list; a moved `AlarmListVersion` counter refetches it (`Trigger::Counter`). The clock variables (time zone, time server, formats) reach consumers only as diagnostics
+11. `SonosSystem::alarms()`, a handle that reads and subscribes through the speaker with the lowest id
+12. Read-only: no create, change or delete yet
 
 ### Unstarted Services
 
@@ -37,7 +43,6 @@ These services are known from Sonos device descriptions but have no implementati
 
 | Service | API | Stream Events | Stream Polling | State Decoder | SDK Handles | SDK Fetch | SDK Actions |
 |---|---|---|---|---|---|---|---|
-| AlarmClock | None | None | None | None | None | — | — |
 | AudioIn | None | None | None | None | None | — | — |
 | ConnectionManager | None | None | None | None | None | — | — |
 | ContentDirectory | None | None | None | None | None | — | — |
@@ -116,7 +121,9 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [ ] DeviceProperties properties: microphone, stereo pair
 - [ ] Queue — high user value for playlist management
 - [ ] ContentDirectory — browse media libraries
-- [ ] AlarmClock, MusicServices, AudioIn, HTControl, ConnectionManager, SystemProperties, VirtualLineIn
+- [x] AlarmClock: household alarm list on `SonosSystem::alarms()` (read-only)
+- [ ] AlarmClock writes: create, change and delete alarms
+- [ ] MusicServices, AudioIn, HTControl, ConnectionManager, SystemProperties, VirtualLineIn
 
 - [x] Diagnostic stream: `Speaker::watch_diagnostics()` reports every evented variable of a
       subscribed service as `PropertyChange::Diagnostic`, so a service added later is covered

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use sonos_api::Service;
 
-use crate::model::{GroupId, SpeakerInfo};
+use crate::model::{GroupId, SpeakerId, SpeakerInfo};
 
 // ============================================================================
 // Base Property trait
@@ -56,6 +56,10 @@ pub enum Scope {
     Speaker,
     /// Property belongs to groups/zones (e.g., group playback state)
     Group,
+    /// Property belongs to the whole household and every speaker reports the
+    /// same value (e.g., the alarm list). Stored once: reading it through any
+    /// speaker gives the same value.
+    System,
 }
 
 /// Extension trait for Sonos-specific property metadata
@@ -1870,6 +1874,294 @@ impl GroupMembership {
 }
 
 // ============================================================================
+// System-scoped Properties (household-wide)
+// ============================================================================
+
+/// Every alarm in the household
+///
+/// Sonos keeps one alarm list per household, and every speaker serves the same
+/// copy. AlarmClock events never carry the list: each create, change or delete
+/// on any speaker bumps the household's `AlarmListVersion`, and `sonos-sdk`
+/// fetches the list again with `ListAlarms`. A new watch fetches it too.
+///
+/// Parsing never fails: an alarm whose `ID` is not a number is skipped, and a
+/// list the parser cannot read at all reads as empty, with a warning.
+///
+/// ```
+/// # use sonos_state::{Alarms, Recurrence};
+/// let alarms = Alarms::from_list_xml(
+///     r#"<Alarms><Alarm ID="4" StartTime="07:00:00" Recurrence="WEEKDAYS" Enabled="1"/></Alarms>"#,
+/// );
+/// let alarm = alarms.iter().next().unwrap();
+/// assert_eq!(alarm.start_time, "07:00:00");
+/// assert_eq!(alarm.recurrence, Recurrence::Weekdays);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alarms {
+    /// In the device's order
+    alarms: Vec<Alarm>,
+}
+
+impl Property for Alarms {
+    const KEY: &'static str = "alarms";
+}
+
+impl SonosProperty for Alarms {
+    const SCOPE: Scope = Scope::System;
+    const SERVICE: Service = Service::AlarmClock;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Alarms(self.clone()))
+    }
+}
+
+impl Alarms {
+    /// A list of these alarms
+    pub fn new(alarms: Vec<Alarm>) -> Self {
+        Self { alarms }
+    }
+
+    /// Parse `ListAlarms`' `CurrentAlarmList`:
+    /// `<Alarms><Alarm ID="4" StartTime="07:00:00" .../></Alarms>`.
+    pub fn from_list_xml(xml: &str) -> Self {
+        let list: AlarmListXml = match quick_xml::de::from_str(xml) {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not read the alarm list; reading it as empty");
+                return Self::default();
+            }
+        };
+        let alarms = list
+            .alarms
+            .into_iter()
+            .filter_map(|raw| {
+                let Ok(id) = raw.id.trim().parse() else {
+                    tracing::warn!(id = %raw.id, "skipping an alarm whose ID is not a number");
+                    return None;
+                };
+                let flag = |value: &str| value.trim() == "1";
+                Some(Alarm {
+                    id,
+                    start_time: raw.start_time,
+                    duration: raw.duration,
+                    recurrence: Recurrence::from_upnp(&raw.recurrence),
+                    enabled: flag(&raw.enabled),
+                    room: SpeakerId::new(&raw.room_uuid),
+                    program_uri: raw.program_uri,
+                    program_metadata: raw.program_metadata,
+                    play_mode: PlayMode::from_upnp(&raw.play_mode),
+                    volume: raw.volume.trim().parse().unwrap_or(0),
+                    include_linked_zones: flag(&raw.include_linked_zones),
+                })
+            })
+            .collect();
+        Self { alarms }
+    }
+
+    /// Each alarm, in the device's order
+    pub fn iter(&self) -> impl Iterator<Item = &Alarm> {
+        self.alarms.iter()
+    }
+
+    /// How many alarms there are
+    pub fn len(&self) -> usize {
+        self.alarms.len()
+    }
+
+    /// Whether the household has no alarms
+    pub fn is_empty(&self) -> bool {
+        self.alarms.is_empty()
+    }
+}
+
+/// `CurrentAlarmList` as the device sends it, every attribute as text.
+#[derive(Deserialize)]
+struct AlarmListXml {
+    #[serde(rename = "Alarm", default)]
+    alarms: Vec<AlarmXml>,
+}
+
+#[derive(Deserialize)]
+struct AlarmXml {
+    #[serde(rename = "@ID", default)]
+    id: String,
+    #[serde(rename = "@StartTime", default)]
+    start_time: String,
+    #[serde(rename = "@Duration", default)]
+    duration: String,
+    #[serde(rename = "@Recurrence", default)]
+    recurrence: String,
+    #[serde(rename = "@Enabled", default)]
+    enabled: String,
+    #[serde(rename = "@RoomUUID", default)]
+    room_uuid: String,
+    #[serde(rename = "@ProgramURI", default)]
+    program_uri: String,
+    #[serde(rename = "@ProgramMetaData", default)]
+    program_metadata: String,
+    #[serde(rename = "@PlayMode", default)]
+    play_mode: String,
+    #[serde(rename = "@Volume", default)]
+    volume: String,
+    #[serde(rename = "@IncludeLinkedZones", default)]
+    include_linked_zones: String,
+}
+
+/// One alarm, as `ListAlarms` reports it
+///
+/// `#[non_exhaustive]`: build one with [`Alarm::new`] and set the fields you
+/// need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Alarm {
+    /// The household's id for this alarm (`ID`)
+    pub id: u32,
+    /// When it starts, household local time, `hh:mm:ss` (`StartTime`)
+    pub start_time: String,
+    /// How long it plays, `hh:mm:ss` (`Duration`)
+    pub duration: String,
+    /// Which days it rings (`Recurrence`)
+    pub recurrence: Recurrence,
+    /// Whether it is switched on (`Enabled`)
+    pub enabled: bool,
+    /// The speaker it plays on (`RoomUUID`)
+    pub room: SpeakerId,
+    /// What it plays (`ProgramURI`). `x-rincon-buzzer:0` is the Sonos chime.
+    pub program_uri: String,
+    /// DIDL-Lite metadata of what it plays (`ProgramMetaData`), empty for the
+    /// chime
+    pub program_metadata: String,
+    /// Repeat and shuffle mode (`PlayMode`); `None` for a value outside the
+    /// six [`PlayMode`]s
+    pub play_mode: Option<PlayMode>,
+    /// Volume it plays at, 0-100 (`Volume`)
+    pub volume: u8,
+    /// Whether the speakers grouped with the room play it too
+    /// (`IncludeLinkedZones`)
+    pub include_linked_zones: bool,
+}
+
+impl Alarm {
+    /// An alarm with this id on `room`: disabled, ringing once, every other
+    /// field empty or zero.
+    pub fn new(id: u32, room: SpeakerId) -> Self {
+        Self {
+            id,
+            start_time: String::new(),
+            duration: String::new(),
+            recurrence: Recurrence::Once,
+            enabled: false,
+            room,
+            program_uri: String::new(),
+            program_metadata: String::new(),
+            play_mode: None,
+            volume: 0,
+            include_linked_zones: false,
+        }
+    }
+}
+
+/// Which days an alarm rings
+///
+/// `Display` gives the UPnP string (`ONCE`, `WEEKDAYS`, `ON_135`...), which
+/// [`Recurrence::from_upnp`] parses back.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Recurrence {
+    /// Once, then it switches itself off (`ONCE`)
+    Once,
+    /// Monday to Friday (`WEEKDAYS`)
+    Weekdays,
+    /// Saturday and Sunday (`WEEKENDS`)
+    Weekends,
+    /// Every day (`DAILY`)
+    Daily,
+    /// These days, Sunday first (`ON_<digits>`, `0` for Sunday to `6` for
+    /// Saturday)
+    On(Vec<Weekday>),
+    /// A value this crate does not recognise, kept as sent
+    Other(String),
+}
+
+impl Recurrence {
+    /// Parse the UPnP string. Never fails: an unrecognised value is
+    /// [`Recurrence::Other`].
+    pub fn from_upnp(value: &str) -> Self {
+        let value = value.trim();
+        match value.to_ascii_uppercase().as_str() {
+            "ONCE" => return Self::Once,
+            "WEEKDAYS" => return Self::Weekdays,
+            "WEEKENDS" => return Self::Weekends,
+            "DAILY" => return Self::Daily,
+            _ => {}
+        }
+        let days = value
+            .get(..3)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("ON_"))
+            .map(|_| &value[3..])
+            .filter(|digits| !digits.is_empty())
+            .and_then(|digits| {
+                digits
+                    .chars()
+                    .map(Weekday::from_digit)
+                    .collect::<Option<Vec<_>>>()
+            });
+        match days {
+            Some(mut days) => {
+                days.sort();
+                days.dedup();
+                Self::On(days)
+            }
+            None => Self::Other(value.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for Recurrence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Once => f.write_str("ONCE"),
+            Self::Weekdays => f.write_str("WEEKDAYS"),
+            Self::Weekends => f.write_str("WEEKENDS"),
+            Self::Daily => f.write_str("DAILY"),
+            Self::On(days) => {
+                f.write_str("ON_")?;
+                days.iter().try_for_each(|day| write!(f, "{}", *day as u8))
+            }
+            Self::Other(value) => f.write_str(value),
+        }
+    }
+}
+
+/// A day of the week, in Sonos' order: Sunday is `0`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Weekday {
+    Sunday = 0,
+    Monday = 1,
+    Tuesday = 2,
+    Wednesday = 3,
+    Thursday = 4,
+    Friday = 5,
+    Saturday = 6,
+}
+
+impl Weekday {
+    /// `'0'` (Sunday) to `'6'` (Saturday)
+    fn from_digit(digit: char) -> Option<Self> {
+        Some(match digit {
+            '0' => Self::Sunday,
+            '1' => Self::Monday,
+            '2' => Self::Tuesday,
+            '3' => Self::Wednesday,
+            '4' => Self::Thursday,
+            '5' => Self::Friday,
+            '6' => Self::Saturday,
+            _ => return None,
+        })
+    }
+}
+
+// ============================================================================
 // Topology
 // ============================================================================
 
@@ -2360,5 +2652,100 @@ mod tests {
             <GroupVolumeChangeable as SonosProperty>::SERVICE,
             Service::GroupRenderingControl
         );
+    }
+
+    /// Two alarms in the shape `ListAlarms` returns them (attribute names and
+    /// order from the svrooij AlarmClock docs; this household has no alarms).
+    const ALARM_LIST: &str = r#"<Alarms><Alarm ID="14" StartTime="07:00:00" Duration="02:00:00" Recurrence="WEEKDAYS" Enabled="1" RoomUUID="RINCON_000E58334A8601400" ProgramURI="x-rincon-buzzer:0" ProgramMetaData="" PlayMode="SHUFFLE_NOREPEAT" Volume="25" IncludeLinkedZones="0"/><Alarm ID="15" StartTime="09:30:00" Duration="01:00:00" Recurrence="ON_06" Enabled="0" RoomUUID="RINCON_5CAAFDAE58BD01400" ProgramURI="x-sonosapi-stream:s24940?sid=254" ProgramMetaData="&lt;DIDL-Lite&gt;&lt;/DIDL-Lite&gt;" PlayMode="NORMAL" Volume="12" IncludeLinkedZones="1"/></Alarms>"#;
+
+    #[test]
+    fn alarms_read_every_attribute() {
+        let alarms = Alarms::from_list_xml(ALARM_LIST);
+
+        let mut weekday = Alarm::new(14, SpeakerId::new("RINCON_000E58334A8601400"));
+        weekday.start_time = "07:00:00".into();
+        weekday.duration = "02:00:00".into();
+        weekday.recurrence = Recurrence::Weekdays;
+        weekday.enabled = true;
+        weekday.program_uri = "x-rincon-buzzer:0".into();
+        weekday.play_mode = Some(PlayMode::ShuffleNoRepeat);
+        weekday.volume = 25;
+
+        let mut weekend = Alarm::new(15, SpeakerId::new("RINCON_5CAAFDAE58BD01400"));
+        weekend.start_time = "09:30:00".into();
+        weekend.duration = "01:00:00".into();
+        weekend.recurrence = Recurrence::On(vec![Weekday::Sunday, Weekday::Saturday]);
+        weekend.program_uri = "x-sonosapi-stream:s24940?sid=254".into();
+        weekend.program_metadata = "<DIDL-Lite></DIDL-Lite>".into();
+        weekend.play_mode = Some(PlayMode::Normal);
+        weekend.volume = 12;
+        weekend.include_linked_zones = true;
+
+        assert_eq!(alarms, Alarms::new(vec![weekday, weekend]));
+    }
+
+    #[test]
+    fn alarms_read_an_empty_list() {
+        // What every speaker in this household answered, 2026-12-09.
+        let alarms = Alarms::from_list_xml("<Alarms></Alarms>");
+        assert!(alarms.is_empty());
+        assert_eq!(alarms.len(), 0);
+    }
+
+    #[test]
+    fn alarms_skip_an_alarm_without_a_numeric_id() {
+        let alarms = Alarms::from_list_xml(
+            r#"<Alarms><Alarm ID="x" StartTime="06:00:00"/><Alarm ID="7" StartTime="08:00:00"/></Alarms>"#,
+        );
+        let ids: Vec<u32> = alarms.iter().map(|alarm| alarm.id).collect();
+        assert_eq!(ids, [7]);
+    }
+
+    #[test]
+    fn alarms_read_an_unreadable_list_as_empty() {
+        assert!(Alarms::from_list_xml("<Alarms><Alarm").is_empty());
+    }
+
+    #[test]
+    fn alarms_are_household_wide() {
+        assert_eq!(Alarms::KEY, "alarms");
+        assert_eq!(<Alarms as SonosProperty>::SCOPE, Scope::System);
+        assert_eq!(<Alarms as SonosProperty>::SERVICE, Service::AlarmClock);
+    }
+
+    #[test]
+    fn recurrence_parses_and_prints_every_form() {
+        use Weekday::*;
+        for (upnp, recurrence) in [
+            ("ONCE", Recurrence::Once),
+            ("WEEKDAYS", Recurrence::Weekdays),
+            ("WEEKENDS", Recurrence::Weekends),
+            ("DAILY", Recurrence::Daily),
+            ("ON_135", Recurrence::On(vec![Monday, Wednesday, Friday])),
+            (
+                "ON_0123456",
+                Recurrence::On(vec![
+                    Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday,
+                ]),
+            ),
+        ] {
+            assert_eq!(Recurrence::from_upnp(upnp), recurrence, "{upnp}");
+            assert_eq!(recurrence.to_string(), upnp);
+        }
+    }
+
+    #[test]
+    fn recurrence_sorts_days_and_keeps_what_it_cannot_read() {
+        assert_eq!(
+            Recurrence::from_upnp("ON_310"),
+            Recurrence::On(vec![Weekday::Sunday, Weekday::Monday, Weekday::Wednesday])
+        );
+        for odd in ["ON_", "ON_7", "ON_1a", "HOURLY"] {
+            assert_eq!(
+                Recurrence::from_upnp(odd),
+                Recurrence::Other(odd.into()),
+                "{odd}"
+            );
+        }
     }
 }

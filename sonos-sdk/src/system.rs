@@ -17,6 +17,7 @@ use sonos_state::{
     ChangeSource, EventInitFn, GroupId, SpeakerId, StateManager, Topology, WriteStamp,
 };
 
+use crate::property::{AlarmsHandle, PropertyHandle, SpeakerContext};
 use crate::speaker::find_by_room_name;
 use crate::{cache, Group, SdkError, Speaker};
 
@@ -779,6 +780,42 @@ impl SonosSystem {
             .unwrap_or_default()
     }
 
+    /// The household's alarms
+    ///
+    /// Alarms belong to the household, not to a speaker: every speaker reports
+    /// the same list, so the handle reads and subscribes through one of them
+    /// (the speaker with the lowest id, so every call picks the same one) and
+    /// `get()` returns the household's one copy. `None` when the system has no
+    /// speakers.
+    ///
+    /// Events never carry the list, only that it changed. A watch fetches it
+    /// when it starts and again each time an alarm is created, changed or
+    /// deleted, on any speaker or in the Sonos app. Read-only: the handle has
+    /// no `set()`.
+    ///
+    /// ```rust,ignore
+    /// let alarms = system.alarms().expect("a speaker").watch()?;
+    /// for event in system.iter() {
+    ///     if let PropertyChange::Alarms(alarms) = &event.change {
+    ///         for alarm in alarms.iter() {
+    ///             println!("{} {} on {}", alarm.start_time, alarm.recurrence, alarm.room);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn alarms(&self) -> Option<AlarmsHandle> {
+        let speakers = self.speakers.read().ok()?;
+        let speaker = speakers
+            .values()
+            .min_by(|a, b| a.id.as_str().cmp(b.id.as_str()))?;
+        Some(PropertyHandle::new(SpeakerContext::new(
+            speaker.id.clone(),
+            speaker.ip,
+            Arc::clone(&self.state_manager),
+            self.api_client.clone(),
+        )))
+    }
+
     /// Get the state manager for advanced usage
     pub fn state_manager(&self) -> &Arc<StateManager> {
         &self.state_manager
@@ -1113,6 +1150,44 @@ mod tests {
     /// fetched anyway.
     fn create_test_system(devices: Vec<Device>) -> Result<SonosSystem, SdkError> {
         SonosSystem::from_devices_offline(devices)
+    }
+
+    fn device(id: &str, name: &str, ip: &str) -> Device {
+        Device {
+            id: id.to_string(),
+            name: name.to_string(),
+            room_name: name.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_alarms_read_through_the_lowest_id_speaker() {
+        use sonos_state::{Alarm, Alarms};
+
+        let system = create_test_system(vec![
+            device("RINCON_222", "Office", "192.0.2.22"),
+            device("RINCON_111", "Kitchen", "192.0.2.11"),
+            device("RINCON_333", "Bedroom", "192.0.2.33"),
+        ])
+        .unwrap();
+        let alarms = system.alarms().unwrap();
+        assert_eq!(alarms.speaker_id(), &SpeakerId::new("RINCON_111"));
+
+        // Whichever speaker reported the list, the household has one copy.
+        let list = Alarms::new(vec![Alarm::new(4, SpeakerId::new("RINCON_333"))]);
+        system
+            .state_manager()
+            .set_property(&SpeakerId::new("RINCON_333"), list.clone());
+        assert_eq!(alarms.get(), Some(list));
+    }
+
+    #[test]
+    fn test_alarms_need_a_speaker() {
+        let system = create_test_system(vec![]).unwrap();
+        assert!(system.alarms().is_none());
     }
 
     #[test]

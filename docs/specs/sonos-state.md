@@ -301,6 +301,12 @@ properties are excluded from that redirect because they already live in `group_p
 `resolve_write_target()` (`:462`) applies the identical rule to writes, so a write lands where
 the matching read looks.
 
+**System scope**: a `Scope::System` property (`Alarms`) is household-wide, so the store keeps one
+copy in `system_props`, a single `PropertyBag`. `get_resolved()` and `set()` route it there
+whatever the speaker id: written through one speaker, it reads the same through every other.
+Watches and change events stay keyed on `(speaker, key)`: the SDK watches a system property
+through one chosen speaker, and a change emits on the speaker the write named.
+
 **Key methods — `record_counter()` / `forget_counter()`**: `counters` holds the last value of
 each change counter a speaker's events carry (`SleepTimerGeneration`), keyed by the property
 it stands for. `record_counter()` stores a value and returns whether it moved (a first value
@@ -399,8 +405,8 @@ pub trait SonosProperty: Property {
 }
 ```
 
-**Purpose**: `KEY` is the domain-agnostic identifier; `SCOPE` (`Speaker | Group`,
-`src/property.rs:39`) and `SERVICE` are the Sonos-specific additions. `SERVICE` is what lets
+**Purpose**: `KEY` is the domain-agnostic identifier; `SCOPE` (`Speaker | Group | System`,
+`src/property.rs:54`) and `SERVICE` are the Sonos-specific additions. `SERVICE` is what lets
 `watch()` know which UPnP service to subscribe to from the property type alone, with no lookup
 table to keep in sync. `to_change()` converts a value back into the `PropertyChange` that
 `ChangeEvent` carries; it defaults to `None`, and a property that does not override it cannot
@@ -500,7 +506,9 @@ handle_event                       src/event_worker.rs:118
    action-only and surfaces its effects through topology events instead. `DeviceProperties`
    goes to `decode_device_properties`, which decodes only the status light and button lock, and
    only from a poll: no NOTIFY carries them, so a NOTIFY decodes to an empty vec and the refresh
-   step (9) fetches them instead. Its other variables reach consumers only as diagnostics (4.7). `ZoneGroupTopology`
+   step (9) fetches them instead. Its other variables reach consumers only as diagnostics (4.7).
+   `AlarmClock` decodes to an empty vec: its events never carry the alarm list, only
+   `AlarmListVersion`, which step 9 reads to refetch `Alarms`. `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is
    `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to
    sonos-events but not yet here) to an empty vec and logs it at `debug`. `TransportState` goes through
@@ -523,7 +531,9 @@ handle_event                       src/event_worker.rs:118
    property key a `Trigger`: `Change`, a decoded change that makes it stale; `Notify`, any
    event from a service, for a NOTIFY that names no changed variable (`StatusLight` and
    `ButtonLock` fire on every DeviceProperties event); or `Counter`, a change counter the event data carries
-   (`SleepTimerGeneration`). Every `Counter` row records the event's value in the store
+   (`SleepTimerGeneration`; for `Alarms`, the number after the last `:` of AlarmClock's
+   `AlarmListVersion`, `<speaker that made the last edit>:<counter>`, which every edit of the
+   household's alarms moves, whichever speaker made it). Every `Counter` row records the event's value in the store
    (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
    not `0`. A coordinator sends the same generation twice within about 250 ms, and polling
    repeats it every poll, so comparing with the stored value is what keeps a repeat from
@@ -1705,7 +1715,7 @@ should depend on `sonos-sdk`.
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
 | `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): chain setters (`CurrentTrack::new().with_title(..).with_artist(..)`; one `with_*` per field, each `impl Into<String>`) or assign fields, and use `Position::new(position_ms, duration_ms)` |
 | `RawVariable` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `RawVariable::new(service, variable, value)`, plus `.with_channel(..)` for a channel |
-| `Scope` | Internal | `#[non_exhaustive]` since 0.15, so a household-wide scope can be added; a downstream `match` needs a wildcard arm |
+| `Scope` | Internal | `#[non_exhaustive]` since 0.15; `System` (household-wide, for `Alarms`) was added that way. A downstream `match` needs a wildcard arm |
 | `Balance` | Internal, re-exported by `sonos-sdk` | Two public `u8` fields, `left` and `right`; `Balance::new` clamps each to 100 |
 | `Battery`, `ChargingState` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `Battery::new(level, charging, temperature_c)` or `Battery::from_more_info`; a `match` on `ChargingState` needs a wildcard arm |
 | `TopologyChanges` | Internal | `#[non_exhaustive]` since 0.15: each newly exposed topology attribute adds a field. Only `decode_topology_event` builds one outside this crate |
@@ -1774,7 +1784,7 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | Term | Definition |
 |------|------------|
 | Property | A typed value with a `KEY`, a `Scope`, and an owning `Service` (e.g. `Volume`) |
-| Scope | Where a property is stored: `Speaker` or `Group` (`src/property.rs:39`) |
+| Scope | Where a property is stored: `Speaker`, `Group` or `System` (household-wide) (`src/property.rs:54`) |
 | ServiceScope | How a service subscribes: `PerSpeaker`, `PerNetwork`, `PerCoordinator` (`sonos-api/src/service.rs:70`) |
 | PropertyBag | `HashMap<TypeId, Box<dyn Any>>` holding one entity's property values |
 | Watched set | `HashMap<(SpeakerId, &'static str), WatchHolds>` gating notification emission; an entry exists while any watcher holds the pair (4.2) |

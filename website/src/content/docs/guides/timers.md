@@ -51,6 +51,29 @@ The timer belongs to the group, so a group member reports its coordinator's
 timer. `speaker.sleep_timer.watch()` follows every set, change and cancel; see
 [Properties](/sonos-sdk/guides/properties/) for why `remaining_ms` is a snapshot.
 
+## List alarms
+
+Alarms belong to the household, not to one speaker, so they are on the system:
+
+```rust
+let alarms = system.alarms().expect("a speaker").fetch()?;
+for alarm in alarms.iter() {
+    println!(
+        "#{} {} {} on {} ({})",
+        alarm.id,
+        alarm.start_time,   // household local time, "07:00:00"
+        alarm.recurrence,   // ONCE, WEEKDAYS, WEEKENDS, DAILY or ON_135
+        alarm.room,         // the speaker it plays on
+        if alarm.enabled { "on" } else { "off" },
+    );
+}
+```
+
+`system.alarms()` returns `None` only for a system with no speakers. `watch()`
+on it fetches the list and fetches it again each time an alarm is created,
+changed or deleted, on any speaker or in the Sonos app: events say only that the
+list changed. The list is read-only from the SDK for now.
+
 ## Alarm methods
 
 | Method | Signature | Description |

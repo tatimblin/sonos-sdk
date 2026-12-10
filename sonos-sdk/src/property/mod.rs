@@ -16,7 +16,7 @@ pub use handles::{DiagnosticsHandle, WatchHandle, WatchMode};
 
 // Re-export type aliases for all property handles
 pub use handles::{
-    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
+    AlarmsHandle, AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
     CrossfadeModeHandle, CurrentTrackHandle, GroupMembershipHandle, GroupMuteHandle,
     GroupVolumeChangeableHandle, GroupVolumeHandle, HeightChannelLevelHandle, LoudnessHandle,
     MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle,

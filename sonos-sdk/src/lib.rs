@@ -75,6 +75,10 @@
 //! - `status_light` - Whether the status light is on
 //! - `button_lock` - Whether the physical buttons are locked
 //!
+//! On the system, for the whole household:
+//! - `alarms()` - Every alarm (time, days, room, what it plays), fetched again
+//!   whenever one is created, changed or deleted
+//!
 //! ## Architecture
 //!
 //! ```text
@@ -102,7 +106,8 @@ pub use system::SonosSystem;
 
 // Re-export the generic PropertyHandle, SpeakerContext, and watch types
 pub use property::{
-    DiagnosticsHandle, PropertyHandle, Settable, SpeakerContext, WatchHandle, WatchMode,
+    AlarmsHandle, DiagnosticsHandle, PropertyHandle, Settable, SpeakerContext, WatchHandle,
+    WatchMode,
 };
 
 // Re-export group property handle types
@@ -133,13 +138,13 @@ pub mod sonos_discovery {
 
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{
-    AudioDelay, Balance, Bass, Battery, ButtonLock, ChangeEvent, ChangeIterator, ChangeSource,
-    ChargingState, CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume,
+    Alarm, Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, ChangeEvent, ChangeIterator,
+    ChangeSource, ChargingState, CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume,
     GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource, MusicSurroundLevel, Mute,
     NextTrack, NightMode, OutputFixed, PlaybackSource, PlaybackState, PropertyChange, RawVariable,
-    RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement,
+    Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement,
     StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, Treble, ValidPlayModes, Volume, WriteOutcome, WriteStamp,
+    TransportActions, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is
