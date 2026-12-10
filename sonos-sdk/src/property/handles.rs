@@ -1004,10 +1004,10 @@ use sonos_api::services::{
 };
 use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
-    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MediaSource, MusicSurroundLevel, Mute,
-    NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer,
-    SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource,
+    MusicSurroundLevel, Mute, NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName,
+    SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
+    SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1379,6 +1379,12 @@ eq_property!(
     |v| AudioDelay::new(v.clamp(0, i32::from(u8::MAX)) as u8),
     |p| i32::from(p.0)
 );
+eq_property!(
+    HeightChannelLevel,
+    EqType::HeightChannelLevel,
+    |v| HeightChannelLevel::new(clamp_i8(v)),
+    |p| i32::from(p.0)
+);
 
 /// Narrow a device level to `i8`, saturating instead of wrapping.
 fn clamp_i8(v: i32) -> i8 {
@@ -1601,6 +1607,9 @@ pub type SpeechEnhancementHandle = PropertyHandle<SpeechEnhancement>;
 
 /// Handle for audio delay (lip sync, 0 to 5)
 pub type AudioDelayHandle = PropertyHandle<AudioDelay>;
+
+/// Handle for the height (Atmos) channel level (-10 to +10)
+pub type HeightChannelLevelHandle = PropertyHandle<HeightChannelLevel>;
 
 // ============================================================================
 // Group Property Handles
@@ -2781,6 +2790,7 @@ mod tests {
         assert_settable::<NightMode>();
         assert_settable::<SpeechEnhancement>();
         assert_settable::<AudioDelay>();
+        assert_settable::<HeightChannelLevel>();
 
         fn assert_group_settable<T: GroupSettable>() {}
         assert_group_settable::<GroupVolume>();
@@ -2868,6 +2878,7 @@ mod tests {
         assert!(payload(NightMode(true)).ends_with(&eq("NightMode", 1)));
         assert!(payload(SpeechEnhancement(true)).ends_with(&eq("DialogLevel", 1)));
         assert!(payload(AudioDelay::new(3)).ends_with(&eq("AudioDelay", 3)));
+        assert!(payload(HeightChannelLevel::new(-4)).ends_with(&eq("HeightChannelLevel", -4)));
 
         // The values the Playbar reported in the live probe.
         assert_eq!(read::<SubEnabled>(1), SubEnabled(true));
@@ -2878,13 +2889,15 @@ mod tests {
         // Out of range from the device: clamped, not wrapped.
         assert_eq!(read::<SubLevel>(300), SubLevel(15));
         assert_eq!(read::<AudioDelay>(-1), AudioDelay(0));
+        assert_eq!(read::<HeightChannelLevel>(-11), HeightChannelLevel(-10));
     }
 
     #[test]
     fn test_home_theater_set_rejects_out_of_range_values() {
         let context = create_test_context(create_test_state_manager());
         let sub: SubLevelHandle = PropertyHandle::new(Arc::clone(&context));
-        let delay: AudioDelayHandle = PropertyHandle::new(context);
+        let delay: AudioDelayHandle = PropertyHandle::new(Arc::clone(&context));
+        let height: HeightChannelLevelHandle = PropertyHandle::new(context);
 
         assert!(matches!(
             sub.set(SubLevel(16)),
@@ -2892,6 +2905,10 @@ mod tests {
         ));
         assert!(matches!(
             delay.set(AudioDelay(6)),
+            Err(SdkError::ValidationFailed(_))
+        ));
+        assert!(matches!(
+            height.set(HeightChannelLevel(11)),
             Err(SdkError::ValidationFailed(_))
         ));
         assert_eq!(sub.get(), None);

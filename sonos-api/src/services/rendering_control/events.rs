@@ -87,6 +87,9 @@ struct RenderingControlInstance {
 
     #[serde(rename = "AudioDelay", default)]
     pub audio_delay: Vec<ChannelValueAttribute>,
+
+    #[serde(rename = "HeightChannelLevel", default)]
+    pub height_channel_level: Vec<ChannelValueAttribute>,
 }
 
 /// Represents an XML element with both val and channel attributes
@@ -221,6 +224,7 @@ impl RenderingControlEvent {
             night_mode: Self::master_value(&i.night_mode),
             dialog_level: Self::master_value(&i.dialog_level),
             audio_delay: Self::master_value(&i.audio_delay),
+            height_channel_level: Self::master_value(&i.height_channel_level),
         }
     }
 
@@ -330,6 +334,7 @@ mod tests {
                         &lt;NightMode val="0"/&gt;
                         &lt;DialogLevel val="1"/&gt;
                         &lt;AudioDelay val="0"/&gt;
+                        &lt;HeightChannelLevel channel="Master" val="-3"/&gt;
                     &lt;/InstanceID&gt;
                 &lt;/Event&gt;</LastChange>
             </e:property>
@@ -352,6 +357,7 @@ mod tests {
                 night_mode: some("0"),
                 dialog_level: some("1"),
                 audio_delay: some("0"),
+                height_channel_level: some("-3"),
             }
         );
     }

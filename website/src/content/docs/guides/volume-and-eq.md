@@ -111,6 +111,7 @@ watchable like the EQ settings above:
 | `night_mode` | `NightMode(bool)` | on / off |
 | `speech_enhancement` | `SpeechEnhancement(bool)` | on / off |
 | `audio_delay` | `AudioDelay(u8)` | 0 to 5 (lip sync) |
+| `height_channel_level` | `HeightChannelLevel(i8)` | -10 to +10, the height (Atmos) speakers |
 
 ```rust
 use sonos_sdk::{MusicSurroundLevel, NightMode};
@@ -125,6 +126,10 @@ A soundbar answers for every setting, sub settings included, even when no sub
 is bonded. Check `speaker.satellites()` before offering a sub or surround
 setting. Out-of-range values are rejected with `SdkError::ValidationFailed`
 before anything is sent.
+
+`height_channel_level` matters on an Arc or Era 300, but every player answers
+`fetch()` for it, usually with 0, and only home theater players (soundbars and
+the Amp) send it as an event. A satellite has no speaker handle and refuses it.
 
 ## Group volume
 

@@ -477,6 +477,9 @@ pub enum EqType {
     DialogLevel,
     /// Audio delay (lip sync), 0 to 5.
     AudioDelay,
+    /// Height (Atmos) channel level, -10 to +10. Players without height
+    /// drivers answer it too; satellites answer UPnP error 803.
+    HeightChannelLevel,
 }
 
 impl EqType {
@@ -492,6 +495,7 @@ impl EqType {
             Self::NightMode => "NightMode",
             Self::DialogLevel => "DialogLevel",
             Self::AudioDelay => "AudioDelay",
+            Self::HeightChannelLevel => "HeightChannelLevel",
         }
     }
 
@@ -499,6 +503,7 @@ impl EqType {
     pub fn range(self) -> std::ops::RangeInclusive<i32> {
         match self {
             Self::SubGain | Self::SurroundLevel | Self::MusicSurroundLevel => -15..=15,
+            Self::HeightChannelLevel => -10..=10,
             Self::AudioDelay => 0..=5,
             Self::SubEnable
             | Self::SurroundEnable
@@ -1043,6 +1048,12 @@ mod tests {
         assert!(set_eq_operation(EqType::NightMode, 2).build().is_err());
         assert!(set_eq_operation(EqType::AudioDelay, 5).build().is_ok());
         assert!(set_eq_operation(EqType::AudioDelay, -1).build().is_err());
+        assert!(set_eq_operation(EqType::HeightChannelLevel, -10)
+            .build()
+            .is_ok());
+        assert!(set_eq_operation(EqType::HeightChannelLevel, 11)
+            .build()
+            .is_err());
     }
 
     #[test]
