@@ -70,6 +70,7 @@ python .claude/skills/add-service/scripts/integration_test.py NewService 192.168
 Add to `sonos-api/src/service.rs`:
 
 ```rust
+#[non_exhaustive]
 pub enum Service {
     // ... existing ...
     NewService,
@@ -95,6 +96,12 @@ impl Service {
     }
 }
 ```
+
+`Service` is `#[non_exhaustive]`, so adding a variant is not a breaking change. The matches
+inside sonos-api (`name()`, `info()`, `scope()`, `process_upnp_event`) stay exhaustive, so
+rustc makes you fill those. The ones in sonos-events and sonos-state cannot be: each ends in a
+wildcard arm commented `New-service wildcard`, which a new service falls into silently. List
+them with `grep -rn "New-service wildcard" sonos-events/src sonos-state/src` and give the service a real arm in each.
 
 ### 1.2 Create Service Module
 
@@ -207,6 +214,7 @@ Add to `sonos-events/src/events/types.rs`. The variant is named for the service 
 `Event` suffix**, and it wraps the `sonos-api` State type:
 
 ```rust
+#[non_exhaustive]
 pub enum EventData {
     // ... existing ...
     NewService(NewServiceState),
@@ -229,8 +237,10 @@ sonos_api::Service::NewService => {
 }
 ```
 
-The match on `Service` is exhaustive, so adding a `Service` variant without this arm is a
-compile error rather than a silent drop.
+Put it above the `New-service wildcard` arm. `Service` is `#[non_exhaustive]`, so forgetting
+this arm is not a compile error: the service's NOTIFYs fall into the wildcard and are logged at
+`warn` and dropped. The same holds for the `poll_sonos` arm in
+`sonos-events/src/polling/strategies.rs`: without it the service never polls.
 
 ## Layer 3: State Implementation
 
@@ -289,9 +299,14 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
     match &event.event_data {
         // ... existing ...
         EventData::NewService(ns) => decode_new_service(ns),
+        // New-service wildcard: keep it; `EventData` is #[non_exhaustive]
+        _ => vec![],
     }
 }
 ```
+
+`EventData` is `#[non_exhaustive]`, so forgetting this arm is not a compile error: the
+service's events fall into the wildcard and decode to nothing.
 
 ## Layer 4: SDK Implementation
 

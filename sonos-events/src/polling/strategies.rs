@@ -78,6 +78,10 @@ async fn poll_sonos(
         Service::GroupManagement => {
             return Ok(EventData::GroupManagement(GroupManagementState::default()));
         }
+        // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
+        // new service here. Give it an arm above; until then no request goes out, and
+        // the registration task logs the error at `debug` and backs off.
+        _ => return Err(PollingError::Unsupported(service)),
     };
 
     let client = client.clone();

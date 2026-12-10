@@ -83,7 +83,8 @@ Record which parameters need validation:
 If this is a new service, add to `sonos-api/src/service.rs`:
 
 ```rust
-// Add to Service enum
+// Add to Service enum (it is #[non_exhaustive])
+#[non_exhaustive]
 pub enum Service {
     // ... existing ...
     NewService,
@@ -106,6 +107,12 @@ Service::NewService => ServiceScope::PerSpeaker,  // Or PerNetwork/PerCoordinato
 If the service emits events, also add an arm to `EventProcessor::process_upnp_event` in
 `sonos-api/src/events/processor.rs` that calls the new event type's `from_xml`. The match is
 exhaustive over `Service`, so a missing arm is a compile error.
+
+`Service` is `#[non_exhaustive]`, so these in-crate matches (`name()`, `info()`, `scope()`,
+`process_upnp_event`) are the only ones rustc checks. sonos-events and sonos-state match it
+(or `EventData`) with a wildcard arm marked `New-service wildcard`, which a new variant falls
+into silently. Find them with `grep -rn "New-service wildcard" sonos-events/src sonos-state/src` and give the
+service a real arm in each (the implement-service-stream and implement-service-state skills).
 
 ### Step 6: Create Service Module
 

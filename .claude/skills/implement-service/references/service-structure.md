@@ -302,11 +302,13 @@ mod tests {
 Edit `sonos-api/src/service.rs`:
 
 ```rust
+#[non_exhaustive]
 pub enum Service {
     AVTransport,
     RenderingControl,
     GroupRenderingControl,
     ZoneGroupTopology,
+    GroupManagement,
     MyService,  // Add new service
 }
 
@@ -337,6 +339,11 @@ impl Service {
     }
 }
 ```
+
+These matches are inside sonos-api, so they stay exhaustive and a missing arm is a compile
+error. Matches in other crates are not: `Service` is `#[non_exhaustive]`, so sonos-events'
+`poll_sonos` and `convert_api_event_data` end in a wildcard arm marked `New-service wildcard`.
+A new service falls into it silently until it gets its own arm.
 
 ### Step 2: Register in Services Module
 

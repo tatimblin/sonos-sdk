@@ -21,6 +21,8 @@ async fn poll_sonos(
             |client, ip| av_transport::state::poll(client, ip).map(EventData::AVTransport)
         }
         // ... one arm per service ...
+        // New-service wildcard: `Service` is #[non_exhaustive] ...
+        _ => return Err(PollingError::Unsupported(service)),
     };
 
     let client = client.clone();
@@ -48,7 +50,9 @@ Service::NewService => |client, ip| {
 },
 ```
 
-The match is exhaustive over `Service`, so a new variant without an arm is a compile error.
+Put it above the `New-service wildcard` arm. `Service` is `#[non_exhaustive]`, so a new
+variant without an arm is not a compile error: it falls into the wildcard, which sends no
+request and returns `PollingError::Unsupported`, so the service never polls.
 
 ### Action-Only Services
 

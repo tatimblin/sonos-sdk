@@ -97,7 +97,38 @@ pub enum EventSource {
 /// Variants reference canonical State types from sonos-api.
 /// Both UPnP events (via `into_state()`) and polling (via `poll()`)
 /// produce the same State types, ensuring parity.
+///
+/// `#[non_exhaustive]`, so a variant for a new service is not a breaking change. A
+/// `match` outside this crate needs a wildcard arm:
+///
+/// ```
+/// use sonos_events::EventData;
+///
+/// fn is_topology(data: &EventData) -> bool {
+///     match data {
+///         EventData::ZoneGroupTopology(_) => true,
+///         _ => false,
+///     }
+/// }
+/// ```
+///
+/// Without one, it does not compile:
+///
+/// ```compile_fail
+/// use sonos_events::EventData;
+///
+/// fn label(data: &EventData) -> &'static str {
+///     match data {
+///         EventData::AVTransport(_) => "AVTransport",
+///         EventData::RenderingControl(_) => "RenderingControl",
+///         EventData::ZoneGroupTopology(_) => "ZoneGroupTopology",
+///         EventData::GroupManagement(_) => "GroupManagement",
+///         EventData::GroupRenderingControl(_) => "GroupRenderingControl",
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum EventData {
     /// AVTransport service state
     AVTransport(AVTransportState),

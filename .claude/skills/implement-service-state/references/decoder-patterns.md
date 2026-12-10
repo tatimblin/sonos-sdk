@@ -81,9 +81,17 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // GroupManagement is action-only; group changes surface via
         // ZoneGroupTopology events. Neither has properties to decode.
         EventData::ZoneGroupTopology(_) | EventData::GroupManagement(_) => vec![],
+        // New-service wildcard: `EventData` is #[non_exhaustive] ...
+        _ => {
+            tracing::debug!(service = ?event.service, "no decoder for this service's events");
+            vec![]
+        }
     }
 }
 ```
+
+`EventData` is `#[non_exhaustive]`, so forgetting the new arm is not a compile error: the
+service's events fall into the wildcard and decode to nothing.
 
 ### Service-Specific Decoder Pattern
 

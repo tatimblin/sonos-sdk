@@ -2,7 +2,39 @@
 ///
 /// Each service provides a specific set of operations for controlling different
 /// aspects of the Sonos device functionality.
+///
+/// `#[non_exhaustive]`, so adding a service is not a breaking change. A `match`
+/// outside this crate needs a wildcard arm:
+///
+/// ```
+/// use sonos_api::Service;
+///
+/// fn has_get_operations(service: Service) -> bool {
+///     match service {
+///         Service::GroupManagement => false,
+///         _ => true,
+///     }
+/// }
+/// assert!(has_get_operations(Service::AVTransport));
+/// ```
+///
+/// Without one, it does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::Service;
+///
+/// fn label(service: Service) -> &'static str {
+///     match service {
+///         Service::AVTransport => "AVTransport",
+///         Service::RenderingControl => "RenderingControl",
+///         Service::GroupRenderingControl => "GroupRenderingControl",
+///         Service::ZoneGroupTopology => "ZoneGroupTopology",
+///         Service::GroupManagement => "GroupManagement",
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Service {
     /// AVTransport service - Controls playback (play, pause, stop, seek, etc.)
     AVTransport,
