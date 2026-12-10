@@ -1837,7 +1837,7 @@ impl GroupContext {
 
     /// The group's coordinator now and its IP, or the one this context was
     /// made with when the store does not know the group.
-    fn current_coordinator(&self) -> (SpeakerId, IpAddr) {
+    pub(crate) fn current_coordinator(&self) -> (SpeakerId, IpAddr) {
         self.state_manager
             .get_group(&self.group_id)
             .and_then(|group| {

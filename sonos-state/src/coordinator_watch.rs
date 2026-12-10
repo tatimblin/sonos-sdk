@@ -42,8 +42,11 @@
 //! carries on. A group's values are emitted on its coordinator, so this watch
 //! holds the coordinator's `(id, key)` in the watched set and moves it with
 //! the lease. Its topology lease is on the coordinator too. A watch whose
-//! group id is gone stays where it was: nothing writes that group's values
-//! any more.
+//! group id is gone stays where it was, since nothing writes that group's
+//! values any more, but lets go of its coordinator's `(id, key)`: that
+//! speaker's new group would otherwise emit `ChangeEvent`s nobody watches.
+//! The watch is inert until it is dropped, or until a topology event names
+//! the group id again.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -182,7 +185,7 @@ impl CoordinatorWatches {
             fallback_ip,
             key,
             watched: Arc::clone(watched),
-            told: Mutex::new(told),
+            told: Mutex::new(Some(told)),
             target: Mutex::new(target),
             topology: Mutex::new(topology),
         });
@@ -201,8 +204,18 @@ impl CoordinatorWatches {
         let mut watches = self.watches.lock();
         watches.retain(|watch| watch.strong_count() > 0);
         for routed in watches.iter().filter_map(Weak::upgrade) {
-            // A group that is gone has no coordinator to follow.
-            let Some(at) = routed.anchor.resolve(&store.read(), routed.fallback_ip) else {
+            let (placement, topology_known) = {
+                let store = store.read();
+                let placement = routed.anchor.resolve(&store, routed.fallback_ip);
+                (placement, !store.groups.is_empty())
+            };
+            // A group that is gone has no coordinator to follow. One the
+            // loaded topology no longer has was dissolved, and its old
+            // coordinator's pair now belongs to another group.
+            let Some(at) = placement else {
+                if topology_known {
+                    routed.release_told();
+                }
                 continue;
             };
             let (topology_id, topology_ip) = at.topology;
@@ -282,8 +295,9 @@ struct Routed {
     fallback_ip: IpAddr,
     key: &'static str,
     watched: Arc<RwLock<WatchCounts>>,
-    /// The speaker whose `(id, key)` this watch holds in the watched set.
-    told: Mutex<SpeakerId>,
+    /// The speaker whose `(id, key)` this watch holds in the watched set,
+    /// `None` while its group is gone.
+    told: Mutex<Option<SpeakerId>>,
     /// The coordinator's `service` subscription, under [`target_key`].
     target: Mutex<Lease>,
     /// A topology subscription (the speaker's own, or the group
@@ -365,10 +379,19 @@ impl Routed {
         let target = self.target.lock();
         let now = self.anchor.told(&target.id);
         let mut told = self.told.lock();
-        if *told != *now {
+        if told.as_ref() != Some(now) {
             retain_direct_watch(&self.watched, now, self.key);
-            release_direct_watch(&self.watched, &told, self.key);
-            *told = now.clone();
+            if let Some(old) = told.replace(now.clone()) {
+                release_direct_watch(&self.watched, &old, self.key);
+            }
+        }
+    }
+
+    /// Stop holding any pair in the watched set.
+    fn release_told(&self) {
+        let told = self.told.lock().take();
+        if let Some(old) = told {
+            release_direct_watch(&self.watched, &old, self.key);
         }
     }
 }
@@ -376,7 +399,7 @@ impl Routed {
 impl Drop for Routed {
     fn drop(&mut self) {
         // The leases are released after this, as their fields drop.
-        release_direct_watch(&self.watched, &self.told.lock(), self.key);
+        self.release_told();
     }
 }
 

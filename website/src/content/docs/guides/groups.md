@@ -164,12 +164,14 @@ snapshot of `id`, `coordinator_id`, and `member_ids` as they stood when it was
 built. Re-read `sonos.groups()` or `speaker.group()` after a join or leave to
 see the new topology.
 
-The group's own properties (`volume`, `mute`, `volume_changeable`) follow the
-group rather than that snapshot: when coordination moves to another member,
-a group watch moves with it, and `fetch()` and `set()` go to the new
-coordinator. A speaker that joins another group dissolves its own group, so
-`watch()` on a handle for that group returns an error telling you to take a
-new `Group`.
+The group's own properties (`volume`, `mute`, `volume_changeable`) and its
+methods follow the group rather than that snapshot: when coordination moves to
+another member, a group watch moves with it, and `fetch()`, `set()`,
+`set_relative_volume()`, `add_speaker()`, `coordinator()` and
+`is_coordinator()` go to the new coordinator. A speaker that joins another
+group dissolves its own group, so `watch()` on a handle for that group returns
+an error telling you to take a new `Group`, and a watch taken before that
+reports nothing more.
 
 ## Home theater satellites
 

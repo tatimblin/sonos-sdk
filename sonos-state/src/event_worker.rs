@@ -4007,4 +4007,54 @@ mod tests {
 
         assert_eq!(volume.target().0, group.roam);
     }
+
+    /// Live (2026-12-09): a watch of the Basement's own group's volume, taken
+    /// while it was standalone, kept holding the Basement's pair after it
+    /// joined the Roam and its group id was dissolved. Once it left, its new
+    /// group's `GroupVolume(29)` was emitted to a watcher of the old group.
+    #[test]
+    fn test_a_group_watch_lets_go_of_its_pair_when_its_group_is_gone() {
+        use crate::property::GroupVolume;
+
+        let group = Regrouping::new();
+        group.run(topology(false));
+        let manager = group.watch_basement();
+        let volume = manager
+            .watches
+            .acquire_group(
+                &group.store,
+                &group.watched,
+                &GroupId::new("RINCON_BASEMENT:2"),
+                (&group.basement, BASEMENT_IP.parse().unwrap()),
+                GroupVolume::KEY,
+                Service::GroupRenderingControl,
+            )
+            .unwrap();
+        let events = group.fanout.subscribe().1;
+
+        group.deliver(topology(true), &manager);
+        assert!(
+            !is_pair_watched(&group.watched.read(), &group.basement, GroupVolume::KEY),
+            "the dissolved group's coordinator pair is released"
+        );
+
+        group.deliver(
+            zone_groups(&[
+                ("RINCON_ROAM", "RINCON_ROAM:1", &["RINCON_ROAM"]),
+                ("RINCON_BASEMENT", "RINCON_BASEMENT:3", &["RINCON_BASEMENT"]),
+            ]),
+            &manager,
+        );
+        group.deliver(group_volume_from(BASEMENT_IP, 29), &manager);
+        assert_eq!(told(&events), vec![], "nobody watches the new group");
+
+        // Someone else's watch of the pair outlives the inert one's drop.
+        retain_direct_watch(&group.watched, &group.basement, GroupVolume::KEY);
+        drop(volume);
+        assert!(is_pair_watched(
+            &group.watched.read(),
+            &group.basement,
+            GroupVolume::KEY
+        ));
+    }
 }
