@@ -10,7 +10,30 @@ use crate::SonosClient;
 ///
 /// Canonical type used by both UPnP event streaming and polling.
 /// Fields match the UPnP GroupRenderingControl event data 1:1.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// `#[non_exhaustive]`, so a new event variable is not a breaking change.
+/// Outside this crate, start from `GroupRenderingControlState::default()` (every field
+/// empty) and set the fields you need:
+///
+/// ```
+/// use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
+///
+/// let mut state = GroupRenderingControlState::default();
+/// state.group_volume = Some(20);
+/// ```
+///
+/// A struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
+///
+/// let state = GroupRenderingControlState {
+///     group_volume: Some(20),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct GroupRenderingControlState {
     /// Current group volume level (0-100)
     pub group_volume: Option<u16>,

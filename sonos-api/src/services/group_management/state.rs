@@ -9,7 +9,30 @@ use serde::{Deserialize, Serialize};
 ///
 /// Canonical type used by UPnP event streaming.
 /// GroupManagement has no Get operations, so polling returns a stable empty state.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// `#[non_exhaustive]`, so a new event variable is not a breaking change.
+/// Outside this crate, start from `GroupManagementState::default()` (every field
+/// empty) and set the fields you need:
+///
+/// ```
+/// use sonos_api::services::group_management::state::GroupManagementState;
+///
+/// let mut state = GroupManagementState::default();
+/// state.local_group_uuid = Some("RINCON_1:1".to_string());
+/// ```
+///
+/// A struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::group_management::state::GroupManagementState;
+///
+/// let state = GroupManagementState {
+///     local_group_uuid: Some("RINCON_1:1".to_string()),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct GroupManagementState {
     /// Whether the group coordinator is local to this device
     pub group_coordinator_is_local: Option<bool>,

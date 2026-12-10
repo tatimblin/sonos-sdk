@@ -982,13 +982,13 @@ impl Fetchable for CurrentTrack {
             Some(response.track_meta_data.as_str())
         };
         let (title, artist, album, album_art_uri) = sonos_state::parse_track_metadata(metadata);
-        CurrentTrack {
-            title,
-            artist,
-            album,
-            album_art_uri,
-            uri: Some(response.track_uri).filter(|s| !s.is_empty()),
-        }
+        let mut track = CurrentTrack::new();
+        track.title = title;
+        track.artist = artist;
+        track.album = album;
+        track.album_art_uri = album_art_uri;
+        track.uri = Some(response.track_uri).filter(|s| !s.is_empty());
+        track
     }
 }
 

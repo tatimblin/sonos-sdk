@@ -10,7 +10,30 @@ use crate::SonosClient;
 ///
 /// Canonical type used by both UPnP event streaming and polling.
 /// Fields match the UPnP AVTransport event data 1:1.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// `#[non_exhaustive]`, so a new event variable is not a breaking change.
+/// Outside this crate, start from `AVTransportState::default()` (every field
+/// empty) and set the fields you need:
+///
+/// ```
+/// use sonos_api::services::av_transport::state::AVTransportState;
+///
+/// let mut state = AVTransportState::default();
+/// state.transport_state = Some("PLAYING".to_string());
+/// ```
+///
+/// A struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::av_transport::state::AVTransportState;
+///
+/// let state = AVTransportState {
+///     transport_state: Some("PLAYING".to_string()),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct AVTransportState {
     /// Current transport state (PLAYING, PAUSED_PLAYBACK, STOPPED, etc.)
     pub transport_state: Option<String>,

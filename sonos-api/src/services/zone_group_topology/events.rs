@@ -141,15 +141,76 @@ struct Satellite {
 }
 
 /// Information about a single zone group (public interface for sonos-events)
+///
+/// `#[non_exhaustive]`, so a new topology attribute is not a breaking change.
+/// Outside this crate, build one with [`ZoneGroupInfo::new`]; a struct literal
+/// does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::zone_group_topology::ZoneGroupInfo;
+///
+/// let group = ZoneGroupInfo {
+///     coordinator: "RINCON_1".to_string(),
+///     id: "RINCON_1:1".to_string(),
+///     members: vec![],
+/// };
+/// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct ZoneGroupInfo {
     pub coordinator: String,
     pub id: String,
     pub members: Vec<ZoneGroupMemberInfo>,
 }
 
+impl ZoneGroupInfo {
+    pub fn new(
+        coordinator: impl Into<String>,
+        id: impl Into<String>,
+        members: Vec<ZoneGroupMemberInfo>,
+    ) -> Self {
+        Self {
+            coordinator: coordinator.into(),
+            id: id.into(),
+            members,
+        }
+    }
+}
+
 /// Information about a speaker in a zone group (public interface for sonos-events)
+///
+/// `#[non_exhaustive]`, so a new topology attribute is not a breaking change.
+/// Outside this crate, build one with [`ZoneGroupMemberInfo::new`] and set the
+/// other fields on the result:
+///
+/// ```
+/// use sonos_api::services::zone_group_topology::ZoneGroupMemberInfo;
+///
+/// let mut member = ZoneGroupMemberInfo::new(
+///     "RINCON_1",
+///     "http://192.168.1.20:1400/xml/device_description.xml",
+///     "Kitchen",
+/// );
+/// member.boot_seq = 42;
+/// ```
+///
+/// A struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::zone_group_topology::{NetworkInfo, ZoneGroupMemberInfo};
+///
+/// let member = ZoneGroupMemberInfo {
+///     uuid: "RINCON_1".to_string(),
+///     location: String::new(),
+///     zone_name: "Kitchen".to_string(),
+///     software_version: String::new(),
+///     boot_seq: 0,
+///     network_info: NetworkInfo::default(),
+///     satellites: vec![],
+/// };
+/// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct ZoneGroupMemberInfo {
     pub uuid: String,
     pub location: String,
@@ -160,8 +221,42 @@ pub struct ZoneGroupMemberInfo {
     pub satellites: Vec<SatelliteInfo>,
 }
 
+impl ZoneGroupMemberInfo {
+    /// A member with an empty software version, a `boot_seq` of 0,
+    /// [`NetworkInfo::default`] and no satellites.
+    pub fn new(
+        uuid: impl Into<String>,
+        location: impl Into<String>,
+        zone_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            uuid: uuid.into(),
+            location: location.into(),
+            zone_name: zone_name.into(),
+            software_version: String::new(),
+            boot_seq: 0,
+            network_info: NetworkInfo::default(),
+            satellites: Vec::new(),
+        }
+    }
+}
+
 /// Network configuration information for a speaker
+///
+/// `#[non_exhaustive]`, so a new network attribute is not a breaking change.
+/// Outside this crate, start from [`NetworkInfo::default`] and set fields on
+/// it; a struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::zone_group_topology::NetworkInfo;
+///
+/// let info = NetworkInfo {
+///     eth_link: "1".to_string(),
+///     ..NetworkInfo::default()
+/// };
+/// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct NetworkInfo {
     pub wireless_mode: String,
     pub wifi_enabled: String,
@@ -183,13 +278,48 @@ impl Default for NetworkInfo {
 }
 
 /// Information about a satellite speaker
+///
+/// `#[non_exhaustive]`, so a new topology attribute is not a breaking change.
+/// Outside this crate, build one with [`SatelliteInfo::new`] and set the other
+/// fields on the result; a struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::zone_group_topology::SatelliteInfo;
+///
+/// let satellite = SatelliteInfo {
+///     uuid: "RINCON_2".to_string(),
+///     location: String::new(),
+///     zone_name: "Den".to_string(),
+///     ht_sat_chan_map_set: String::new(),
+///     invisible: "1".to_string(),
+/// };
+/// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct SatelliteInfo {
     pub uuid: String,
     pub location: String,
     pub zone_name: String,
     pub ht_sat_chan_map_set: String,
     pub invisible: String,
+}
+
+impl SatelliteInfo {
+    /// A satellite with an empty `ht_sat_chan_map_set` and `invisible`: what
+    /// the parser produces when the topology omits those attributes.
+    pub fn new(
+        uuid: impl Into<String>,
+        location: impl Into<String>,
+        zone_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            uuid: uuid.into(),
+            location: location.into(),
+            zone_name: zone_name.into(),
+            ht_sat_chan_map_set: String::new(),
+            invisible: String::new(),
+        }
+    }
 }
 
 /// Parse raw ZoneGroupState XML into ZoneGroupInfo structs.

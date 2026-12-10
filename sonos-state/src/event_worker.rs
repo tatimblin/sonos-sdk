@@ -1290,19 +1290,10 @@ mod tests {
             EventSource::UPnPNotification {
                 subscription_id: "uuid:test".to_string(),
             },
-            EventData::RenderingControl(RenderingControlState {
-                master_volume: Some(volume.to_string()),
-                master_mute: None,
-                bass: None,
-                treble: None,
-                loudness: None,
-                lf_volume: None,
-                rf_volume: None,
-                lf_mute: None,
-                rf_mute: None,
-                balance: None,
-                other_channels: std::collections::HashMap::new(),
-                home_theater: Default::default(),
+            EventData::RenderingControl({
+                let mut state = RenderingControlState::default();
+                state.master_volume = Some(volume.to_string());
+                state
             }),
             observed_at,
         )
@@ -1554,19 +1545,10 @@ mod tests {
                 EventSource::UPnPNotification {
                     subscription_id: "uuid:test".to_string(),
                 },
-                EventData::RenderingControl(RenderingControlState {
-                    master_volume: Some(volume.to_string()),
-                    master_mute: None,
-                    bass: None,
-                    treble: None,
-                    loudness: None,
-                    lf_volume: None,
-                    rf_volume: None,
-                    lf_mute: None,
-                    rf_mute: None,
-                    balance: None,
-                    other_channels: std::collections::HashMap::new(),
-                    home_theater: Default::default(),
+                EventData::RenderingControl({
+                    let mut state = RenderingControlState::default();
+                    state.master_volume = Some(volume.to_string());
+                    state
                 }),
                 std::time::Instant::now(),
             )

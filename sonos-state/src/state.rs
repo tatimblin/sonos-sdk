@@ -1105,15 +1105,7 @@ impl StateManager {
             ip,
             service,
             event_source,
-            EventData::GroupManagement(
-                sonos_api::services::group_management::state::GroupManagementState {
-                    group_coordinator_is_local: None,
-                    local_group_uuid: None,
-                    reset_volume_after: None,
-                    virtual_line_in_group_id: None,
-                    volume_av_transport_uri: None,
-                },
-            ),
+            EventData::GroupManagement(Default::default()),
             Instant::now(),
         );
         crate::event_worker::record_delivery(&self.polled, &event);

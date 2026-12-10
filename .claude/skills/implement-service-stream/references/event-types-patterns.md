@@ -73,10 +73,16 @@ that can disagree with the event's own routing.
 
 ## Existing State Type Examples
 
+Every service state struct is `#[non_exhaustive]` and derives `Default`, so adding a
+field for a newly modelled event variable is not a breaking change. Other crates
+(sonos-events, sonos-state, their tests) cannot use a struct literal: they start from
+`State::default()` and assign fields. A new state type follows the same pattern.
+
 ### AVTransportState (Transport State)
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct AVTransportState {
     pub transport_state: Option<String>,      // PLAYING, PAUSED_PLAYBACK, STOPPED
     pub transport_status: Option<String>,     // OK, ERROR_OCCURRED

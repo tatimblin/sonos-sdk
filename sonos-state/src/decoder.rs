@@ -763,23 +763,9 @@ mod tests {
     fn test_decode_av_transport_skips_position_when_rel_time_garbage() {
         // Garbage RelTime must not silently become position 0:00, which is
         // indistinguishable from a track that just started.
-        let event = AVTransportState {
-            transport_state: None,
-            transport_status: None,
-            speed: None,
-            current_track_uri: None,
-            track_duration: Some("0:03:45".to_string()),
-            rel_time: Some("garbage".to_string()),
-            abs_time: None,
-            rel_count: None,
-            abs_count: None,
-            play_mode: None,
-            crossfade_mode: None,
-            track_metadata: None,
-            next_track_uri: None,
-            next_track_metadata: None,
-            queue_length: None,
-        };
+        let mut event = AVTransportState::default();
+        event.track_duration = Some("0:03:45".to_string());
+        event.rel_time = Some("garbage".to_string());
 
         let changes = decode_av_transport(&event);
 
@@ -855,32 +841,29 @@ mod tests {
     #[test]
     fn test_decode_topology_extracts_ips_and_satellites() {
         use sonos_api::services::zone_group_topology::events::{
-            NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+            SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
         };
         use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
 
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: "RINCON_MAIN".to_string(),
-                id: "RINCON_MAIN:1".to_string(),
-                members: vec![ZoneGroupMemberInfo {
-                    uuid: "RINCON_MAIN".to_string(),
-                    location: "http://192.168.4.100:1400/xml/device_description.xml".to_string(),
-                    zone_name: "Living Room".to_string(),
-                    software_version: "56.0".to_string(),
-                    boot_seq: 42,
-                    network_info: NetworkInfo::default(),
-                    satellites: vec![SatelliteInfo {
-                        uuid: "RINCON_SAT".to_string(),
-                        location: "http://192.168.4.101:1400/xml/device_description.xml"
-                            .to_string(),
-                        zone_name: "Living Room".to_string(),
-                        ht_sat_chan_map_set: "".to_string(),
-                        invisible: "1".to_string(),
-                    }],
-                }],
-            }],
-        };
+        let mut satellite = SatelliteInfo::new(
+            "RINCON_SAT",
+            "http://192.168.4.101:1400/xml/device_description.xml",
+            "Living Room",
+        );
+        satellite.invisible = "1".to_string();
+        let mut main = ZoneGroupMemberInfo::new(
+            "RINCON_MAIN",
+            "http://192.168.4.100:1400/xml/device_description.xml",
+            "Living Room",
+        );
+        main.software_version = "56.0".to_string();
+        main.boot_seq = 42;
+        main.satellites = vec![satellite];
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_MAIN",
+            "RINCON_MAIN:1",
+            vec![main],
+        )]);
 
         let changes = decode_topology_event(&event);
 
@@ -917,33 +900,30 @@ mod tests {
     /// `(uuid, HTSatChanMapSet)` pairs.
     fn home_theater_topology(main: &str, satellites: &[(&str, &str)]) -> ZoneGroupTopologyState {
         use sonos_api::services::zone_group_topology::events::{
-            NetworkInfo, SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+            SatelliteInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
         };
 
-        ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: main.to_string(),
-                id: format!("{main}:1"),
-                members: vec![ZoneGroupMemberInfo {
-                    uuid: main.to_string(),
-                    location: "http://192.168.5.62:1400/xml/device_description.xml".to_string(),
-                    zone_name: "Basement".to_string(),
-                    software_version: "86.2-70230".to_string(),
-                    boot_seq: 1,
-                    network_info: NetworkInfo::default(),
-                    satellites: satellites
-                        .iter()
-                        .map(|(uuid, map)| SatelliteInfo {
-                            uuid: uuid.to_string(),
-                            location: String::new(),
-                            zone_name: "Basement".to_string(),
-                            ht_sat_chan_map_set: map.to_string(),
-                            invisible: "1".to_string(),
-                        })
-                        .collect(),
-                }],
-            }],
-        }
+        let mut member = ZoneGroupMemberInfo::new(
+            main,
+            "http://192.168.5.62:1400/xml/device_description.xml",
+            "Basement",
+        );
+        member.software_version = "86.2-70230".to_string();
+        member.boot_seq = 1;
+        member.satellites = satellites
+            .iter()
+            .map(|(uuid, map)| {
+                let mut satellite = SatelliteInfo::new(*uuid, "", "Basement");
+                satellite.ht_sat_chan_map_set = map.to_string();
+                satellite.invisible = "1".to_string();
+                satellite
+            })
+            .collect();
+        ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            main,
+            format!("{main}:1"),
+            vec![member],
+        )])
     }
 
     /// Basement's live topology: a Playbar with two Sonos One surrounds. Each
@@ -1018,17 +998,16 @@ mod tests {
     #[test]
     fn test_decode_home_theater_settings() {
         let some = |v: &str| Some(v.to_string());
-        let ht = HomeTheaterState {
-            sub_enabled: some("1"),
-            sub_gain: some("-2"),
-            surround_enabled: some("0"),
-            surround_level: some("8"),
-            music_surround_level: some("99"), // out of range: clamped
-            surround_mode: some("1"),
-            night_mode: some("0"),
-            dialog_level: some("1"),
-            audio_delay: some("3"),
-        };
+        let mut ht = HomeTheaterState::default();
+        ht.sub_enabled = some("1");
+        ht.sub_gain = some("-2");
+        ht.surround_enabled = some("0");
+        ht.surround_level = some("8");
+        ht.music_surround_level = some("99"); // out of range: clamped
+        ht.surround_mode = some("1");
+        ht.night_mode = some("0");
+        ht.dialog_level = some("1");
+        ht.audio_delay = some("3");
         let mut changes = vec![];
         decode_home_theater(&ht, &mut changes);
 
@@ -1051,12 +1030,10 @@ mod tests {
 
     #[test]
     fn test_decode_home_theater_skips_absent_and_garbled_values() {
-        let ht = HomeTheaterState {
-            sub_gain: Some("loud".to_string()),
-            surround_mode: Some("7".to_string()),
-            night_mode: Some("1".to_string()),
-            ..Default::default()
-        };
+        let mut ht = HomeTheaterState::default();
+        ht.sub_gain = Some("loud".to_string());
+        ht.surround_mode = Some("7".to_string());
+        ht.night_mode = Some("1".to_string());
         let mut changes = vec![];
         decode_home_theater(&ht, &mut changes);
         assert_eq!(changes.len(), 1);
@@ -1068,20 +1045,12 @@ mod tests {
 
     #[test]
     fn test_decode_rendering_control() {
-        let event = RenderingControlState {
-            master_volume: Some("50".to_string()),
-            master_mute: Some("0".to_string()),
-            bass: Some("5".to_string()),
-            treble: Some("-3".to_string()),
-            loudness: Some("1".to_string()),
-            lf_volume: None,
-            rf_volume: None,
-            lf_mute: None,
-            rf_mute: None,
-            balance: None,
-            other_channels: std::collections::HashMap::new(),
-            home_theater: Default::default(),
-        };
+        let mut event = RenderingControlState::default();
+        event.master_volume = Some("50".to_string());
+        event.master_mute = Some("0".to_string());
+        event.bass = Some("5".to_string());
+        event.treble = Some("-3".to_string());
+        event.loudness = Some("1".to_string());
 
         let changes = decode_rendering_control(&event);
 
@@ -1104,23 +1073,11 @@ mod tests {
 
     #[test]
     fn test_decode_av_transport() {
-        let event = AVTransportState {
-            transport_state: Some("PLAYING".to_string()),
-            transport_status: None,
-            speed: None,
-            current_track_uri: Some("x-sonos-spotify:track123".to_string()),
-            track_duration: Some("0:03:45".to_string()),
-            rel_time: Some("0:01:30".to_string()),
-            abs_time: None,
-            rel_count: None,
-            abs_count: None,
-            play_mode: None,
-            crossfade_mode: None,
-            track_metadata: None,
-            next_track_uri: None,
-            next_track_metadata: None,
-            queue_length: None,
-        };
+        let mut event = AVTransportState::default();
+        event.transport_state = Some("PLAYING".to_string());
+        event.current_track_uri = Some("x-sonos-spotify:track123".to_string());
+        event.track_duration = Some("0:03:45".to_string());
+        event.rel_time = Some("0:01:30".to_string());
 
         let changes = decode_av_transport(&event);
 
@@ -1136,22 +1093,10 @@ mod tests {
 
     #[test]
     fn test_decode_av_transport_play_mode() {
-        let event = |mode: &str| AVTransportState {
-            transport_state: None,
-            transport_status: None,
-            speed: None,
-            current_track_uri: None,
-            track_duration: None,
-            rel_time: None,
-            abs_time: None,
-            rel_count: None,
-            abs_count: None,
-            play_mode: Some(mode.to_string()),
-            crossfade_mode: None,
-            track_metadata: None,
-            next_track_uri: None,
-            next_track_metadata: None,
-            queue_length: None,
+        let event = |mode: &str| {
+            let mut event = AVTransportState::default();
+            event.play_mode = Some(mode.to_string());
+            event
         };
 
         let changes = decode_av_transport(&event("SHUFFLE_NOREPEAT"));
@@ -1169,23 +1114,8 @@ mod tests {
 
     #[test]
     fn test_decode_av_transport_crossfade_mode() {
-        let event = AVTransportState {
-            transport_state: None,
-            transport_status: None,
-            speed: None,
-            current_track_uri: None,
-            track_duration: None,
-            rel_time: None,
-            abs_time: None,
-            rel_count: None,
-            abs_count: None,
-            play_mode: None,
-            crossfade_mode: Some("1".to_string()),
-            track_metadata: None,
-            next_track_uri: None,
-            next_track_metadata: None,
-            queue_length: None,
-        };
+        let mut event = AVTransportState::default();
+        event.crossfade_mode = Some("1".to_string());
 
         let changes = decode_av_transport(&event);
         assert!(
@@ -1199,11 +1129,10 @@ mod tests {
 
     #[test]
     fn test_decode_group_rendering_control() {
-        let event = GroupRenderingControlState {
-            group_volume: Some(42),
-            group_mute: Some(false),
-            group_volume_changeable: Some(true),
-        };
+        let mut event = GroupRenderingControlState::default();
+        event.group_volume = Some(42);
+        event.group_mute = Some(false);
+        event.group_volume_changeable = Some(true);
 
         let changes = decode_group_rendering_control(&event);
 
@@ -1230,11 +1159,8 @@ mod tests {
 
     #[test]
     fn test_decode_group_rendering_control_clamps_volume() {
-        let event = GroupRenderingControlState {
-            group_volume: Some(150),
-            group_mute: None,
-            group_volume_changeable: None,
-        };
+        let mut event = GroupRenderingControlState::default();
+        event.group_volume = Some(150);
 
         let changes = decode_group_rendering_control(&event);
 
@@ -1249,11 +1175,8 @@ mod tests {
 
     #[test]
     fn test_decode_group_rendering_control_no_volume() {
-        let event = GroupRenderingControlState {
-            group_volume: None,
-            group_mute: Some(true),
-            group_volume_changeable: None,
-        };
+        let mut event = GroupRenderingControlState::default();
+        event.group_mute = Some(true);
 
         let changes = decode_group_rendering_control(&event);
         assert_eq!(changes.len(), 1);
@@ -1320,9 +1243,7 @@ mod tests {
     // Unit Tests for decode_topology_event
     // ========================================================================
 
-    use sonos_api::services::zone_group_topology::events::{
-        NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
-    };
+    use sonos_api::services::zone_group_topology::events::{ZoneGroupInfo, ZoneGroupMemberInfo};
 
     /// Helper to create a ZoneGroupMemberInfo for testing
     fn make_member(uuid: &str, zone_name: &str) -> ZoneGroupMemberInfo {
@@ -1334,33 +1255,24 @@ mod tests {
         zone_name: &str,
         boot_seq: u32,
     ) -> ZoneGroupMemberInfo {
-        ZoneGroupMemberInfo {
-            uuid: uuid.to_string(),
-            location: "http://192.168.1.100:1400/xml/device_description.xml".to_string(),
-            zone_name: zone_name.to_string(),
-            software_version: "79.1-56030".to_string(),
-            boot_seq,
-            network_info: NetworkInfo {
-                wireless_mode: "0".to_string(),
-                wifi_enabled: "1".to_string(),
-                eth_link: "1".to_string(),
-                channel_freq: "2412".to_string(),
-                behind_wifi_extender: "0".to_string(),
-            },
-            satellites: vec![],
-        }
+        let mut member = ZoneGroupMemberInfo::new(
+            uuid,
+            "http://192.168.1.100:1400/xml/device_description.xml",
+            zone_name,
+        );
+        member.software_version = "79.1-56030".to_string();
+        member.boot_seq = boot_seq;
+        member
     }
 
     #[test]
     fn test_decode_topology_single_group_one_speaker() {
         // Single speaker in a standalone group
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: "RINCON_111111111111".to_string(),
-                id: "RINCON_111111111111:0".to_string(),
-                members: vec![make_member("RINCON_111111111111", "Living Room")],
-            }],
-        };
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111111111111".to_string(),
+            "RINCON_111111111111:0".to_string(),
+            vec![make_member("RINCON_111111111111", "Living Room")],
+        )]);
 
         let result = decode_topology_event(&event);
 
@@ -1383,17 +1295,15 @@ mod tests {
     #[test]
     fn test_decode_topology_single_group_multiple_speakers() {
         // Group with 3 speakers: coordinator + 2 members
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: "RINCON_111111111111".to_string(),
-                id: "RINCON_111111111111:0".to_string(),
-                members: vec![
-                    make_member("RINCON_111111111111", "Living Room"),
-                    make_member("RINCON_222222222222", "Kitchen"),
-                    make_member("RINCON_333333333333", "Bedroom"),
-                ],
-            }],
-        };
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111111111111".to_string(),
+            "RINCON_111111111111:0".to_string(),
+            vec![
+                make_member("RINCON_111111111111", "Living Room"),
+                make_member("RINCON_222222222222", "Kitchen"),
+                make_member("RINCON_333333333333", "Bedroom"),
+            ],
+        )]);
 
         let result = decode_topology_event(&event);
 
@@ -1436,23 +1346,21 @@ mod tests {
     #[test]
     fn test_decode_topology_multiple_groups() {
         // Two separate groups
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![
-                ZoneGroupInfo {
-                    coordinator: "RINCON_111111111111".to_string(),
-                    id: "RINCON_111111111111:0".to_string(),
-                    members: vec![
-                        make_member("RINCON_111111111111", "Living Room"),
-                        make_member("RINCON_222222222222", "Kitchen"),
-                    ],
-                },
-                ZoneGroupInfo {
-                    coordinator: "RINCON_333333333333".to_string(),
-                    id: "RINCON_333333333333:0".to_string(),
-                    members: vec![make_member("RINCON_333333333333", "Bedroom")],
-                },
-            ],
-        };
+        let event = ZoneGroupTopologyState::new(vec![
+            ZoneGroupInfo::new(
+                "RINCON_111111111111".to_string(),
+                "RINCON_111111111111:0".to_string(),
+                vec![
+                    make_member("RINCON_111111111111", "Living Room"),
+                    make_member("RINCON_222222222222", "Kitchen"),
+                ],
+            ),
+            ZoneGroupInfo::new(
+                "RINCON_333333333333".to_string(),
+                "RINCON_333333333333:0".to_string(),
+                vec![make_member("RINCON_333333333333", "Bedroom")],
+            ),
+        ]);
 
         let result = decode_topology_event(&event);
 
@@ -1505,9 +1413,7 @@ mod tests {
     #[test]
     fn test_decode_topology_empty_event() {
         // Empty topology (no groups)
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![],
-        };
+        let event = ZoneGroupTopologyState::new(vec![]);
 
         let result = decode_topology_event(&event);
 
@@ -1517,16 +1423,14 @@ mod tests {
 
     #[test]
     fn test_decode_topology_extracts_boot_seq_values() {
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: "RINCON_111111111111".to_string(),
-                id: "RINCON_111111111111:0".to_string(),
-                members: vec![
-                    make_member_with_boot_seq("RINCON_111111111111", "Living Room", 42),
-                    make_member_with_boot_seq("RINCON_222222222222", "Kitchen", 17),
-                ],
-            }],
-        };
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111111111111".to_string(),
+            "RINCON_111111111111:0".to_string(),
+            vec![
+                make_member_with_boot_seq("RINCON_111111111111", "Living Room", 42),
+                make_member_with_boot_seq("RINCON_222222222222", "Kitchen", 17),
+            ],
+        )]);
 
         let result = decode_topology_event(&event);
 
@@ -1550,13 +1454,11 @@ mod tests {
     #[test]
     fn test_decode_topology_boot_seq_defaults_to_zero() {
         // make_member() uses boot_seq: 0
-        let event = ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: "RINCON_111111111111".to_string(),
-                id: "RINCON_111111111111:0".to_string(),
-                members: vec![make_member("RINCON_111111111111", "Living Room")],
-            }],
-        };
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111111111111".to_string(),
+            "RINCON_111111111111:0".to_string(),
+            vec![make_member("RINCON_111111111111", "Living Room")],
+        )]);
 
         let result = decode_topology_event(&event);
 
@@ -1573,9 +1475,7 @@ mod tests {
 mod property_tests {
     use super::*;
     use proptest::prelude::*;
-    use sonos_api::services::zone_group_topology::events::{
-        NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
-    };
+    use sonos_api::services::zone_group_topology::events::{ZoneGroupInfo, ZoneGroupMemberInfo};
 
     /// Strategy for generating valid RINCON-style speaker UUIDs
     fn speaker_uuid_strategy() -> impl Strategy<Value = String> {
@@ -1585,21 +1485,11 @@ mod property_tests {
     /// Strategy for generating a zone group member
     fn zone_group_member_strategy() -> impl Strategy<Value = ZoneGroupMemberInfo> {
         (speaker_uuid_strategy(), "[A-Za-z ]{3,15}").prop_map(|(uuid, zone_name)| {
-            ZoneGroupMemberInfo {
+            ZoneGroupMemberInfo::new(
                 uuid,
-                location: "http://192.168.1.100:1400/xml/device_description.xml".to_string(),
-                zone_name: zone_name.trim().to_string(),
-                software_version: "79.1-56030".to_string(),
-                boot_seq: 0,
-                network_info: NetworkInfo {
-                    wireless_mode: "0".to_string(),
-                    wifi_enabled: "1".to_string(),
-                    eth_link: "1".to_string(),
-                    channel_freq: "2412".to_string(),
-                    behind_wifi_extender: "0".to_string(),
-                },
-                satellites: vec![],
-            }
+                "http://192.168.1.100:1400/xml/device_description.xml",
+                zone_name.trim(),
+            )
         })
     }
 
@@ -1609,18 +1499,14 @@ mod property_tests {
             // First member is always the coordinator
             let coordinator = members[0].uuid.clone();
             let group_id = format!("{coordinator}:0");
-            Just(ZoneGroupInfo {
-                coordinator,
-                id: group_id,
-                members,
-            })
+            Just(ZoneGroupInfo::new(coordinator, group_id, members))
         })
     }
 
     /// Strategy for generating a topology event with 1-3 groups
     fn topology_event_strategy() -> impl Strategy<Value = ZoneGroupTopologyState> {
         proptest::collection::vec(zone_group_strategy(), 1..=3)
-            .prop_map(|zone_groups| ZoneGroupTopologyState { zone_groups })
+            .prop_map(ZoneGroupTopologyState::new)
     }
 
     proptest! {

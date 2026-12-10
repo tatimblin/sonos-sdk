@@ -11,7 +11,30 @@ use crate::SonosClient;
 ///
 /// Canonical type used by both UPnP event streaming and polling.
 /// Fields match the UPnP RenderingControl event data 1:1.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// `#[non_exhaustive]`, so a new event variable is not a breaking change.
+/// Outside this crate, start from `RenderingControlState::default()` (every field
+/// empty) and set the fields you need:
+///
+/// ```
+/// use sonos_api::services::rendering_control::state::RenderingControlState;
+///
+/// let mut state = RenderingControlState::default();
+/// state.master_volume = Some("20".to_string());
+/// ```
+///
+/// A struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::rendering_control::state::RenderingControlState;
+///
+/// let state = RenderingControlState {
+///     master_volume: Some("20".to_string()),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct RenderingControlState {
     /// Current volume level (0-100) for Master channel
     pub master_volume: Option<String>,
@@ -57,7 +80,30 @@ pub struct RenderingControlState {
 /// See `EqType` for what each one means and its range. A field is `None` when
 /// the event didn't carry it, which is the usual case: Sonos sends only what
 /// changed, and only soundbars and speakers with a bonded sub send these.
+///
+/// `#[non_exhaustive]`, so a new event variable is not a breaking change.
+/// Outside this crate, start from `HomeTheaterState::default()` (every field
+/// empty) and set the fields you need:
+///
+/// ```
+/// use sonos_api::services::rendering_control::state::HomeTheaterState;
+///
+/// let mut state = HomeTheaterState::default();
+/// state.night_mode = Some("1".to_string());
+/// ```
+///
+/// A struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::rendering_control::state::HomeTheaterState;
+///
+/// let state = HomeTheaterState {
+///     night_mode: Some("1".to_string()),
+///     ..Default::default()
+/// };
+/// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct HomeTheaterState {
     pub sub_enabled: Option<String>,
     pub sub_gain: Option<String>,
