@@ -401,7 +401,9 @@ Every built-in property implements `SonosProperty` (`src/property.rs`) and overr
 `to_change()`. AVTransport events carry only `SleepTimerGeneration` for `SleepTimer`, never the
 remaining time: the decoder turns generation `0` into `SleepTimer::off()`, and any other
 generation is a `Trigger::Counter` refresh (§3.1 step 9). A timer that runs out sends no event,
-so `remaining_ms` stays the last fetched snapshot until something reads or sets it again. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+so `remaining_ms` stays the last fetched snapshot until something reads or sets it again.
+`TransportActions` keeps every token of `CurrentTransportActions`, known or not, and its
+`can_*()` accessors match case-insensitively; the coordinator sends it only when it changes. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track) and

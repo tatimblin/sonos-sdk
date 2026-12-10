@@ -25,10 +25,10 @@ use sonos_api::operation::{ComposableOperation, UPnPOperation, ValidationError};
 use sonos_api::services::{
     av_transport::{
         self, AddURIToQueueResponse, BecomeCoordinatorOfStandaloneGroupResponse,
-        CreateSavedQueueResponse, GetCrossfadeModeResponse, GetCurrentTransportActionsResponse,
-        GetDeviceCapabilitiesResponse, GetMediaInfoResponse,
-        GetRemainingSleepTimerDurationResponse, GetRunningAlarmPropertiesResponse,
-        GetTransportSettingsResponse, RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
+        CreateSavedQueueResponse, GetCrossfadeModeResponse, GetDeviceCapabilitiesResponse,
+        GetMediaInfoResponse, GetRemainingSleepTimerDurationResponse,
+        GetRunningAlarmPropertiesResponse, GetTransportSettingsResponse,
+        RemoveTrackRangeFromQueueResponse, SaveQueueResponse,
     },
     rendering_control::{self, SetRelativeVolumeResponse},
 };
@@ -82,7 +82,7 @@ use crate::property::{
     MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
     PositionHandle, PropertyHandle, SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle,
     SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TrebleHandle, VolumeHandle,
+    SurroundModeHandle, TransportActionsHandle, TrebleHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -191,6 +191,10 @@ pub struct Speaker {
     /// set, change and cancel; a timer that runs out sends no event, so
     /// `remaining_ms` is a snapshot from the last fetch and does not count down
     pub sleep_timer: SleepTimerHandle,
+    /// Which transport actions the current source allows (play, pause, next,
+    /// previous, seek...), for enabling transport buttons. Owned by the group
+    /// coordinator; a member reads the coordinator's copy
+    pub transport_actions: TransportActionsHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -250,6 +254,7 @@ impl Speaker {
             play_mode: PropertyHandle::new(Arc::clone(&context)),
             crossfade_mode: PropertyHandle::new(Arc::clone(&context)),
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
+            transport_actions: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
@@ -473,13 +478,6 @@ impl Speaker {
     /// Get transport settings (play mode, recording quality)
     pub fn get_transport_settings(&self) -> Result<GetTransportSettingsResponse, SdkError> {
         self.exec(av_transport::get_transport_settings().build())
-    }
-
-    /// Get currently available transport actions
-    pub fn get_current_transport_actions(
-        &self,
-    ) -> Result<GetCurrentTransportActionsResponse, SdkError> {
-        self.exec(av_transport::get_current_transport_actions().build())
     }
 
     // ========================================================================
@@ -853,9 +851,6 @@ mod tests {
         assert_void(speaker.set_next_av_transport_uri("", ""));
         assert_response::<GetMediaInfoResponse>(speaker.get_media_info());
         assert_response::<GetTransportSettingsResponse>(speaker.get_transport_settings());
-        assert_response::<GetCurrentTransportActionsResponse>(
-            speaker.get_current_transport_actions(),
-        );
         assert_void(speaker.set_play_mode(PlayMode::Normal));
         assert_response::<GetCrossfadeModeResponse>(speaker.get_crossfade_mode());
         assert_void(speaker.set_crossfade_mode(true));

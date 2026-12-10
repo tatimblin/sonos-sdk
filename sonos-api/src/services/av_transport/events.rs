@@ -78,6 +78,9 @@ struct AVTransportInstance {
 
     #[serde(rename = "SleepTimerGeneration", default)]
     pub sleep_timer_generation: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "CurrentTransportActions", default)]
+    pub current_transport_actions: Option<xml_utils::ValueAttribute>,
 }
 
 impl AVTransportEvent {
@@ -237,6 +240,17 @@ impl AVTransportEvent {
             .and_then(|v| v.val.parse().ok())
     }
 
+    /// Get the transport actions the current source allows, as the comma
+    /// list Sonos sends (`"Set, Stop, Pause, Play, Next"`)
+    pub fn current_transport_actions(&self) -> Option<String> {
+        self.property
+            .last_change
+            .instance
+            .current_transport_actions
+            .as_ref()
+            .map(|v| v.val.clone())
+    }
+
     /// Convert parsed UPnP event to canonical state representation.
     pub fn into_state(&self) -> super::state::AVTransportState {
         super::state::AVTransportState {
@@ -256,6 +270,7 @@ impl AVTransportEvent {
             next_track_metadata: self.next_track_metadata(),
             queue_length: self.queue_length(),
             sleep_timer_generation: self.sleep_timer_generation(),
+            current_transport_actions: self.current_transport_actions(),
         }
     }
 
@@ -297,6 +312,7 @@ mod tests {
                 next_track_metadata: None,
                 queue_length: None,
                 sleep_timer_generation: None,
+                current_transport_actions: None,
             },
         };
 
@@ -373,6 +389,7 @@ mod tests {
                             val: "5".to_string(),
                         }),
                         sleep_timer_generation: None,
+                        current_transport_actions: None,
                     },
                 },
             },
@@ -440,5 +457,25 @@ mod tests {
 
         let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
         assert_eq!(state.sleep_timer_generation, Some(3));
+    }
+
+    #[test]
+    fn test_current_transport_actions_parses() {
+        // From a Connect:Amp's first NOTIFY while it played its queue.
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;CurrentTransportActions val="Set, Stop, Pause, Play, X_DLNA_SeekTime, Next, X_DLNA_SeekTrackNr"/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(
+            state.current_transport_actions.as_deref(),
+            Some("Set, Stop, Pause, Play, X_DLNA_SeekTime, Next, X_DLNA_SeekTrackNr")
+        );
     }
 }

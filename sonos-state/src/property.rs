@@ -1006,6 +1006,121 @@ impl CrossfadeMode {
     }
 }
 
+/// Which transport actions the current source allows
+///
+/// Carried as `CurrentTransportActions` in AVTransport `LastChange` events and
+/// read by `GetCurrentTransportActions`. Sonos sends a comma list such as
+/// `"Set, Stop, Pause, Play, X_DLNA_SeekTime, Next, X_DLNA_SeekTrackNr"`, and
+/// sends it only when it changes: switching source, moving off the first track
+/// or turning repeat on (both add `Previous`). Use it to enable or disable
+/// transport buttons.
+///
+/// The actions are the group coordinator's. A group member reports
+/// `"Stop, Play"` for itself, so a member reads the coordinator's copy, as it
+/// does for [`PlaybackState`].
+///
+/// Parsing never fails. Tokens the accessors do not name are kept, so
+/// [`TransportActions::contains`] and [`TransportActions::iter`] still see them.
+///
+/// ```
+/// # use sonos_state::TransportActions;
+/// let actions = TransportActions::from_upnp("Set, Stop, Pause, Play, X_DLNA_SeekTime, Next");
+/// assert!(actions.can_pause() && actions.can_seek_time() && actions.can_next());
+/// assert!(!actions.can_previous());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransportActions {
+    /// Each action as the device named it, in the device's order
+    actions: Vec<String>,
+}
+
+impl Property for TransportActions {
+    const KEY: &'static str = "transport_actions";
+}
+
+impl SonosProperty for TransportActions {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::TransportActions(
+            self.clone(),
+        ))
+    }
+}
+
+impl TransportActions {
+    /// Parse the comma list Sonos sends. Blank entries are dropped, so an
+    /// empty string means no action is allowed.
+    pub fn from_upnp(list: &str) -> Self {
+        let actions = list
+            .split(',')
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self { actions }
+    }
+
+    /// Whether the list names `action`, ignoring ASCII case. Use it for an
+    /// action without its own accessor.
+    pub fn contains(&self, action: &str) -> bool {
+        self.actions.iter().any(|a| a.eq_ignore_ascii_case(action))
+    }
+
+    /// Each action as the device named it, in the device's order
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.actions.iter().map(String::as_str)
+    }
+
+    /// `Play`
+    pub fn can_play(&self) -> bool {
+        self.contains("Play")
+    }
+
+    /// `Pause`. A live stream or a TV input often allows only `Stop`.
+    pub fn can_pause(&self) -> bool {
+        self.contains("Pause")
+    }
+
+    /// `Stop`
+    pub fn can_stop(&self) -> bool {
+        self.contains("Stop")
+    }
+
+    /// `Next`
+    pub fn can_next(&self) -> bool {
+        self.contains("Next")
+    }
+
+    /// `Previous`. Absent on the first track of a queue unless repeat is on.
+    pub fn can_previous(&self) -> bool {
+        self.contains("Previous")
+    }
+
+    /// `X_DLNA_SeekTime`: seeking within the current track
+    pub fn can_seek_time(&self) -> bool {
+        self.contains("X_DLNA_SeekTime")
+    }
+
+    /// `X_DLNA_SeekTrackNr`: jumping to a track number in the queue
+    pub fn can_seek_track(&self) -> bool {
+        self.contains("X_DLNA_SeekTrackNr")
+    }
+
+    /// `Set`: whether a new source can be set (`SetAVTransportURI`)
+    pub fn can_set(&self) -> bool {
+        self.contains("Set")
+    }
+}
+
+impl std::fmt::Display for TransportActions {
+    /// The comma list as Sonos writes it
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.actions.join(", "))
+    }
+}
+
 /// Sleep timer state, as of the last time it was read or set
 ///
 /// AVTransport events never carry the remaining time, only
@@ -1423,6 +1538,38 @@ mod tests {
         }
         assert_eq!(PlaybackSource::from_uri(""), None);
         assert_eq!(PlaybackSource::from_uri("  "), None);
+    }
+
+    #[test]
+    fn test_transport_actions_accessors() {
+        type Accessor = fn(&TransportActions) -> bool;
+        let accessors: [(&str, Accessor); 8] = [
+            ("Set", TransportActions::can_set),
+            ("Stop", TransportActions::can_stop),
+            ("Pause", TransportActions::can_pause),
+            ("Play", TransportActions::can_play),
+            ("X_DLNA_SeekTime", TransportActions::can_seek_time),
+            ("Next", TransportActions::can_next),
+            ("Previous", TransportActions::can_previous),
+            ("X_DLNA_SeekTrackNr", TransportActions::can_seek_track),
+        ];
+        // Each accessor answers for its own action and no other.
+        for (action, _) in accessors {
+            let actions = TransportActions::from_upnp(action);
+            for (other, can) in accessors {
+                assert_eq!(can(&actions), action == other, "{other} given {action}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_transport_actions_parse_tolerantly() {
+        let actions = TransportActions::from_upnp(" play,, X_Future ,");
+        assert_eq!(actions.iter().collect::<Vec<_>>(), ["play", "X_Future"]);
+        assert!(actions.can_play(), "case is ignored");
+        assert!(actions.contains("x_future"), "unknown actions are kept");
+        assert_eq!(actions.to_string(), "play, X_Future");
+        assert_eq!(TransportActions::from_upnp(""), TransportActions::default());
     }
 
     #[test]

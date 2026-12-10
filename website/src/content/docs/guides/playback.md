@@ -119,13 +119,22 @@ speaker.set_next_av_transport_uri(
 
 ## Query available actions
 
-Check what actions are valid in the current state (depends on source type):
+Which actions are valid depends on the source and the queue position: a radio
+stream has no `Next`, and `Previous` appears only past the first track or with
+repeat on. Use `transport_actions` to enable or disable transport buttons. It
+is the group coordinator's value, so a group member reports what its group can
+do:
 
 ```rust
-let actions = speaker.get_current_transport_actions()?;
-println!("Available: {}", actions.actions);
-// e.g., "Play,Pause,Stop,Next,Previous,Seek"
+let actions = speaker.transport_actions.fetch()?;
+println!("Available: {actions}");
+// e.g. "Set, Stop, Pause, Play, X_DLNA_SeekTime, Next, X_DLNA_SeekTrackNr"
+if actions.can_next() {
+    speaker.next()?;
+}
 ```
+
+It is watchable too: the speaker sends a new list whenever it changes.
 
 ## Reactive playback state
 
