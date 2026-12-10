@@ -240,6 +240,19 @@ pub struct Speaker {
     pub trueplay: TrueplayHandle,             // SonarEnabled; set() switches it
     pub trueplay_available: TrueplayAvailableHandle, // read-only: no set()
 
+    // Home theater (RenderingControl GetEQ/SetEQ; evented, fetched with GetEQ, not polled)
+    pub sub_enabled: SubEnabledHandle,        // SubEnabled
+    pub sub_level: SubLevelHandle,            // SubGain, -15..=15
+    pub surround_enabled: SurroundEnabledHandle,
+    pub surround_level: SurroundLevelHandle,  // TV, -15..=15
+    pub music_surround_level: MusicSurroundLevelHandle, // music, -15..=15
+    pub surround_mode: SurroundModeHandle,    // Ambient / Full
+    pub night_mode: NightModeHandle,
+    pub speech_enhancement: SpeechEnhancementHandle, // DialogLevel, u8 0..=4
+    pub speech_enhance_enabled: SpeechEnhanceEnabledHandle, // read-only: no set()
+    pub audio_delay: AudioDelayHandle,        // 0..=5
+    pub height_channel_level: HeightChannelLevelHandle, // -10..=10
+
     // AVTransport
     pub playback_state: PlaybackStateHandle,
     pub position: PositionHandle,
@@ -282,7 +295,12 @@ pub struct Speaker {
 }
 ```
 
-**Purpose**: one speaker, with nine property handles and the full command surface.
+**Purpose**: one speaker, with 48 property handles and the full command surface. 43 are
+always present; the five HTControl and AudioIn handles are `Option`s, `Some` only on a model
+that serves the service (`serves_ht_control`, `serves_audio_in` in `src/speaker.rs`), so no
+speaker is subscribed to a service it refuses. The home-theater settings are present on every
+speaker: a soundbar reports them even with no sub or surrounds bonded, so a caller checks
+`satellites()` before offering one.
 
 **Invariants**:
 - Every handle shares the one `Arc<SpeakerContext>`, so they cannot disagree about identity,
@@ -342,8 +360,8 @@ pub struct PropertyHandle<P: SonosProperty> {
 }
 ```
 
-**Purpose**: the get/fetch/watch triad for one property on one speaker. The nine `Speaker`
-fields are type aliases over it (`src/property/handles.rs`), so there is exactly one
+**Purpose**: the get/fetch/watch triad for one property on one speaker. The 48 `Speaker`
+property fields are type aliases over it (`src/property/handles.rs`), so there is exactly one
 implementation of each verb regardless of property.
 
 | Method | Cost |
@@ -543,7 +561,7 @@ pub enum SdkError {
 }
 ```
 
-Ten variants, and the enum **is** `#[non_exhaustive]` (`src/error.rs`). A downstream
+Eight variants, and the enum **is** `#[non_exhaustive]` (`src/error.rs`). A downstream
 `match` must carry a wildcard arm; in exchange, adding a variant is not a breaking change.
 
 `SdkError::is_network_error()` reports an unreachable speaker. It exists because
@@ -1272,7 +1290,9 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 
 | Type | Purpose |
 |------|---------|
-| `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
+| `Volume`, `Mute`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
+| `Bass`, `Treble`, `Loudness` | Speaker EQ |
+| `SubEnabled`, `SubLevel`, `SurroundEnabled`, `SurroundLevel`, `MusicSurroundLevel`, `SurroundMode`, `NightMode`, `SpeechEnhancement`, `SpeechEnhanceEnabled`, `AudioDelay`, `HeightChannelLevel` | Home-theater settings (RenderingControl `GetEQ`/`SetEQ`): sub, surrounds, night mode, speech enhancement level 0-4 and the newer bars' read-only switch, lip-sync delay, height channels |
 | `PlaybackState`, `TransportStatus`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition`, `AlarmRunning`, `SnoozeRunning` | Transport state and errors, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes, whether an alarm is playing or snoozed |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |

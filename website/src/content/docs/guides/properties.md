@@ -46,6 +46,12 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `line_in_connected` | `Option` of `LineInConnected(bool)` | `.is_connected() -> bool` — line-in speakers only, read-only, events only, no `fetch()`, see below |
 | `line_in_level` | `Option` of `LineInLevel` | `.left`, `.right` (`i32`) — line-in speakers only, settable (1 to 10), see below |
 
+The home-theater settings (`sub_enabled`, `sub_level`, `surround_enabled`,
+`surround_level`, `music_surround_level`, `surround_mode`, `night_mode`,
+`speech_enhancement`, `speech_enhance_enabled`, `audio_delay` and
+`height_channel_level`) are speaker properties too, listed in
+[Volume and EQ](/sonos-sdk/guides/volume-and-eq/).
+
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
 `Display` (except `PlayMode`, `TransportActions`, `TransportStatus` and `ValidPlayModes`, which display as their UPnP

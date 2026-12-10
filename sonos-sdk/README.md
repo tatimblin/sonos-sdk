@@ -203,12 +203,35 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `trueplay` | `Trueplay` (bool) | Trueplay room calibration applied |
 | `trueplay_available` | `TrueplayAvailable` (bool) | The speaker holds a Trueplay calibration. Read-only |
 
+### Home theater settings (RenderingControl)
+
+Read with `GetEQ` and set with `SetEQ`. Every speaker has these handles, and a soundbar
+reports the sub and surround settings even with none bonded: check `speaker.satellites()`
+before offering one.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `sub_enabled` | `SubEnabled` (bool) | The bonded sub plays |
+| `sub_level` | `SubLevel` (i8) | Sub level (-15 to +15) |
+| `surround_enabled` | `SurroundEnabled` (bool) | The bonded surrounds play |
+| `surround_level` | `SurroundLevel` (i8) | Surround level while playing TV (-15 to +15) |
+| `music_surround_level` | `MusicSurroundLevel` (i8) | Surround level while playing music (-15 to +15) |
+| `surround_mode` | `SurroundMode` | How the surrounds play music: `Ambient` or `Full` |
+| `night_mode` | `NightMode` (bool) | Night mode: quieter loud passages, louder quiet ones |
+| `speech_enhancement` | `SpeechEnhancement` (u8) | Speech enhancement level, 0 (off) to 4; most soundbars use only 0 and 1. `.is_on()` |
+| `speech_enhance_enabled` | `SpeechEnhanceEnabled` (bool) | The separate switch newer soundbars report beside the level. Read-only; always off on older soundbars |
+| `audio_delay` | `AudioDelay` (u8) | Lip-sync delay (0 to 5) |
+| `height_channel_level` | `HeightChannelLevel` (i8) | Height (Atmos) channel level (-10 to +10) |
+
 ### Playback (AVTransport)
 | Property | Type | Description |
 |----------|------|-------------|
 | `playback_state` | `PlaybackState` | Playing/Paused/Stopped/Transitioning |
 | `position` | `Position` | Current position and duration, in milliseconds |
 | `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) and length (`duration_ms`, `None` for streams and Spotify Connect) |
+| `play_mode` | `PlayMode` | Repeat and shuffle: `Normal`, `RepeatAll`, `RepeatOne`, `ShuffleNoRepeat`, `Shuffle`, `ShuffleRepeatOne`. Set with `speaker.set_play_mode(..)` |
+| `crossfade_mode` | `CrossfadeMode` (bool) | Crossfade between tracks. Set with `speaker.set_crossfade_mode(..)` |
+| `sleep_timer` | `SleepTimer` | `.remaining_ms` when set, `None` when not. A snapshot that does not count down; a timer that runs out sends no event |
 | `transport_actions` | `TransportActions` | Actions the source allows: `can_play()`, `can_pause()`, `can_next()`, `can_previous()`, `can_seek_time()`... |
 | `transport_status` | `TransportStatus` | `Ok`, `ErrorOccurred` after a failed playback, or `Other(String)`; `.is_ok()` |
 | `valid_play_modes` | `ValidPlayModes` | Play modes the source allows: `can_shuffle()`, `can_repeat()`, `can_repeat_one()`, `can_crossfade()`, `allows(PlayMode)`. Event-only (no `fetch()`) |

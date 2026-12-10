@@ -599,11 +599,13 @@ handle_event                       src/event_worker.rs:118
    sonos-events but not yet here) to an empty vec and logs it at `debug`. `TransportState` goes through
    `PlaybackState::from_transport_state`, the same mapping the SDK's `fetch()` uses: anything
    unrecognised becomes `Transitioning`, never `Stopped`.
-6. **Apply** (`src/decoder.rs:82`): `PropertyChange::apply(.., stamp)` routes by scope —
-   the nine speaker-scoped variants to `store.set()`, the three group-scoped variants resolve
+6. **Apply** (`src/decoder.rs:184`): `PropertyChange::apply(.., stamp)` routes by scope —
+   the 48 speaker-scoped variants to `store.set()`, the four system-scoped variants (`Alarms`,
+   `Favorites`, `Playlists`, `SoftwareUpdate`) to `store.set()` too, which keeps one household
+   copy, and the four group-scoped variants resolve
    `speaker_to_group` first and write to `store.set_group()`. A group-scoped change for a
    speaker with no group mapping returns `WriteOutcome::Unchanged` and is logged at `warn`
-   (`log_unmapped_group_change`, `src/decoder.rs:128`) rather than dropped silently.
+   (`log_unmapped_group_change`, `src/decoder.rs:284`) rather than dropped silently.
 7. **Emit if watched** (`src/event_worker.rs:465`): only when `apply` reported
    `WriteOutcome::Changed` *and* `(speaker_id, key)` is in `watched`. Both conditions must hold.
 8. **Fan out to members** (`src/event_worker.rs:419`): for `PerCoordinator` services,
@@ -990,7 +992,7 @@ for event in manager.iter() {
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| Reuse `PropertyChange` as the payload | A new value-carrying enum, or `ChangeEvent<P>` | `PropertyChange` is already the typed, closed, decoder-produced representation of exactly these values. A parallel type would need the same 12 variants and could drift from the decoder; a generic `ChangeEvent<P>` would make the channel generic and force one channel per property type |
+| Reuse `PropertyChange` as the payload | A new value-carrying enum, or `ChangeEvent<P>` | `PropertyChange` is already the typed, closed, decoder-produced representation of exactly these values. A parallel type would need the same variants and could drift from the decoder; a generic `ChangeEvent<P>` would make the channel generic and force one channel per property type |
 | Derive `property_key()` / `service()` from the payload | Keep them as struct fields | Two sources of truth for "which property is this" can disagree; derivation makes that impossible |
 | Keep the store as well | Events only | A full repaint legitimately wants current state, not one property's history. Both readings now exist |
 | `std::sync::mpsc` | `tokio::sync::broadcast` | No runtime needed; blocking `recv()` is exactly what a sync render loop wants. `broadcast::Receiver::blocking_recv()` additionally *panics* inside a Tokio runtime and offers no `recv_timeout` — see 4.1b |

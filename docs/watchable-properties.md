@@ -11,9 +11,11 @@ python .claude/skills/implement-service-sdk/scripts/analyze_handles.py --coverag
 
 ## Property Reference
 
-Sixteen properties are defined in `sonos-state/src/property.rs`. Fifteen are reachable
-through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read off
-`SonosSystem`.
+57 properties are defined in `sonos-state/src/property.rs`. 52 are reachable through a
+handle on `Speaker` (48) or `Group` (4). `Alarms`, `Favorites`, `Playlists` and
+`SoftwareUpdate` are system-scoped handles on `SonosSystem`, and `Topology` is system-level
+with no handle. Evented variables with no property are listed in
+[STATUS.md](STATUS.md#diagnostic-only-variables).
 
 | Property | Key | Service | Exposed as | `fetch()` | Emits change events |
 |---|---|---|---|---|---|
@@ -26,6 +28,17 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `OutputFixed` | `output_fixed` | RenderingControl | `speaker.output_fixed` | yes (`GetOutputFixed`) | yes |
 | `Trueplay` | `trueplay` | RenderingControl | `speaker.trueplay` | yes (`GetRoomCalibrationStatus`) | yes |
 | `TrueplayAvailable` | `trueplay_available` | RenderingControl | `speaker.trueplay_available` | yes (`GetRoomCalibrationStatus`) | yes |
+| `SubEnabled` | `sub_enabled` | RenderingControl | `speaker.sub_enabled` | yes (`GetEQ`) | yes |
+| `SubLevel` | `sub_level` | RenderingControl | `speaker.sub_level` | yes (`GetEQ`) | yes |
+| `SurroundEnabled` | `surround_enabled` | RenderingControl | `speaker.surround_enabled` | yes (`GetEQ`) | yes |
+| `SurroundLevel` | `surround_level` | RenderingControl | `speaker.surround_level` | yes (`GetEQ`) | yes |
+| `MusicSurroundLevel` | `music_surround_level` | RenderingControl | `speaker.music_surround_level` | yes (`GetEQ`) | yes |
+| `SurroundMode` | `surround_mode` | RenderingControl | `speaker.surround_mode` | yes (`GetEQ`) | yes |
+| `NightMode` | `night_mode` | RenderingControl | `speaker.night_mode` | yes (`GetEQ`) | yes |
+| `SpeechEnhancement` | `speech_enhancement` | RenderingControl | `speaker.speech_enhancement` | yes (`GetEQ`) | yes |
+| `SpeechEnhanceEnabled` | `speech_enhance_enabled` | RenderingControl | `speaker.speech_enhance_enabled` | yes (`GetEQ`) | yes |
+| `AudioDelay` | `audio_delay` | RenderingControl | `speaker.audio_delay` | yes (`GetEQ`) | yes |
+| `HeightChannelLevel` | `height_channel_level` | RenderingControl | `speaker.height_channel_level` | yes (`GetEQ`) | yes |
 | `PlaybackState` | `playback_state` | AVTransport | `speaker.playback_state` | yes (`GetTransportInfo`) | yes |
 | `Position` | `position` | AVTransport | `speaker.position` | yes (`GetPositionInfo`) | yes |
 | `CurrentTrack` | `current_track` | AVTransport | `speaker.current_track` | yes (`GetPositionInfo`) | yes |
