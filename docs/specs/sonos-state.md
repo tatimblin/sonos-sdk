@@ -435,7 +435,12 @@ because the topology's `MicEnabled` attribute says `0` for every speaker and can
 `MediaSource` is the transport URI (`AVTransportURI`, `""` when nothing is loaded) with the
 `dc:title` of its metadata (`AVTransportURIMetaData`); both arrive in the same NOTIFY when the
 source changes, and the decoder emits it only for an event carrying the URI. A group member
-reports `x-rincon:{coordinator}` for itself, so it is coordinator-owned like `TransportActions`. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+reports `x-rincon:{coordinator}` for itself, so it is coordinator-owned like `TransportActions`.
+`QueuePosition` is `CurrentTrack` (the current track's 1-based number, `0` for none) with
+`NumberOfTracks`; every NOTIFY carries both, and the decoder emits it only when both are present.
+They count the transport's media, so they are the queue's only while the group plays it: a
+member and Spotify Connect report 1 of 1, nothing loaded 0 of 0. It is coordinator-owned and in
+`COORDINATOR_OWNED`. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track);
@@ -633,7 +638,7 @@ left; now it reads `""`. Older held events describe it as a member and are not a
 
 Last, for each flipped speaker it asks for a fetch of every coordinator-owned property
 (`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`, `PlayMode`,
-`CrossfadeMode`, `TransportActions`, `SleepTimer`, `MediaSource`) that is watched on the speaker or on a member
+`CrossfadeMode`, `TransportActions`, `SleepTimer`, `MediaSource`, `QueuePosition`) that is watched on the speaker or on a member
 of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
 coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
 and an event may not come to fill it soon. The moved watch's new subscription (see below)

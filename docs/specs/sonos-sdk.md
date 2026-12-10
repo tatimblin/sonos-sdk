@@ -230,6 +230,7 @@ pub struct Speaker {
     pub valid_play_modes: ValidPlayModesHandle, // coordinator's; event-only, no fetch()
     pub media_source: MediaSourceHandle,      // coordinator's transport URI and source name
     pub next_track: NextTrackHandle,          // coordinator's "up next"; event-only, no fetch()
+    pub queue_position: QueuePositionHandle,  // coordinator's track number and count; two-call fetch()
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -319,6 +320,12 @@ is a speaker with no battery.
 express. `set()` writes the channel with the higher target first, so moving from one side
 to the other never passes through `0`/`0` (a silent speaker), even if the second call fails. It is not in the refresh table, so it has no `watch_or_fetch()`;
 the first RenderingControl NOTIFY after `watch()` carries it.
+
+`QueuePosition` gets a concrete `fetch()` for the same reason: the track number is
+`GetPositionInfo`'s `Track` and the count `GetMediaInfo`'s `NrTracks`. Both calls go to the
+group coordinator, like a `Fetchable` AVTransport fetch. It has no `watch_or_fetch()`; it is in
+the refresh table, so a regrouped speaker fetches it again, and every AVTransport NOTIFY
+carries it.
 
 `GroupVolumeChangeable`, `ValidPlayModes`, `NextTrack` and `MicEnabled` have no `fetch()` at all
 (explained at `src/property/handles.rs`): no action returns them, so the value only ever arrives
@@ -1020,7 +1027,9 @@ skipped.
 
 `FETCHES` has a row for every key the state layer can ask for: the five above and the other
 coordinator-owned properties (`PlaybackState`, `CurrentTrack`, `PlayMode`, `CrossfadeMode`,
-`TransportActions`, `MediaSource`). Another value that events omit, or only hint at (a counter that changes with
+`TransportActions`, `MediaSource`, `QueuePosition`). `QueuePosition` needs two calls
+(`GetPositionInfo` and `GetMediaInfo`), so it is not `Fetchable`: its row calls its concrete
+`PropertyHandle<QueuePosition>::fetch()`. Another value that events omit, or only hint at (a counter that changes with
 it), joins with one row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
 the hook nor the worker changes.
 
@@ -1123,7 +1132,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack` | Transport state, track metadata, the next track, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
+| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition` | Transport state, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |
@@ -1701,7 +1710,8 @@ answers `GetRemainingSleepTimerDuration` with UPnP error 800. The dropped fields
 counter the SDK reads from events. The rule is one API per value: a getter stays only while it
 returns something no handle has (`get_media_info()`, `get_device_capabilities()`,
 `get_running_alarm_properties()`). `speaker.media_source` now covers `get_media_info()`'s
-`current_uri` and `current_uri_meta_data`; the getter stays for `nr_tracks`.
+`current_uri` and `current_uri_meta_data`, and `speaker.queue_position`'s `total` its
+`nr_tracks`, both read from the group coordinator, so `get_media_info()` is next to go.
 
 0.12 removed the `get_*` aliases deprecated since 0.2.0 (`get_speaker_by_name` → `speaker`,
 `get_speaker_by_id` → `speaker_by_id`, `get_group_by_id` → `group_by_id`, `get_group_by_name` →

@@ -21,9 +21,9 @@ use crate::property::{
     Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupInfo,
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
-    PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume,
+    PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -116,6 +116,7 @@ pub enum PropertyChange {
     ValidPlayModes(ValidPlayModes),
     MediaSource(MediaSource),
     NextTrack(NextTrack),
+    QueuePosition(QueuePosition),
     GroupMembership(GroupMembership),
     Battery(Battery),
     RoomName(RoomName),
@@ -176,6 +177,7 @@ impl PropertyChange {
             PropertyChange::ValidPlayModes(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::MediaSource(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::NextTrack(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::QueuePosition(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
@@ -259,6 +261,7 @@ impl PropertyChange {
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::KEY,
             PropertyChange::MediaSource(_) => MediaSource::KEY,
             PropertyChange::NextTrack(_) => NextTrack::KEY,
+            PropertyChange::QueuePosition(_) => QueuePosition::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
@@ -305,6 +308,7 @@ impl PropertyChange {
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::SCOPE,
             PropertyChange::MediaSource(_) => MediaSource::SCOPE,
             PropertyChange::NextTrack(_) => NextTrack::SCOPE,
+            PropertyChange::QueuePosition(_) => QueuePosition::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
@@ -351,6 +355,7 @@ impl PropertyChange {
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::SERVICE,
             PropertyChange::MediaSource(_) => MediaSource::SERVICE,
             PropertyChange::NextTrack(_) => NextTrack::SERVICE,
+            PropertyChange::QueuePosition(_) => QueuePosition::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
@@ -620,6 +625,14 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
         let metadata = event.next_track_metadata.as_deref().unwrap_or("");
         changes.push(PropertyChange::NextTrack(NextTrack::from_upnp(
             uri, metadata,
+        )));
+    }
+
+    // QueuePosition: every NOTIFY carries CurrentTrack and NumberOfTracks, and
+    // a poll reads both, so one without the other is not a position.
+    if let (Some(track), Some(total)) = (event.rel_count, event.queue_length) {
+        changes.push(PropertyChange::QueuePosition(QueuePosition::new(
+            track, total,
         )));
     }
 
@@ -1515,6 +1528,27 @@ mod tests {
             matches!(changes.as_slice(), [PropertyChange::NextTrack(next)] if next.is_empty() && next.uri.is_none()),
             "got {changes:?}"
         );
+    }
+
+    #[test]
+    fn test_decode_av_transport_queue_position() {
+        // Bedroom's first NOTIFY while it played its queue: track 1 of 224.
+        let mut event = AVTransportState::default();
+        event.rel_count = Some(1);
+        event.queue_length = Some(224);
+
+        assert_eq!(
+            decode_av_transport(&event),
+            vec![PropertyChange::QueuePosition(QueuePosition::new(1, 224))]
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_track_count_alone_is_no_queue_position() {
+        let mut event = AVTransportState::default();
+        event.queue_length = Some(224);
+
+        assert_eq!(decode_av_transport(&event), vec![]);
     }
 
     #[test]

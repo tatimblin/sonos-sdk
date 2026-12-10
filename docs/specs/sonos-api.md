@@ -790,6 +790,9 @@ pub struct AVTransportEvent {
 // - next_track_uri(), next_track_metadata(): the next track's URI and DIDL-Lite ("" when
 //   there is none), in every NOTIFY. Event-only: GetMediaInfo's NextURI is
 //   NextAVTransportURI, so `poll` leaves them None
+// - rel_count(), queue_length(): the current track's number (CurrentTrack, 0 for none) and the
+//   track count (NumberOfTracks), in every NOTIFY. `poll` reads them from GetPositionInfo's
+//   Track (not RelCount, which is 2147483647) and GetMediaInfo's NrTracks
 ```
 
 **Memory considerations**: Events contain String fields for flexibility. For high-frequency event processing, consider reusing allocations.

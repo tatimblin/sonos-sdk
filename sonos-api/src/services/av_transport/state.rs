@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::{
+    GetCrossfadeModeResponse, GetCurrentTransportActionsResponse, GetMediaInfoResponse,
+    GetPositionInfoResponse, GetRemainingSleepTimerDurationResponse, GetTransportInfoResponse,
+    GetTransportSettingsResponse,
+};
 use crate::SonosClient;
 
 /// Complete AVTransport service state.
@@ -59,8 +64,9 @@ pub struct AVTransportState {
     /// Absolute time position
     pub abs_time: Option<String>,
 
-    /// Relative track number in queue.
-    /// UPnP returns i32 (-1 means "not implemented"); negative values map to None.
+    /// The current track's 1-based number in the transport's media, `0` when
+    /// there is none (`CurrentTrack`, `GetPositionInfo`'s `Track`). It is the
+    /// queue position while the group plays the queue.
     pub rel_count: Option<u32>,
 
     /// Absolute track number.
@@ -84,7 +90,10 @@ pub struct AVTransportState {
     /// there is no next track. Event-only, like `next_track_uri`.
     pub next_track_metadata: Option<String>,
 
-    /// Queue size/length
+    /// How many tracks the transport's media has (`NumberOfTracks`,
+    /// `GetMediaInfo`'s `NrTracks`): the queue length while the group plays
+    /// the queue, `1` for Spotify Connect or a group member, `0` when nothing
+    /// is loaded.
     pub queue_length: Option<u32>,
 
     /// Sleep timer generation (`SleepTimerGeneration`): `0` when no timer is
@@ -149,7 +158,28 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
         super::get_current_transport_actions_operation().build(),
     );
 
-    Ok(AVTransportState {
+    Ok(from_responses(
+        transport,
+        position,
+        settings,
+        crossfade,
+        media,
+        sleep_timer,
+        actions,
+    ))
+}
+
+/// The state the poll's responses describe; only `transport` is required.
+fn from_responses(
+    transport: GetTransportInfoResponse,
+    position: Option<GetPositionInfoResponse>,
+    settings: Option<GetTransportSettingsResponse>,
+    crossfade: Option<GetCrossfadeModeResponse>,
+    media: Option<GetMediaInfoResponse>,
+    sleep_timer: Option<GetRemainingSleepTimerDurationResponse>,
+    actions: Option<GetCurrentTransportActionsResponse>,
+) -> AVTransportState {
+    AVTransportState {
         transport_state: Some(transport.current_transport_state),
         transport_status: Some(transport.current_transport_status),
         speed: Some(transport.current_speed),
@@ -158,9 +188,9 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
         track_metadata: position.as_ref().map(|p| p.track_meta_data.clone()),
         rel_time: position.as_ref().map(|p| p.rel_time.clone()),
         abs_time: position.as_ref().map(|p| p.abs_time.clone()),
-        rel_count: position
-            .as_ref()
-            .and_then(|p| u32::try_from(p.rel_count).ok()),
+        // `Track`, as events send `CurrentTrack`. `RelCount` is a different
+        // value: 2147483647 on every speaker here.
+        rel_count: position.as_ref().map(|p| p.track),
         abs_count: position
             .as_ref()
             .and_then(|p| u32::try_from(p.abs_count).ok()),
@@ -174,5 +204,53 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
         sleep_timer_generation: sleep_timer.map(|t| t.current_sleep_timer_generation),
         current_transport_actions: actions.map(|a| a.actions),
         current_valid_play_modes: None,
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_poll_reads_the_track_number_and_count() {
+        // Bedroom on its queue, as GetPositionInfo and GetMediaInfo answered.
+        let transport = GetTransportInfoResponse {
+            current_transport_state: "PAUSED_PLAYBACK".to_string(),
+            current_transport_status: "OK".to_string(),
+            current_speed: "1".to_string(),
+        };
+        let position = GetPositionInfoResponse {
+            track: 3,
+            track_duration: "0:03:12".to_string(),
+            track_meta_data: String::new(),
+            track_uri: "x-sonos-spotify:spotify%3atrack%3a1oEq?sid=12".to_string(),
+            rel_time: "0:00:00".to_string(),
+            abs_time: "NOT_IMPLEMENTED".to_string(),
+            rel_count: 2147483647,
+            abs_count: 2147483647,
+        };
+        let media = GetMediaInfoResponse {
+            nr_tracks: 224,
+            media_duration: "NOT_IMPLEMENTED".to_string(),
+            current_uri: "x-rincon-queue:RINCON_5CAAFDEFEE7E01400#0".to_string(),
+            current_uri_meta_data: String::new(),
+            next_uri: String::new(),
+            next_uri_meta_data: String::new(),
+            play_medium: "NETWORK".to_string(),
+            record_medium: "NOT_IMPLEMENTED".to_string(),
+            write_status: "NOT_IMPLEMENTED".to_string(),
+        };
+
+        let state = from_responses(
+            transport,
+            Some(position),
+            None,
+            None,
+            Some(media),
+            None,
+            None,
+        );
+        assert_eq!(state.rel_count, Some(3));
+        assert_eq!(state.queue_length, Some(224));
+    }
 }

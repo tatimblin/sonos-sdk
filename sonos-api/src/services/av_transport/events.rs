@@ -163,7 +163,7 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
-    /// Get relative count
+    /// Get the current track number (`CurrentTrack`; 1-based, `0` for none)
     pub fn rel_count(&self) -> Option<u32> {
         self.property
             .last_change
@@ -228,7 +228,7 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
-    /// Get queue length
+    /// Get the track count (`NumberOfTracks`); the queue length while the queue plays
     pub fn queue_length(&self) -> Option<u32> {
         self.property
             .last_change

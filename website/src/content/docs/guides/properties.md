@@ -25,6 +25,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `transport_actions` | `TransportActions` | `.can_play()`, `.can_pause()`, `.can_stop()`, `.can_next()`, `.can_previous()`, `.can_seek_time()`, `.can_seek_track()`, `.can_set()`; `.contains(&str)` for any other action |
 | `valid_play_modes` | `ValidPlayModes` | `.can_shuffle()`, `.can_repeat()`, `.can_repeat_one()`, `.can_crossfade()`, `.allows(PlayMode)` — events only, no `fetch()` |
 | `next_track` | `NextTrack` | Same fields and methods as `CurrentTrack`; `.is_empty()` when there is no next track — events only, no `fetch()` |
+| `queue_position` | `QueuePosition` | `.track` (1-based, `0` for none), `.total` — the queue's while the group plays it |
 | `media_source` | `MediaSource` | `.uri` (`""` when nothing is loaded), `.title: Option<String>` (station or service name); plus `.source() -> Option<PlaybackSource>`, `.is_empty()` |
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
