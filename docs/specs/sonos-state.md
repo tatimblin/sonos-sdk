@@ -645,7 +645,7 @@ handle_event                       src/event_worker.rs:118
 describes every speaker at once rather than the one that sent it.
 
 `decode_topology_event()` (`src/decoder.rs:355`) returns a `TopologyChanges`
-(`src/decoder.rs:38`) carrying groups, per-speaker `GroupMembership`, `boot_seq` values, each battery speaker's
+(`src/decoder.rs:38`) carrying groups, per-speaker `GroupMembership`, each battery speaker's
 `Battery` (parsed from the member's `MoreInfo`, present only when it has `BattPct`), each
 member's `RoomName` (its `ZoneName`; satellites carry their main speaker's and are skipped),
 each member's `SoftwareVersion` (satellites and members with no `SoftwareVersion` are skipped),
@@ -697,7 +697,7 @@ filtered in `retain_member_values`.
 `clear_groups()`, re-add every group, `set` each `GroupMembership`, `Battery`, `RoomName`,
 `SoftwareVersion` and `BondedSet`, and each group's `GroupName` (stored in the group's bag and
 emitted on its coordinator, where a group watch holds its pair), while
-recording which actually changed, update `boot_seq`, apply IP changes, and replace `home_theaters`. It
+recording which actually changed, apply IP changes, and replace `home_theaters`. It
 releases the store lock before touching `ip_to_speaker` and before emitting, so the two
 `RwLock`s are never held at once in that order.
 
@@ -797,8 +797,11 @@ that copy as above when the store has it. Its coordinator changed, so the fetch 
 the new coordinator for each watched coordinator-owned key, which fills the copy when the store
 lacks it, even if the new subscription's SUBSCRIBE fails.
 
-**Why `boot_seq` is stored**: GroupManagement's `AddMember` requires it, and topology events
-are the only place it appears. `get_boot_seq()` (`src/state.rs:846`) exposes it to the SDK.
+**Why `BootSeq` is not stored**: nothing in sonos-state or sonos-sdk reads it.
+GroupManagement's `AddMember` takes one, but the SDK groups over AVTransport instead, and
+sonos-events reads each member's BootSeq straight from the topology event to renew a
+restarted speaker's subscriptions. BootSeq also rises on a network rejoin, so it is no
+reboot signal for consumers either.
 
 ### 3.3 Secondary Flow: watch registration
 
@@ -1461,13 +1464,11 @@ pub struct Speaker {
     pub ip_address: IpAddr,
     pub port: u16,
     pub model_name: String,
-    pub boot_seq: u32,
 }
 ```
 
 Static device metadata, distinct from the dynamic values in `PropertyBag`. `ip_address` is
-mutable in place through `update_speaker_ip_address()`, and `boot_seq` is refreshed from each
-topology snapshot; nothing else changes after insertion. Bonded satellites are not on this
+mutable in place through `update_speaker_ip_address()`; nothing else changes after insertion. Bonded satellites are not on this
 type: they live in the store's `home_theaters` map, read through `satellites()`.
 
 #### `PropertyChange` (`src/decoder.rs:59`)
@@ -1684,7 +1685,7 @@ and a subscriber's queue. There are no `#[tokio::test]`s, because there is no ru
 - [x] Constructor clamping — `test_volume_clamping` (`src/property.rs:613`), `test_bass_clamping` (:620)
 - [x] Property metadata constants — `test_property_constants` (`src/property.rs:687`)
 - [x] Per-service decoding — `test_decode_rendering_control` (`src/decoder.rs:787`), `test_decode_av_transport` (:822), `test_decode_group_rendering_control` (:853)
-- [x] Topology decode incl. IPs, satellites, `boot_seq` — `test_decode_topology_extracts_ips_and_satellites` (`src/decoder.rs:735`), `test_decode_topology_extracts_boot_seq_values` (:1173), `test_decode_topology_boot_seq_defaults_to_zero` (:1206)
+- [x] Topology decode incl. IPs and satellites — `test_decode_topology_extracts_ips_and_satellites` (`src/decoder.rs:735`)
 - [x] `PropertyChange` key/service/scope mapping — `src/decoder.rs:619` onward
 - [x] Property-based DIDL/entity handling — `mod property_tests` (`src/decoder.rs:1229`), 3 proptest properties
 - [x] Queued events preserve every intermediate value —

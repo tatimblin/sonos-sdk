@@ -90,11 +90,6 @@ fn main() -> Result<(), SdkError> {
         member.name, member.id, member.ip
     );
 
-    // Check boot_seq values
-    let coord_boot_seq = system.state_manager().get_boot_seq(&coordinator.id);
-    let member_boot_seq = system.state_manager().get_boot_seq(&member.id);
-    println!("Coordinator boot_seq: {coord_boot_seq:?}");
-    println!("Member boot_seq:      {member_boot_seq:?}");
     println!();
 
     // ===== TEST 1: add_speaker =====

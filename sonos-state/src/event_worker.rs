@@ -810,7 +810,7 @@ fn apply_software_update(
 /// 2. Adds new groups from the TopologyChanges
 /// 3. Updates GroupMembership, Battery, RoomName, SoftwareVersion and
 ///    BondedSet for each speaker, and each group's GroupName
-/// 4. Updates boot_seq, speaker IPs, and home theaters
+/// 4. Updates speaker IPs and home theaters
 /// 5. Emits change events for watched GroupMembership, Battery, RoomName,
 ///    SoftwareVersion, BondedSet and GroupName properties
 /// 6. Forgets the coordinator-owned values and counters of every speaker that
@@ -861,10 +861,9 @@ fn apply_topology_changes(
         // Routine (see above), so debug rather than warn.
         tracing::debug!(
             "ignoring ZoneGroupTopology event with no zone groups \
-             ({} memberships, {} boot_seqs, {} IPs, {} home theaters): treating it as a \
+             ({} memberships, {} IPs, {} home theaters): treating it as a \
              partial event rather than clearing cached group state",
             changes.memberships.len(),
-            changes.boot_seqs.len(),
             changes.speaker_ips.len(),
             changes.home_theaters.len()
         );
@@ -995,14 +994,7 @@ fn apply_topology_changes(
             speaker_writes.push((coordinator_id, outcome, change));
         }
 
-        // 4. Update boot_seq for each speaker
-        for (speaker_id, boot_seq) in changes.boot_seqs {
-            if let Some(speaker) = store.speakers.get_mut(&speaker_id) {
-                speaker.boot_seq = boot_seq;
-            }
-        }
-
-        // 5. Apply IP updates from topology location URLs
+        // 4. Apply IP updates from topology location URLs
         let mut changed_ips = Vec::new();
         for (speaker_id, new_ip) in &changes.speaker_ips {
             if let Some(old_ip) = store.update_speaker_ip_address(speaker_id, *new_ip) {
@@ -1016,7 +1008,7 @@ fn apply_topology_changes(
             }
         }
 
-        // 6. Store each main speaker's satellites, and the invisible members
+        // 4. Store each main speaker's satellites, and the invisible members
         store.home_theaters = changes.home_theaters.into_iter().collect();
         store.invisible_members = changes.invisible_members.into_iter().collect();
 
@@ -1202,7 +1194,6 @@ mod tests {
                 ip_address: "192.168.1.100".parse().unwrap(),
                 port: 1400,
                 model_name: "Test".to_string(),
-                boot_seq: 0,
             });
         }
 
@@ -1243,7 +1234,6 @@ mod tests {
                 ip_address: "192.168.1.100".parse().unwrap(),
                 port: 1400,
                 model_name: "Test".to_string(),
-                boot_seq: 0,
             });
         }
 
@@ -1280,7 +1270,6 @@ mod tests {
             ip_address: ip.parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            boot_seq: 0,
         }
     }
 
@@ -1395,7 +1384,6 @@ mod tests {
                     GroupMembership::new(group_id.clone(), false),
                 ),
             ],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -1449,7 +1437,6 @@ mod tests {
                 vec![main.clone()],
             )],
             memberships: vec![(main.clone(), GroupMembership::new(group_id.clone(), true))],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters,
             invisible_members,
@@ -1526,7 +1513,6 @@ mod tests {
                     GroupMembership::new(group_id.clone(), false),
                 ),
             ],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -1606,7 +1592,6 @@ mod tests {
                     GroupMembership::new(group_id.clone(), false),
                 ),
             ],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -1661,7 +1646,6 @@ mod tests {
                     vec![roam.clone()],
                 )],
                 memberships: vec![],
-                boot_seqs: vec![],
                 speaker_ips: vec![],
                 home_theaters: vec![],
                 invisible_members: vec![],
@@ -2164,7 +2148,6 @@ mod tests {
                     GroupMembership::new(new_group_id.clone(), true),
                 ),
             ],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -2231,7 +2214,6 @@ mod tests {
                     GroupMembership::new(group_id.clone(), false),
                 ),
             ],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -2294,7 +2276,6 @@ mod tests {
         let partial = TopologyChanges {
             groups: vec![],
             memberships: vec![],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -2362,7 +2343,6 @@ mod tests {
                 next_members.iter().map(|id| SpeakerId::new(*id)).collect(),
             )],
             memberships: vec![],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],
@@ -2772,7 +2752,6 @@ mod tests {
                 speaker1.clone(),
                 GroupMembership::new(group_id.clone(), true),
             )],
-            boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
             invisible_members: vec![],

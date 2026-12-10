@@ -19,6 +19,4 @@ pub struct Speaker {
     pub port: u16,
     /// Model name (e.g., "Sonos One", "Sonos Play:1")
     pub model_name: String,
-    /// Boot sequence number from topology events (used by GroupManagement AddMember)
-    pub boot_seq: u32,
 }
