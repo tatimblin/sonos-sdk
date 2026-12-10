@@ -15,7 +15,8 @@ Both paths converge on the same type — `{Service}Event::into_state()` for UPnP
 
 ```rust
 /// Complete {Service} event data containing all state information
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct NewServiceState {
     /// Description of what this field represents
     pub field1: Option<String>,
@@ -104,7 +105,8 @@ pub struct AVTransportState {
 ### RenderingControlState (Audio Settings)
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct RenderingControlState {
     pub master_volume: Option<String>,        // 0-100 as string
     pub lf_volume: Option<String>,            // Left front channel
@@ -122,15 +124,20 @@ pub struct RenderingControlState {
 
 ### ZoneGroupTopologyState (Complex Nested)
 
-For complex hierarchical data, use nested structs:
+For complex hierarchical data, use nested structs. The nested types are
+`#[non_exhaustive]` too; they have required fields and no `Default`, so each has a
+`new(...)` constructor instead (`ZoneGroupMemberInfo::new(uuid, location, zone_name)`
+fills the rest with defaults):
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct ZoneGroupTopologyState {
     pub zone_groups: Vec<ZoneGroupInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct ZoneGroupInfo {
     pub coordinator: String,
     pub id: String,
@@ -138,11 +145,13 @@ pub struct ZoneGroupInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct ZoneGroupMemberInfo {
     pub uuid: String,
     pub location: String,
     pub zone_name: String,
     pub software_version: String,
+    pub boot_seq: u32,
     pub network_info: NetworkInfo,
     pub satellites: Vec<SatelliteInfo>,
 }
@@ -169,6 +178,9 @@ pub struct ZoneGroupMemberInfo {
 
 ## Testing Patterns
 
+These tests live in sonos-events, outside sonos-api, so the `#[non_exhaustive]` State
+cannot be built with a struct literal. Start from `default()` and assign fields:
+
 ```rust
 #[cfg(test)]
 mod tests {
@@ -176,10 +188,8 @@ mod tests {
 
     #[test]
     fn test_event_creation() {
-        let event = NewServiceState {
-            field1: Some("value".to_string()),
-            field2: None,
-        };
+        let mut event = NewServiceState::default();
+        event.field1 = Some("value".to_string());
 
         assert!(event.field1.is_some());
         assert!(event.field2.is_none());
@@ -187,20 +197,16 @@ mod tests {
 
     #[test]
     fn test_event_data_wraps_state() {
-        let event = EventData::NewService(NewServiceState {
-            field1: None,
-            field2: None,
-        });
+        let event = EventData::NewService(NewServiceState::default());
 
         assert!(matches!(event, EventData::NewService(_)));
     }
 
     #[test]
     fn test_serialization_roundtrip() {
-        let event = NewServiceState {
-            field1: Some("test".to_string()),
-            field2: Some(42),
-        };
+        let mut event = NewServiceState::default();
+        event.field1 = Some("test".to_string());
+        event.field2 = Some(42);
 
         let json = serde_json::to_string(&event).unwrap();
         let restored: NewServiceState = serde_json::from_str(&json).unwrap();
@@ -214,7 +220,8 @@ mod tests {
 ## Checklist for New State Types
 
 - [ ] `{Service}State` defined in `sonos-api/src/services/{service}/state.rs` with
-      `#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]`
+      `#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]` and
+      `#[non_exhaustive]`
 - [ ] All fields are `Option<T>`
 - [ ] Doc comments on struct and fields
 - [ ] `{Service}Event::into_state()` in `events.rs` produces it

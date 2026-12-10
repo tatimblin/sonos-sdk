@@ -53,17 +53,12 @@ The match is exhaustive over `Service`, so a new variant without an arm is a com
 ### Action-Only Services
 
 A service with no Get operations (GroupManagement) has nothing to read. Its arm returns a
-constant state without a request:
+constant state without a request. sonos-api's State types are `#[non_exhaustive]`, so
+sonos-events cannot write a struct literal; it uses `Default`:
 
 ```rust
 Service::GroupManagement => {
-    return Ok(EventData::GroupManagement(GroupManagementState {
-        group_coordinator_is_local: None,
-        local_group_uuid: None,
-        reset_volume_after: None,
-        virtual_line_in_group_id: None,
-        volume_av_transport_uri: None,
-    }));
+    return Ok(EventData::GroupManagement(GroupManagementState::default()));
 }
 ```
 

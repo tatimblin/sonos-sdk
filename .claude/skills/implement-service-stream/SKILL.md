@@ -50,7 +50,11 @@ use serde::{Deserialize, Serialize};
 use crate::SonosClient;
 
 /// Complete NewService service state.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// `#[non_exhaustive]` so a newly modelled event variable can be added as a field
+/// without a breaking change; other crates build it from `NewServiceState::default()`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct NewServiceState {
     /// Description of field1
     pub field1: Option<String>,

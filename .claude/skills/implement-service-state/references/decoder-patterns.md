@@ -433,10 +433,10 @@ if d.is_empty() || d == "NOT_IMPLEMENTED" {
 ```rust
 #[test]
 fn test_decode_new_service() {
-    let event = NewServiceState {
-        field1: Some("42".to_string()),
-        field2: Some("true".to_string()),
-    };
+    // sonos-api's State types are #[non_exhaustive]: no struct literal here.
+    let mut event = NewServiceState::default();
+    event.field1 = Some("42".to_string());
+    event.field2 = Some("true".to_string());
 
     let changes = decode_new_service(&event);
 
