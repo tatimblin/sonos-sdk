@@ -86,7 +86,10 @@
 //! - `mic_enabled` - Whether the microphone is on (read-only, event-only)
 //! - `optical_connected` - Whether an optical cable is plugged in (home-theater
 //!   speakers only, read-only, event-only)
-//! - `ir_repeater` - IR repeater mode (home-theater speakers only, read-only)
+//! - `ir_repeater` - IR repeater mode (home-theater speakers only)
+//! - `led_feedback` - Whether the status light acknowledges remote commands
+//!   (home-theater speakers only; not evented, so `fetch()` to see another
+//!   app's change)
 //! - `line_in_connected` - Whether a cable is plugged into the line-in jack
 //!   (line-in speakers only, read-only, event-only)
 //! - `line_in_level` - Line-in input level, left and right (line-in speakers
@@ -164,10 +167,10 @@ pub use sonos_state::{
     Alarm, AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember,
     BondedSet, ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
     CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute, GroupName,
-    GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected,
-    LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
-    OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,
-    PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
+    GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LedFeedback,
+    LineInConnected, LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
+    NextTrack, NightMode, OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist,
+    Playlists, PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
     SatelliteRole, SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeakerId,
     SpeechEnhanceEnabled, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
     SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, Trueplay,

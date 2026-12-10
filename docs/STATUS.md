@@ -21,7 +21,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | GroupManagement | Done | Done | Done [3] | None | None | — | Deferred [4] |
 | DeviceProperties | Partial [5] | Done | Partial [6] | Partial [7] | Partial [7] | Partial [7] | Partial [7] |
 | AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | Done [12] |
-| HTControl | Partial [13] | Done | Partial [14] | Done | Done [15] | Partial [14] | None [16] |
+| HTControl | Partial [13] | Done | Partial [14] | Done | Done [15] | Partial [14] | Done [16] |
 | ContentDirectory | Partial [17] | Done | Partial [18] | Partial [19] | Partial [20] | Done | None [21] |
 | AudioIn | Partial [22] | Done | Partial [23] | Done | Done [24] | Partial [23] | None [25] |
 | Queue | Partial [26] | Done | Done [27] | Done [28] | Done [29] | Done | — [30] |
@@ -40,10 +40,10 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 10. `Alarms` is the first system-scoped property (`Scope::System`): the store keeps one household copy. Events never carry the list; a moved `AlarmListVersion` counter refetches it (`Trigger::Counter`). The clock variables (time zone, time server, formats) reach consumers only as diagnostics
 11. `SonosSystem::alarms()`, a handle that reads and subscribes through the speaker with the lowest id
 12. `SonosSystem::create_alarm`, `update_alarm`, `delete_alarm` and `set_alarm_enabled`, which send to the same speaker. Each validates the alarm (times `hh:mm:ss`, volume 0-100, a recurrence Sonos accepts) before any request. None writes the store: the write bumps `AlarmListVersion`, and a watched `alarms()` fetches the list again. Verified by payload and response unit tests only; no alarm was written to a live speaker
-13. `Service::HTControl` (per-speaker), `HTControlEvent`/`HTControlState` (`TOSLinkConnected`, `IRRepeaterState`, the only evented variables) and one operation, `GetIRRepeaterState`. `SetIRRepeaterState`, `Get`/`SetLEDFeedbackState`, `IsRemoteConfigured` and the IR-learning actions are not added. Only home-theater speakers (soundbars, Amp) serve HTControl; others answer SUBSCRIBE with 503 and actions with HTTP 500
+13. `Service::HTControl` (per-speaker), `HTControlEvent`/`HTControlState` (`TOSLinkConnected`, `IRRepeaterState`, the only evented variables) and four operations, `Get`/`SetIRRepeaterState` and `Get`/`SetLEDFeedbackState`. `IsRemoteConfigured` and the IR-learning actions are not added. Only home-theater speakers (soundbars, Amp) serve HTControl; others answer SUBSCRIBE with 503 and actions with HTTP 500
 14. Polls `GetIRRepeaterState`. No action returns `TOSLinkConnected`, so `OpticalConnected` has no fetch and polls as `None`
-15. `optical_connected` (`TOSLinkConnected`, get and watch) and `ir_repeater` (`IRRepeaterState`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model is a soundbar or the Amp (`serves_ht_control` in `sonos-sdk/src/speaker.rs`), so no speaker is subscribed to a service it refuses. `LEDFeedbackState` (not evented: a change sends no NOTIFY) and `RemoteConfigured` (not evented) are not modelled
-16. Read-only: no `SetIRRepeaterState` or LED-feedback setter yet
+15. `optical_connected` (`TOSLinkConnected`, get and watch) and `ir_repeater` (`IRRepeaterState`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model is a soundbar or the Amp (`serves_ht_control` in `sonos-sdk/src/speaker.rs`), so no speaker is subscribed to a service it refuses. `led_feedback` (`LEDFeedbackState`, get, fetch, set, watch) is not evented: a change sends no NOTIFY at all, so `watch()` fetches it once when it starts and a change made in another app is seen only by `fetch()`. `RemoteConfigured` (not evented) is not modelled
+16. `ir_repeater.set()` (`SetIRRepeaterState`) and `led_feedback.set()` (`SetLEDFeedbackState`). The IR-learning actions are not exposed
 17. `Service::ContentDirectory` (per-network), `ContentDirectoryEvent`/`ContentDirectoryState` (`SystemUpdateID`, `ContainerUpdateIDs`, `FavoritesUpdateID`, `SavedQueuesUpdateID`) and two operations, `Browse` and `GetSystemUpdateID`. `browse_children(client, ip, object_id)` pages `Browse` 100 at a time until `TotalMatches`, and `DidlObject::parse_list` reads the DIDL-Lite of any container (queue, favorites, playlists). `CreateObject`, `DestroyObject`, `UpdateObject` and the music-library actions are not added. Satellites do not serve ContentDirectory
 18. Polls `GetSystemUpdateID` and a one-object `Browse` of `FV:2` and of `SQ:`, reported as `ContainerUpdateIDs` `FV:2,<UpdateID>,SQ:,<UpdateID>`. No action returns `FavoritesUpdateID`, `SavedQueuesUpdateID` or the other household versions; under polling a watched `Favorites` or `Playlists` is read again when its container version moves
 19. `Favorites` and `Playlists` (system-scoped, like `Alarms`): events never carry the lists; a moved `FavoritesUpdateID` counter reads favorites again with `Browse` of `FV:2`, a moved `SavedQueuesUpdateID` counter reads Sonos playlists again with `Browse` of `SQ:` (`Trigger::Counter`). The queue (`Q:0`) is modelled through the Queue service (footnote 28); the other variables reach consumers only as diagnostics
@@ -153,8 +153,9 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [ ] ContentDirectory: music-library browsing and search
 - [x] AlarmClock: household alarm list on `SonosSystem::alarms()`
 - [x] AlarmClock writes: create, change, enable/disable and delete alarms on `SonosSystem`
-- [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers (read-only)
-- [ ] HTControl: IR repeater and LED feedback setters, LED feedback (not evented), remote configured
+- [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers
+- [x] HTControl: `ir_repeater.set()` and `led_feedback` (not evented: fetched when a watch starts)
+- [ ] HTControl: remote configured
 - [x] AudioIn: `line_in_connected` and `line_in_level` on line-in speakers (read-only)
 - [ ] AudioIn: line-in level and input name setters, line-in playing
 - [ ] MusicServices, ConnectionManager, SystemProperties, VirtualLineIn

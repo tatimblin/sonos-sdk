@@ -271,7 +271,8 @@ pub struct Speaker {
 
     // HTControl: Some only on a soundbar or the Amp (serves_ht_control)
     pub optical_connected: Option<OpticalConnectedHandle>, // TOSLinkConnected; event-only
-    pub ir_repeater: Option<IrRepeaterHandle>,              // IRRepeaterState; read-only
+    pub ir_repeater: Option<IrRepeaterHandle>,              // IRRepeaterState
+    pub led_feedback: Option<LedFeedbackHandle>,            // LEDFeedbackState; not evented: fetched on watch (§4.7)
 
     // AudioIn: Some only on a speaker with a line-in (serves_audio_in)
     pub line_in_connected: Option<LineInConnectedHandle>, // LineInConnected; event-only
@@ -406,7 +407,7 @@ SDK does not read a fault as `false`. `Speaker::get_running_alarm_properties()` 
 alarm's id, group and start time, which no event carries. Both were seen live only as `false`:
 the household has no alarm, and the SDK's tests do not create one.
 
-The HTControl handles, `optical_connected` and `ir_repeater`, are `Option`s. Only
+The HTControl handles, `optical_connected`, `ir_repeater` and `led_feedback`, are `Option`s. Only
 home-theater speakers serve HTControl: any other answers its SUBSCRIBE with 503 and its
 actions with HTTP 500, and the event layer would retry that subscription and poll forever.
 `Speaker::new` therefore creates them only when `serves_ht_control(model_name)` says the model
@@ -1137,9 +1138,10 @@ service's events, or which moved counter, make which property stale; `Position` 
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
 `SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter, or under polling its `FV:2` container version, moves, `Playlists` likewise after `SavedQueuesUpdateID` or the `SQ:` container version, `Queue` after the coordinator's Queue `UpdateID` for `Q:0` moves), and asks for every watched coordinator-owned property when a speaker
 becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
-`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms`, `Favorites`, `Playlists` and `Queue` (`REFRESHED_ON_WATCH`,
+`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `LedFeedback`, `Alarms`, `Favorites`, `Playlists` and `Queue` (`REFRESHED_ON_WATCH`,
 `refresh::refreshes`), because events never carry their value and the event that last moved it
-may have arrived before anyone watched.
+may have arrived before anyone watched. `LedFeedback` has no trigger at all: a change sends no
+NOTIFY, so after that first fetch a watch sees only the SDK's own `set()`.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
 `(speaker, key)` pair on a channel served by one `sonos-refresh` thread, spawned on the first
 request. The worker drains the queue, deduplicates by pair (one event can queue the same
@@ -1268,7 +1270,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Trueplay`, `TrueplayAvailable` | Whether Trueplay room calibration is applied, and whether the speaker has one |
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |
 | `MicEnabled` | Whether the microphone is on (read-only, event-only) |
-| `OpticalConnected`, `IrRepeater` | A home-theater speaker's optical input and IR repeater mode (HTControl) |
+| `OpticalConnected`, `IrRepeater`, `LedFeedback` | A home-theater speaker's optical input, IR repeater mode and remote-command light (HTControl) |
 | `LineInConnected`, `LineInLevel` | A line-in speaker's cable and input level (AudioIn) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `Favorites`, `Favorite`, `FavoriteKind` | The household's Sonos favorites (`SonosSystem::favorites()`): title, what plays, artwork, service. `PropertyHandle<Favorites>::fetch` pages `Browse` of `FV:2`, so it is not `Fetchable` |

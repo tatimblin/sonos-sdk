@@ -468,7 +468,9 @@ because the topology's `MicEnabled` attribute says `0` for every speaker and can
 `OpticalConnected` and `IrRepeater` are HTControl's `TOSLinkConnected` (`0`/`1`) and
 `IRRepeaterState` (`On`/`Off`/`Disabled`; anything else reads as `Disabled`), per speaker. Only
 home-theater speakers serve HTControl. `OpticalConnected` is event-only (no action returns it)
-and reports the optical input only, not an HDMI one.
+and reports the optical input only, not an HDMI one. `LedFeedback` is HTControl's
+`LEDFeedbackState` (`On`/`Off`), per speaker. It is never decoded from an event: a change sends
+no NOTIFY, so only a fetch or a local `set()` writes it, and it has no `REFRESH_TRIGGERS` row.
 `LineInConnected` and `LineInLevel` are AudioIn's `LineInConnected` (`0`/`1`) and
 `LeftLineInLevel`/`RightLineInLevel` (one value, `{ left, right }`), per speaker. Only speakers
 with a line-in serve AudioIn. `LineInConnected` is event-only (no action returns it) and says a

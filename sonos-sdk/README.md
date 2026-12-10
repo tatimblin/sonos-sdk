@@ -243,7 +243,8 @@ other speaker.
 | Property | Type | Description |
 |----------|------|-------------|
 | `optical_connected` | `OpticalConnected` (bool) | An optical (TOSLINK) cable is plugged in. Read-only and event-only (no `fetch()`). A TV on HDMI leaves it `false` |
-| `ir_repeater` | `IrRepeater` | IR repeater mode: `On`, `Off` or `Disabled`. Read-only |
+| `ir_repeater` | `IrRepeater` | IR repeater mode: `On`, `Off` or `Disabled` |
+| `led_feedback` | `LedFeedback` (bool) | Status light flashes to acknowledge a remote command. Not evented: a watch fetches it when it starts; `fetch()` to see a change made in another app |
 
 ### Line-in (AudioIn)
 

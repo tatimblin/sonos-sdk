@@ -20,7 +20,7 @@ use std::thread;
 use sonos_api::SonosClient;
 use sonos_state::property::Property;
 use sonos_state::{
-    Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
+    Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, LedFeedback, MediaSource, PlayMode,
     PlaybackState, Playlists, Position, Queue, QueuePosition, RefreshFn, SleepTimer, SpeakerId,
     StateManager, StatusLight, TransportActions, TransportStatus,
 };
@@ -49,6 +49,7 @@ const FETCHES: &[(&str, Fetch)] = &[
     (QueuePosition::KEY, fetch_queue_position),
     (StatusLight::KEY, fetch_into_store::<StatusLight>),
     (ButtonLock::KEY, fetch_into_store::<ButtonLock>),
+    (LedFeedback::KEY, fetch_into_store::<LedFeedback>),
     (Alarms::KEY, fetch_into_store::<Alarms>),
     (Favorites::KEY, fetch_favorites),
     (Playlists::KEY, fetch_playlists),
@@ -61,6 +62,7 @@ const REFRESHED_ON_WATCH: &[&str] = &[
     SleepTimer::KEY,
     StatusLight::KEY,
     ButtonLock::KEY,
+    LedFeedback::KEY,
     Alarms::KEY,
     Favorites::KEY,
     Playlists::KEY,
@@ -249,6 +251,7 @@ mod tests {
         assert!(refreshes(SleepTimer::KEY));
         assert!(refreshes(StatusLight::KEY));
         assert!(refreshes(ButtonLock::KEY));
+        assert!(refreshes(LedFeedback::KEY));
         assert!(refreshes(Alarms::KEY));
         assert!(refreshes(Favorites::KEY));
         assert!(refreshes(Playlists::KEY));
