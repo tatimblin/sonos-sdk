@@ -35,7 +35,22 @@ pub trait Property: Clone + Send + Sync + PartialEq + 'static {
 // ============================================================================
 
 /// Scope of a property - determines where it's stored and how it's queried
+///
+/// `#[non_exhaustive]`, so a scope (such as household-wide) can be added
+/// without a breaking change. A `match` outside this crate needs a wildcard arm:
+///
+/// ```compile_fail
+/// use sonos_state::property::Scope;
+///
+/// fn label(scope: Scope) -> &'static str {
+///     match scope {
+///         Scope::Speaker => "speaker",
+///         Scope::Group => "group",
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Scope {
     /// Property belongs to individual speakers (e.g., volume, mute)
     Speaker,
@@ -550,7 +565,17 @@ impl PlaybackState {
 /// coordinator's track or transport state changes — the moments it jumps.
 /// Between those, `position_ms` is a snapshot and does not advance in the
 /// cache; a UI that shows progress should interpolate from it while playing.
+///
+/// `#[non_exhaustive]`, so a new field is not a breaking change. Outside this
+/// crate, build one with [`Position::new`]; a struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_state::Position;
+///
+/// let position = Position { position_ms: 0, duration_ms: 1_000 };
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Position {
     /// Current position in milliseconds
     pub position_ms: u64,
@@ -614,7 +639,29 @@ impl Position {
 }
 
 /// Information about the currently playing track
+///
+/// `#[non_exhaustive]` so fields can be added without a breaking change.
+/// Outside this crate a struct literal, even with `..CurrentTrack::new()`, does
+/// not compile: start from [`CurrentTrack::new`] and set the fields you need.
+///
+/// ```
+/// # use sonos_state::CurrentTrack;
+/// let mut track = CurrentTrack::new();
+/// track.title = Some("Song".to_string());
+/// track.artist = Some("Artist".to_string());
+/// assert_eq!(track.display(), "Artist - Song");
+/// ```
+///
+/// ```compile_fail
+/// use sonos_state::CurrentTrack;
+///
+/// let track = CurrentTrack {
+///     title: Some("Song".to_string()),
+///     ..CurrentTrack::new()
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CurrentTrack {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -637,6 +684,7 @@ impl SonosProperty for CurrentTrack {
 }
 
 impl CurrentTrack {
+    /// An empty track: every field `None`.
     pub fn new() -> Self {
         Self {
             title: None,
@@ -679,10 +727,8 @@ impl CurrentTrack {
     ///
     /// ```
     /// # use sonos_state::CurrentTrack;
-    /// let track = CurrentTrack {
-    ///     album_art_uri: Some("/getaa?s=1&u=x-sonos-spotify".to_string()),
-    ///     ..CurrentTrack::new()
-    /// };
+    /// let mut track = CurrentTrack::new();
+    /// track.album_art_uri = Some("/getaa?s=1&u=x-sonos-spotify".to_string());
     /// assert_eq!(
     ///     track.album_art_url("192.168.1.20".parse().unwrap()).as_deref(),
     ///     Some("http://192.168.1.20:1400/getaa?s=1&u=x-sonos-spotify"),

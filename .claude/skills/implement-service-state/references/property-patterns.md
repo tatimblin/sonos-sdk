@@ -157,9 +157,14 @@ impl SonosProperty for PlaybackState {
 
 ### Complex Struct Property
 
+A struct property that may gain fields is `#[non_exhaustive]` and has a constructor,
+since other crates (sonos-sdk, sonos-cli) cannot build it with a struct literal. They
+call `CurrentTrack::new()` and assign fields.
+
 ```rust
 /// Current track information
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CurrentTrack {
     pub title: Option<String>,
     pub artist: Option<String>,

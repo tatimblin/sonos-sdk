@@ -183,10 +183,10 @@ mod tests {
 
     #[test]
     fn test_decode_new_service() {
-        let event = NewServiceState {
-            field1: Some("42".to_string()),
-            enabled: Some("true".to_string()),
-        };
+        // sonos-api's State types are #[non_exhaustive]: no struct literal here.
+        let mut event = NewServiceState::default();
+        event.field1 = Some("42".to_string());
+        event.enabled = Some("true".to_string());
 
         let changes = decode_new_service(&event);
 

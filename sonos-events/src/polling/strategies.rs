@@ -76,13 +76,7 @@ async fn poll_sonos(
         // all-`None` event and no change is ever detected after it; the sonos-state
         // decoder ignores GroupManagement events anyway.
         Service::GroupManagement => {
-            return Ok(EventData::GroupManagement(GroupManagementState {
-                group_coordinator_is_local: None,
-                local_group_uuid: None,
-                reset_volume_after: None,
-                virtual_line_in_group_id: None,
-                volume_av_transport_uri: None,
-            }));
+            return Ok(EventData::GroupManagement(GroupManagementState::default()));
         }
     };
 

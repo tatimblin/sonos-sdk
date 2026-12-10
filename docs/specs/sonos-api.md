@@ -1195,6 +1195,8 @@ There are no spans. The natural structure, if `execute_enhanced` is instrumented
 | `ApiError` | Stable | `#[non_exhaustive]` since 0.14.0 (which added `HttpStatus`), so adding a variant is no longer breaking; matches need a wildcard arm |
 | Service modules | Stable | Adding operations is non-breaking |
 | Event types | Evolving | Fields may be added (non-breaking) |
+| Service state structs (`AVTransportState`, `RenderingControlState`, `HomeTheaterState`, `GroupRenderingControlState`, `GroupManagementState`, `ZoneGroupTopologyState`) | Evolving | `#[non_exhaustive]` since 0.15, so a field for a newly modelled event variable is not breaking. Each derives `Default`; outside the crate, build one with `State::default()` and assign fields |
+| Topology info structs (`ZoneGroupInfo`, `ZoneGroupMemberInfo`, `SatelliteInfo`, `NetworkInfo`) | Evolving | `#[non_exhaustive]` since 0.15. Build with `ZoneGroupInfo::new(coordinator, id, members)`, `ZoneGroupMemberInfo::new(uuid, location, zone_name)`, `SatelliteInfo::new(uuid, location, zone_name)`, `ZoneGroupTopologyState::new(zone_groups)` or `NetworkInfo::default()`, then assign the remaining fields |
 
 ### 13.2 Breaking Changes
 

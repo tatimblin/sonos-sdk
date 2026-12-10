@@ -407,7 +407,6 @@ impl Task {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -436,20 +435,9 @@ mod tests {
     }
 
     fn volume_state(volume: u32) -> EventData {
-        EventData::RenderingControl(RenderingControlState {
-            master_volume: Some(volume.to_string()),
-            master_mute: None,
-            lf_volume: None,
-            rf_volume: None,
-            lf_mute: None,
-            rf_mute: None,
-            bass: None,
-            treble: None,
-            loudness: None,
-            balance: None,
-            other_channels: HashMap::new(),
-            home_theater: Default::default(),
-        })
+        let mut state = RenderingControlState::default();
+        state.master_volume = Some(volume.to_string());
+        EventData::RenderingControl(state)
     }
 
     /// When a fake poll was entered and returned, and half-way between.
@@ -927,28 +915,24 @@ mod tests {
     #[tokio::test]
     async fn a_topology_event_reports_boot_seqs() {
         use sonos_api::services::zone_group_topology::events::{
-            NetworkInfo, ZoneGroupInfo, ZoneGroupMemberInfo,
+            ZoneGroupInfo, ZoneGroupMemberInfo,
         };
-        let member = |location: &str, boot_seq| ZoneGroupMemberInfo {
-            uuid: format!("RINCON_{boot_seq}"),
-            location: location.into(),
-            zone_name: "Room".into(),
-            software_version: "92.0".into(),
-            boot_seq,
-            network_info: NetworkInfo::default(),
-            satellites: Vec::new(),
+        let member = |location: &str, boot_seq| {
+            let mut member =
+                ZoneGroupMemberInfo::new(format!("RINCON_{boot_seq}"), location, "Room");
+            member.software_version = "92.0".into();
+            member.boot_seq = boot_seq;
+            member
         };
-        let topology = ZoneGroupTopologyState {
-            zone_groups: vec![ZoneGroupInfo {
-                coordinator: "RINCON_42".into(),
-                id: "RINCON_42:1".into(),
-                members: vec![
-                    member("http://192.168.1.20:1400/xml/device_description.xml", 42),
-                    member("http://[fe80::1]:1400/xml/device_description.xml", 7),
-                    member("not a url", 9),
-                ],
-            }],
-        };
+        let topology = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_42",
+            "RINCON_42:1",
+            vec![
+                member("http://192.168.1.20:1400/xml/device_description.xml", 42),
+                member("http://[fe80::1]:1400/xml/device_description.xml", 7),
+                member("not a url", 9),
+            ],
+        )]);
         let poller = DeviceStatePoller::Fake(Box::new(move || {
             let topology = topology.clone();
             Box::pin(async move { Ok(EventData::ZoneGroupTopology(topology)) })

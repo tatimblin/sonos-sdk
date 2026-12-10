@@ -11,10 +11,27 @@ use crate::SonosClient;
 ///
 /// Canonical type used by both UPnP event streaming and polling.
 /// Reuses existing public types from events.rs for zone group data.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+///
+/// `#[non_exhaustive]`, so a new topology variable is not a breaking change.
+/// Outside this crate, build one with [`ZoneGroupTopologyState::new`]; a
+/// struct literal does not compile:
+///
+/// ```compile_fail
+/// use sonos_api::services::zone_group_topology::ZoneGroupTopologyState;
+///
+/// let state = ZoneGroupTopologyState { zone_groups: vec![] };
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct ZoneGroupTopologyState {
     /// Complete zone group topology data
     pub zone_groups: Vec<ZoneGroupInfo>,
+}
+
+impl ZoneGroupTopologyState {
+    pub fn new(zone_groups: Vec<ZoneGroupInfo>) -> Self {
+        Self { zone_groups }
+    }
 }
 
 /// Poll a speaker for complete ZoneGroupTopology state.
