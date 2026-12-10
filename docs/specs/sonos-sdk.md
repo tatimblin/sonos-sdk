@@ -567,12 +567,13 @@ speaker.volume.watch()                     src/property/handles.rs
         +-- lazy event init
         |     no event manager yet? call the stored EventInitFn once
         |
-        +-- resolve subscription target
-        |     PerCoordinator -> (coordinator_id, coordinator_ip)
-        |
         +-- event manager present?
-        |     yes -> SonosEventManager::acquire_watch(..) -> WatchGuard
+        |     yes, PerSpeaker     -> SonosEventManager::acquire_watch(..) -> WatchGuard
         |            (increments the (ip, service) ref count; 0 -> 1 subscribes)
+        |     yes, PerCoordinator -> StateManager::acquire_coordinator_watch(..)
+        |            -> CoordinatorWatch: a WatchGuard on the speaker's coordinator
+        |               now, moved to the new coordinator after each topology
+        |               change (new lease taken before the old one is released)
         |     no  -> StateManager::register_watch(..) -> CacheOnlyGuard
         |
         +-- build the read closure, capturing Arc<SpeakerContext>
@@ -580,7 +581,7 @@ speaker.volume.watch()                     src/property/handles.rs
         |
         +-- WatchHandle { read, mode: mode_reader(..), _cleanup }
         |
-        +-- drop -> WatchGuard drops its sublease Lease
+        +-- drop -> the WatchGuard it holds now drops its sublease Lease
               at zero leases, a 50 ms grace period starts
 ```
 

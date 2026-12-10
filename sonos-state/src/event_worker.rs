@@ -557,10 +557,10 @@ const COORDINATOR_OWNED: &[&str] = &[
 /// The `(speaker, property key)` pairs to fetch again after `speaker_id`
 /// became or stopped being a coordinator: every key of `owned` watched on the
 /// speaker or on a member of the group it now coordinates. Such a watch now
-/// reads another speaker's copy, which may be missing or out of date, and no
-/// event may come to fill it (a member's watch stays subscribed to the speaker
-/// it was subscribed to), so the pair is fetched from the speaker's
-/// coordinator.
+/// reads another speaker's copy, which may be missing or out of date. Its
+/// watch moves to the new coordinator's subscription, but that fills the pair
+/// only with its first NOTIFY, and never if the SUBSCRIBE fails, so the pair is
+/// fetched from the speaker's coordinator.
 fn coordinator_change_refreshes(
     owned: &[&'static str],
     store: &StateStore,
@@ -3058,6 +3058,22 @@ mod tests {
         }
     }
 
+    impl WatchedBasement {
+        /// Whether the `AVTransport` subscription on `ip` is torn down within
+        /// a second: the event manager's grace period is 50 ms.
+        fn torn_down(&self, ip: &str) -> bool {
+            let ip = ip.parse().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while std::time::Instant::now() < deadline {
+                if !self.registry.is_live(ip, Service::AVTransport) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        }
+    }
+
     /// Watched while standalone, the Basement's coordinator-owned values come
     /// from the Roam once it joins the Roam's group, so its watch must lease
     /// the Roam's subscription. Live, it stayed subscribed to itself, whose
@@ -3074,10 +3090,10 @@ mod tests {
             (group.roam.clone(), ROAM_IP.parse().unwrap())
         );
 
-        // The Basement's own subscription ends after its grace period.
-        basement
-            .registry
-            .unregister_watches_for_service(BASEMENT_IP.parse().unwrap(), Service::AVTransport);
+        assert!(
+            basement.torn_down(BASEMENT_IP),
+            "the Basement's own subscription is released"
+        );
         assert!(group.basement_watched(), "its watchers are still told");
     }
 
@@ -3094,6 +3110,10 @@ mod tests {
         assert_eq!(
             basement.watch.target(),
             (group.basement.clone(), BASEMENT_IP.parse().unwrap())
+        );
+        assert!(
+            basement.torn_down(ROAM_IP),
+            "the Roam's subscription is released"
         );
     }
 }

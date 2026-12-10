@@ -3,12 +3,13 @@
 //! Some values never arrive in an event: Sonos events never carry `RelTime`, so
 //! a cached [`Position`] is as old as the last `fetch()`, and they say only that
 //! a [`SleepTimer`] changed, not how long is left. Others are dropped and may
-//! get no event to refill them: a speaker that leaves a group forgets the
-//! values it read from its coordinator, while a watch opened as a member stays
-//! subscribed to the old coordinator. `sonos-state` knows when such a watched
-//! value has gone stale and calls the hook installed here with the speaker and
-//! the property key; the hook queues the pair for a background thread that runs
-//! that property's fetch from [`FETCHES`]. The fetch writes through the normal
+//! get no event to refill them soon: a speaker that leaves a group forgets the
+//! values it read from its coordinator, and the subscription its watch moves to
+//! fills them only with its first NOTIFY, or never if the SUBSCRIBE fails.
+//! `sonos-state` knows when such a watched value has gone stale and calls the
+//! hook installed here with the speaker and the property key; the hook queues
+//! the pair for a background thread that runs that property's fetch from
+//! [`FETCHES`]. The fetch writes through the normal
 //! store path, so watchers get a `ChangeEvent` like any other update.
 
 use std::collections::HashSet;
