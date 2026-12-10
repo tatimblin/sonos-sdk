@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.14.1...sonos-api-v0.15.0) - 2026-12-10
+
+### Added
+
+- set the line-in level with speaker.line_in_level.set() ([#223](https://github.com/tatimblin/sonos-sdk/pull/223))
+- set the IR repeater and add led_feedback on home-theater speakers ([#220](https://github.com/tatimblin/sonos-sdk/pull/220))
+- create, update, enable/disable and delete alarms ([#219](https://github.com/tatimblin/sonos-sdk/pull/219))
+- add trueplay and trueplay_available from RenderingControl ([#218](https://github.com/tatimblin/sonos-sdk/pull/218))
+- add the household's available software update on SonosSystem::software_update() ([#215](https://github.com/tatimblin/sonos-sdk/pull/215))
+- [**breaking**] speech_enhancement keeps DialogLevel 0-4 and add speech_enhance_enabled ([#212](https://github.com/tatimblin/sonos-sdk/pull/212))
+- add group name from ZoneGroupTopology and look groups up by live room name ([#209](https://github.com/tatimblin/sonos-sdk/pull/209))
+- add alarm_running and snooze_running from AVTransport ([#208](https://github.com/tatimblin/sonos-sdk/pull/208))
+- add the Queue service and the group's queue on speaker.queue ([#206](https://github.com/tatimblin/sonos-sdk/pull/206))
+- household Sonos playlists on SonosSystem::playlists() ([#205](https://github.com/tatimblin/sonos-sdk/pull/205))
+- add AudioIn service with line_in_connected and line_in_level ([#202](https://github.com/tatimblin/sonos-sdk/pull/202))
+- add ContentDirectory service and household favorites on SonosSystem ([#203](https://github.com/tatimblin/sonos-sdk/pull/203))
+- add read-only bonded_set (stereo pair / home theater) from channel maps ([#199](https://github.com/tatimblin/sonos-sdk/pull/199))
+- add HTControl service with optical_connected and ir_repeater ([#197](https://github.com/tatimblin/sonos-sdk/pull/197))
+- add queue_position property from CurrentTrack and NumberOfTracks ([#195](https://github.com/tatimblin/sonos-sdk/pull/195))
+- add AlarmClock service and household alarms on SonosSystem ([#191](https://github.com/tatimblin/sonos-sdk/pull/191))
+- add status_light and button_lock from DeviceProperties ([#190](https://github.com/tatimblin/sonos-sdk/pull/190))
+- add event-only next_track from NextTrackURI and its metadata ([#189](https://github.com/tatimblin/sonos-sdk/pull/189))
+- add height_channel_level from RenderingControl HeightChannelLevel ([#187](https://github.com/tatimblin/sonos-sdk/pull/187))
+- add DeviceProperties service plumbing with diagnostics ([#185](https://github.com/tatimblin/sonos-sdk/pull/185))
+- add media_source property from AVTransportURI and its metadata ([#184](https://github.com/tatimblin/sonos-sdk/pull/184))
+- add read-only output_fixed from RenderingControl OutputFixed ([#183](https://github.com/tatimblin/sonos-sdk/pull/183))
+- add valid_play_modes and refuse play modes the source does not allow ([#180](https://github.com/tatimblin/sonos-sdk/pull/180))
+- [**breaking**] add transport_actions property from CurrentTransportActions ([#176](https://github.com/tatimblin/sonos-sdk/pull/176))
+- [**breaking**] add speaker balance from the RenderingControl LF/RF volumes ([#175](https://github.com/tatimblin/sonos-sdk/pull/175))
+- add speaker battery property from topology MoreInfo ([#173](https://github.com/tatimblin/sonos-sdk/pull/173))
+- *(state)* evented sleep timer via SleepTimerGeneration ([#172](https://github.com/tatimblin/sonos-sdk/pull/172))
+- [**breaking**] mark Service and EventData #[non_exhaustive] ([#169](https://github.com/tatimblin/sonos-sdk/pull/169))
+- [**breaking**] mark growing state types #[non_exhaustive] ([#167](https://github.com/tatimblin/sonos-sdk/pull/167))
+
+### Fixed
+
+- [**breaking**] make a polled AVTransport state decode like the evented one ([#221](https://github.com/tatimblin/sonos-sdk/pull/221))
+- *(api)* close soap test connections the way a speaker does ([#168](https://github.com/tatimblin/sonos-sdk/pull/168))
+
+### Other
+
+- read track metadata with DidlObject and log the current coordinator ([#225](https://github.com/tatimblin/sonos-sdk/pull/225))
+
 ## [0.14.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.13.2...sonos-api-v0.14.0) - 2026-12-08
 
 ### Other
