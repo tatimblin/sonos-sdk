@@ -81,6 +81,24 @@ list changed. The list is read-only from the SDK for now.
 | `snooze_alarm` | `snooze_alarm(duration: &str)` | Snooze active alarm |
 | `get_running_alarm_properties` | `get_running_alarm_properties()` | Get details of ringing alarm |
 
+## Know when an alarm is playing
+
+`alarm_running` and `snooze_running` say whether an alarm is playing on the
+speaker's group and whether it is snoozed. They come only from events: watch
+them, and the subscription's first event fills them. There is no `fetch()`.
+
+```rust
+let ringing = speaker.alarm_running.watch()?;
+let snoozed = speaker.snooze_running.watch()?;
+for event in system.iter() {
+    match event.change {
+        PropertyChange::AlarmRunning(running) => println!("alarm playing: {}", running.is_running()),
+        PropertyChange::SnoozeRunning(snooze) => println!("snoozed: {}", snooze.is_running()),
+        _ => {}
+    }
+}
+```
+
 ## Snooze an alarm
 
 Only works when an alarm is currently ringing on the speaker:
@@ -91,6 +109,9 @@ speaker.snooze_alarm("00:10:00")?;
 ```
 
 ## Get running alarm info
+
+Fails with UPnP error 800 when no alarm is playing; `alarm_running` says
+whether one is.
 
 ```rust
 let alarm = speaker.get_running_alarm_properties()?;

@@ -863,6 +863,8 @@ pub struct AVTransportEvent {
 // - rel_count(), queue_length(): the current track's number (CurrentTrack, 0 for none) and the
 //   track count (NumberOfTracks), in every NOTIFY. `poll` reads them from GetPositionInfo's
 //   Track (not RelCount, which is 2147483647) and GetMediaInfo's NrTracks
+// - alarm_running(), snooze_running(): r:AlarmRunning and r:SnoozeRunning as bools, in every
+//   NOTIFY. Event-only: no action returns them, so `poll` leaves them None
 ```
 
 **Memory considerations**: Events contain String fields for flexibility. For high-frequency event processing, consider reusing allocations.

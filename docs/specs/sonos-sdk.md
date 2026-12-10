@@ -237,6 +237,8 @@ pub struct Speaker {
     pub next_track: NextTrackHandle,          // coordinator's "up next"; event-only, no fetch()
     pub queue_position: QueuePositionHandle,  // coordinator's track number and count; two-call fetch()
     pub queue: QueueHandle,                   // coordinator's queue (Q:0); paged Browse fetch()
+    pub alarm_running: AlarmRunningHandle,    // coordinator's AlarmRunning; event-only, no fetch()
+    pub snooze_running: SnoozeRunningHandle,  // coordinator's SnoozeRunning; event-only, no fetch()
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -357,12 +359,20 @@ Queue `UpdateID` on the coordinator reads it again. It has no `watch_or_fetch()`
 `set()`. The AVTransport queue methods on `Speaker` edit the queue of the speaker they are
 called on, so they edit the group's queue only on the coordinator.
 
-`GroupVolumeChangeable`, `ValidPlayModes`, `NextTrack` and `MicEnabled` have no `fetch()` at all
+`GroupVolumeChangeable`, `ValidPlayModes`, `NextTrack`, `AlarmRunning`, `SnoozeRunning` and `MicEnabled` have no `fetch()` at all
 (explained at `src/property/handles.rs`): no action returns them, so the value only ever arrives
 on an event. `MicEnabled` has no `set()` either: no action sets it, and most models switch the
 microphone with a physical button. A speaker without a microphone never sends it, so `get()`
 stays `None` there rather than reading `false`. `OpticalConnected` (HTControl
 `TOSLinkConnected`) has no `fetch()` for the same reason.
+
+`alarm_running` and `snooze_running` are two handles rather than one alarm value because
+they are two LastChange variables, and a later NOTIFY carries only the one that changed. Every
+AVTransport NOTIFY carries both, so `watch()` fills them from the first one. No action returns
+them: `GetRunningAlarmProperties` fails with UPnP error 800 when no alarm is running, so the
+SDK does not read a fault as `false`. `Speaker::get_running_alarm_properties()` stays for the
+alarm's id, group and start time, which no event carries. Both were seen live only as `false`:
+the household has no alarm, and the SDK's tests do not create one.
 
 The HTControl handles, `optical_connected` and `ir_repeater`, are `Option`s. Only
 home-theater speakers serve HTControl: any other answers its SUBSCRIBE with 503 and its
@@ -1199,7 +1209,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `TransportStatus`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition` | Transport state and errors, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
+| `PlaybackState`, `TransportStatus`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack`, `QueuePosition`, `AlarmRunning`, `SnoozeRunning` | Transport state and errors, track metadata, the next track, the track number and count, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes, whether an alarm is playing or snoozed |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |

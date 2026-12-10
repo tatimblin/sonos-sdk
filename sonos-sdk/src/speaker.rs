@@ -75,16 +75,17 @@ impl SeekTarget {
 pub use sonos_state::PlayMode;
 
 use crate::property::{
-    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, BondedSetHandle, ButtonLockHandle,
-    CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
-    HeightChannelLevelHandle, IrRepeaterHandle, LineInConnectedHandle, LineInLevelHandle,
-    LoudnessHandle, MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle,
-    NextTrackHandle, NightModeHandle, OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle,
-    PlaybackStateHandle, PositionHandle, PropertyHandle, QueueHandle, QueuePositionHandle,
-    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
-    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
-    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
-    TransportStatusHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    AlarmRunningHandle, AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle,
+    BondedSetHandle, ButtonLockHandle, CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle,
+    GroupMembershipHandle, HeightChannelLevelHandle, IrRepeaterHandle, LineInConnectedHandle,
+    LineInLevelHandle, LoudnessHandle, MediaSourceHandle, MicEnabledHandle,
+    MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle, OpticalConnectedHandle,
+    OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
+    QueueHandle, QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SnoozeRunningHandle,
+    SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle, StatusLightHandle,
+    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
+    SurroundModeHandle, TransportActionsHandle, TransportStatusHandle, TrebleHandle,
+    ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -230,6 +231,14 @@ pub struct Speaker {
     /// (`ERROR_OCCURRED`). Owned by the group coordinator; a member reads
     /// the coordinator's copy
     pub transport_status: TransportStatusHandle,
+    /// Whether an alarm is playing on the group (`AlarmRunning`). Owned by
+    /// the group coordinator. No action returns it, so it has no `fetch()`:
+    /// `watch()` it and the subscription's first NOTIFY fills it. For the
+    /// running alarm's id use [`Speaker::get_running_alarm_properties`]
+    pub alarm_running: AlarmRunningHandle,
+    /// Whether the running alarm is snoozed (`SnoozeRunning`). Owned by the
+    /// group coordinator; event-only like `alarm_running`
+    pub snooze_running: SnoozeRunningHandle,
     /// Which play modes the current source allows (shuffle, repeat, repeat
     /// one, crossfade). Owned by the group coordinator. No action returns it,
     /// so it has no `fetch()`: `watch()` it and the subscription's first
@@ -379,6 +388,8 @@ impl Speaker {
             sleep_timer: PropertyHandle::new(Arc::clone(&context)),
             transport_actions: PropertyHandle::new(Arc::clone(&context)),
             transport_status: PropertyHandle::new(Arc::clone(&context)),
+            alarm_running: PropertyHandle::new(Arc::clone(&context)),
+            snooze_running: PropertyHandle::new(Arc::clone(&context)),
             valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
             media_source: PropertyHandle::new(Arc::clone(&context)),
             next_track: PropertyHandle::new(Arc::clone(&context)),
@@ -806,7 +817,9 @@ impl Speaker {
         Ok(())
     }
 
-    /// Get properties of the currently running alarm
+    /// Get properties of the currently running alarm: its id, group and
+    /// logged start time. Fails with UPnP error 800 when no alarm is running;
+    /// [`Speaker::alarm_running`] says whether one is
     pub fn get_running_alarm_properties(
         &self,
     ) -> Result<GetRunningAlarmPropertiesResponse, SdkError> {

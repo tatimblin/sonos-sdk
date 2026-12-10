@@ -1146,13 +1146,14 @@ use sonos_api::services::{
     },
 };
 use sonos_state::{
-    Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
-    Favorites, GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
-    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName, SleepTimer,
-    SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode,
+    CurrentTrack, Favorites, GroupId, GroupMembership, GroupMute, GroupVolume,
+    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
+    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
+    OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
+    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled,
+    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, TransportStatus,
+    Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1779,13 +1780,15 @@ impl FetchableWithContext for BondedSet {
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
 //
-// GroupVolumeChangeable, ValidPlayModes, NextTrack, MicEnabled,
-// OpticalConnected and LineInConnected have no fetch(): no Sonos UPnP action
-// returns GroupVolumeChangeable, CurrentValidPlayModes, NextTrackURI
-// (GetMediaInfo's NextURI is NextAVTransportURI), MicEnabled,
+// GroupVolumeChangeable, ValidPlayModes, NextTrack, AlarmRunning,
+// SnoozeRunning, MicEnabled, OpticalConnected and LineInConnected have no
+// fetch(): no Sonos UPnP action returns GroupVolumeChangeable,
+// CurrentValidPlayModes, NextTrackURI (GetMediaInfo's NextURI is
+// NextAVTransportURI), AlarmRunning, SnoozeRunning, MicEnabled,
 // TOSLinkConnected or LineInConnected, so their values come only from
 // GroupRenderingControl, AVTransport, DeviceProperties, HTControl and AudioIn
-// events.
+// events. (GetRunningAlarmProperties fails with UPnP error 800 when no alarm
+// runs rather than saying so.)
 //
 // All other properties have fetch() via Fetchable, FetchableWithContext,
 // GroupFetchable or a concrete impl.
@@ -1802,6 +1805,12 @@ pub type PlaybackStateHandle = PropertyHandle<PlaybackState>;
 
 /// Handle for whether the transport is OK or the last playback attempt failed
 pub type TransportStatusHandle = PropertyHandle<TransportStatus>;
+
+/// Handle for whether an alarm is playing on the group (event-only)
+pub type AlarmRunningHandle = PropertyHandle<AlarmRunning>;
+
+/// Handle for whether the running alarm is snoozed (event-only)
+pub type SnoozeRunningHandle = PropertyHandle<SnoozeRunning>;
 
 /// Handle for mute state
 pub type MuteHandle = PropertyHandle<Mute>;

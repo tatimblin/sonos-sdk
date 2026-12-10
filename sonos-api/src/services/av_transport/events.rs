@@ -90,6 +90,19 @@ struct AVTransportInstance {
 
     #[serde(rename = "AVTransportURIMetaData", default)]
     pub av_transport_uri_metadata: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "AlarmRunning", default)]
+    pub alarm_running: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "SnoozeRunning", default)]
+    pub snooze_running: Option<xml_utils::ValueAttribute>,
+}
+
+/// A UPnP boolean as Sonos writes it: `1`/`0`, or `true`/`false`.
+fn upnp_bool(value: &Option<xml_utils::ValueAttribute>) -> Option<bool> {
+    value
+        .as_ref()
+        .map(|v| v.val.trim() == "1" || v.val.trim().eq_ignore_ascii_case("true"))
 }
 
 impl AVTransportEvent {
@@ -293,6 +306,16 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
+    /// Whether an alarm is playing on this group (`r:AlarmRunning`)
+    pub fn alarm_running(&self) -> Option<bool> {
+        upnp_bool(&self.property.last_change.instance.alarm_running)
+    }
+
+    /// Whether the running alarm is snoozed (`r:SnoozeRunning`)
+    pub fn snooze_running(&self) -> Option<bool> {
+        upnp_bool(&self.property.last_change.instance.snooze_running)
+    }
+
     /// Convert parsed UPnP event to canonical state representation.
     pub fn into_state(&self) -> super::state::AVTransportState {
         super::state::AVTransportState {
@@ -316,6 +339,8 @@ impl AVTransportEvent {
             current_valid_play_modes: self.current_valid_play_modes(),
             av_transport_uri: self.av_transport_uri(),
             av_transport_uri_metadata: self.av_transport_uri_metadata(),
+            alarm_running: self.alarm_running(),
+            snooze_running: self.snooze_running(),
         }
     }
 
@@ -361,6 +386,8 @@ mod tests {
                 current_valid_play_modes: None,
                 av_transport_uri: None,
                 av_transport_uri_metadata: None,
+                alarm_running: None,
+                snooze_running: None,
             },
         };
 
@@ -441,6 +468,8 @@ mod tests {
                         current_valid_play_modes: None,
                         av_transport_uri: None,
                         av_transport_uri_metadata: None,
+                        alarm_running: None,
+                        snooze_running: None,
                     },
                 },
             },
@@ -508,6 +537,24 @@ mod tests {
 
         let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
         assert_eq!(state.sleep_timer_generation, Some(3));
+    }
+
+    #[test]
+    fn test_alarm_and_snooze_running_parse() {
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;r:AlarmRunning val="1"/&gt;
+                        &lt;r:SnoozeRunning val="0"/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(state.alarm_running, Some(true));
+        assert_eq!(state.snooze_running, Some(false));
     }
 
     #[test]

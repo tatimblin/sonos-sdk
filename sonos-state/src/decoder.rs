@@ -20,13 +20,14 @@ use std::net::IpAddr;
 use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
-    Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
-    Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
-    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName, SleepTimer,
-    SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    AlarmRunning, Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode,
+    CurrentTrack, Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume,
+    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
+    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
+    OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
+    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled,
+    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, TransportStatus,
+    Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -126,6 +127,8 @@ pub enum PropertyChange {
     NextTrack(NextTrack),
     QueuePosition(QueuePosition),
     TransportStatus(TransportStatus),
+    AlarmRunning(AlarmRunning),
+    SnoozeRunning(SnoozeRunning),
     GroupMembership(GroupMembership),
     BondedSet(BondedSet),
     Battery(Battery),
@@ -196,6 +199,8 @@ impl PropertyChange {
             PropertyChange::NextTrack(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::QueuePosition(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::TransportStatus(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::AlarmRunning(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::SnoozeRunning(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::BondedSet(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
@@ -290,6 +295,8 @@ impl PropertyChange {
             PropertyChange::NextTrack(_) => NextTrack::KEY,
             PropertyChange::QueuePosition(_) => QueuePosition::KEY,
             PropertyChange::TransportStatus(_) => TransportStatus::KEY,
+            PropertyChange::AlarmRunning(_) => AlarmRunning::KEY,
+            PropertyChange::SnoozeRunning(_) => SnoozeRunning::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::BondedSet(_) => BondedSet::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
@@ -346,6 +353,8 @@ impl PropertyChange {
             PropertyChange::NextTrack(_) => NextTrack::SCOPE,
             PropertyChange::QueuePosition(_) => QueuePosition::SCOPE,
             PropertyChange::TransportStatus(_) => TransportStatus::SCOPE,
+            PropertyChange::AlarmRunning(_) => AlarmRunning::SCOPE,
+            PropertyChange::SnoozeRunning(_) => SnoozeRunning::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::BondedSet(_) => BondedSet::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
@@ -402,6 +411,8 @@ impl PropertyChange {
             PropertyChange::NextTrack(_) => NextTrack::SERVICE,
             PropertyChange::QueuePosition(_) => QueuePosition::SERVICE,
             PropertyChange::TransportStatus(_) => TransportStatus::SERVICE,
+            PropertyChange::AlarmRunning(_) => AlarmRunning::SERVICE,
+            PropertyChange::SnoozeRunning(_) => SnoozeRunning::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::BondedSet(_) => BondedSet::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
@@ -593,6 +604,15 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
         changes.push(PropertyChange::TransportStatus(TransportStatus::from_upnp(
             status,
         )));
+    }
+
+    // AlarmRunning and SnoozeRunning: every NOTIFY carries both, a poll
+    // neither (no action returns them).
+    if let Some(running) = event.alarm_running {
+        changes.push(PropertyChange::AlarmRunning(AlarmRunning(running)));
+    }
+    if let Some(snoozed) = event.snooze_running {
+        changes.push(PropertyChange::SnoozeRunning(SnoozeRunning(snoozed)));
     }
 
     // Position
@@ -1626,6 +1646,21 @@ mod tests {
             vec![PropertyChange::TransportStatus(
                 TransportStatus::ErrorOccurred
             )]
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_alarm_and_snooze_running() {
+        let mut event = AVTransportState::default();
+        event.alarm_running = Some(true);
+        event.snooze_running = Some(false);
+
+        assert_eq!(
+            decode_av_transport(&event),
+            vec![
+                PropertyChange::AlarmRunning(AlarmRunning(true)),
+                PropertyChange::SnoozeRunning(SnoozeRunning(false)),
+            ]
         );
     }
 
