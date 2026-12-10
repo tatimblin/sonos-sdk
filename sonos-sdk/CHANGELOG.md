@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.14.1...sonos-sdk-v0.15.0) - 2026-12-10
+
+### Added
+
+- refuse volume writes while the line-out is fixed ([#224](https://github.com/tatimblin/sonos-sdk/pull/224))
+- set the line-in level with speaker.line_in_level.set() ([#223](https://github.com/tatimblin/sonos-sdk/pull/223))
+- set the IR repeater and add led_feedback on home-theater speakers ([#220](https://github.com/tatimblin/sonos-sdk/pull/220))
+- create, update, enable/disable and delete alarms ([#219](https://github.com/tatimblin/sonos-sdk/pull/219))
+- add trueplay and trueplay_available from RenderingControl ([#218](https://github.com/tatimblin/sonos-sdk/pull/218))
+- [**breaking**] Group::coordinator_id() resolves the group's coordinator now ([#216](https://github.com/tatimblin/sonos-sdk/pull/216))
+- add the household's available software update on SonosSystem::software_update() ([#215](https://github.com/tatimblin/sonos-sdk/pull/215))
+- [**breaking**] Group reads its members from the store; a dissolved group's watch releases its leases ([#214](https://github.com/tatimblin/sonos-sdk/pull/214))
+- [**breaking**] speech_enhancement keeps DialogLevel 0-4 and add speech_enhance_enabled ([#212](https://github.com/tatimblin/sonos-sdk/pull/212))
+- add group name from ZoneGroupTopology and look groups up by live room name ([#209](https://github.com/tatimblin/sonos-sdk/pull/209))
+- add alarm_running and snooze_running from AVTransport ([#208](https://github.com/tatimblin/sonos-sdk/pull/208))
+- add current_track.duration_ms from AVTransport CurrentTrackDuration ([#207](https://github.com/tatimblin/sonos-sdk/pull/207))
+- add the Queue service and the group's queue on speaker.queue ([#206](https://github.com/tatimblin/sonos-sdk/pull/206))
+- household Sonos playlists on SonosSystem::playlists() ([#205](https://github.com/tatimblin/sonos-sdk/pull/205))
+- add transport_status property from AVTransport TransportStatus ([#204](https://github.com/tatimblin/sonos-sdk/pull/204))
+- add AudioIn service with line_in_connected and line_in_level ([#202](https://github.com/tatimblin/sonos-sdk/pull/202))
+- add ContentDirectory service and household favorites on SonosSystem ([#203](https://github.com/tatimblin/sonos-sdk/pull/203))
+- *(sdk)* [**breaking**] remove Speaker::get_media_info() ([#198](https://github.com/tatimblin/sonos-sdk/pull/198))
+- add read-only bonded_set (stereo pair / home theater) from channel maps ([#199](https://github.com/tatimblin/sonos-sdk/pull/199))
+- add HTControl service with optical_connected and ir_repeater ([#197](https://github.com/tatimblin/sonos-sdk/pull/197))
+- add queue_position property from CurrentTrack and NumberOfTracks ([#195](https://github.com/tatimblin/sonos-sdk/pull/195))
+- add read-only mic_enabled from DeviceProperties MicEnabled ([#194](https://github.com/tatimblin/sonos-sdk/pull/194))
+- add AlarmClock service and household alarms on SonosSystem ([#191](https://github.com/tatimblin/sonos-sdk/pull/191))
+- add status_light and button_lock from DeviceProperties ([#190](https://github.com/tatimblin/sonos-sdk/pull/190))
+- add event-only next_track from NextTrackURI and its metadata ([#189](https://github.com/tatimblin/sonos-sdk/pull/189))
+- add height_channel_level from RenderingControl HeightChannelLevel ([#187](https://github.com/tatimblin/sonos-sdk/pull/187))
+- add read-only software_version from ZGT SoftwareVersion ([#186](https://github.com/tatimblin/sonos-sdk/pull/186))
+- add media_source property from AVTransportURI and its metadata ([#184](https://github.com/tatimblin/sonos-sdk/pull/184))
+- add read-only output_fixed from RenderingControl OutputFixed ([#183](https://github.com/tatimblin/sonos-sdk/pull/183))
+- add live room_name property that follows a rename ([#181](https://github.com/tatimblin/sonos-sdk/pull/181))
+- add valid_play_modes and refuse play modes the source does not allow ([#180](https://github.com/tatimblin/sonos-sdk/pull/180))
+- [**breaking**] drop Speaker getters that duplicate a property handle ([#178](https://github.com/tatimblin/sonos-sdk/pull/178))
+- [**breaking**] add transport_actions property from CurrentTransportActions ([#176](https://github.com/tatimblin/sonos-sdk/pull/176))
+- [**breaking**] add speaker balance from the RenderingControl LF/RF volumes ([#175](https://github.com/tatimblin/sonos-sdk/pull/175))
+- add speaker battery property from topology MoreInfo ([#173](https://github.com/tatimblin/sonos-sdk/pull/173))
+- *(state)* evented sleep timer via SleepTimerGeneration ([#172](https://github.com/tatimblin/sonos-sdk/pull/172))
+- [**breaking**] opt-in diagnostic stream of raw NOTIFY variables ([#171](https://github.com/tatimblin/sonos-sdk/pull/171))
+- [**breaking**] mark growing state types #[non_exhaustive] ([#167](https://github.com/tatimblin/sonos-sdk/pull/167))
+- add DeviceProperties service plumbing with diagnostics ([#185](https://github.com/tatimblin/sonos-sdk/pull/185))
+- [**breaking**] mark Service and EventData #[non_exhaustive] ([#169](https://github.com/tatimblin/sonos-sdk/pull/169))
+- *(state)* chain setters for CurrentTrack and a RawVariable constructor ([#177](https://github.com/tatimblin/sonos-sdk/pull/177))
+
+### Fixed
+
+- *(test)* fix the speaker-name proptest and the port-1400 cross-process flakes ([#227](https://github.com/tatimblin/sonos-sdk/pull/227))
+- [**breaking**] make a polled AVTransport state decode like the evented one ([#221](https://github.com/tatimblin/sonos-sdk/pull/221))
+- hide a stereo pair's second speaker like a satellite ([#213](https://github.com/tatimblin/sonos-sdk/pull/213))
+- *(sdk)* Group methods use the current coordinator; a dissolved group watch lets go of its pair ([#201](https://github.com/tatimblin/sonos-sdk/pull/201))
+- *(sdk)* group watches follow their group's coordinator ([#200](https://github.com/tatimblin/sonos-sdk/pull/200))
+- *(events)* [**breaking**] a dropped watch stops emitting while its subscription lives on ([#196](https://github.com/tatimblin/sonos-sdk/pull/196))
+- *(state)* move coordinator-owned watches when a speaker regroups ([#182](https://github.com/tatimblin/sonos-sdk/pull/182))
+- *(state)* forget coordinator values when a speaker regroups ([#179](https://github.com/tatimblin/sonos-sdk/pull/179))
+- *(api)* close soap test connections the way a speaker does ([#168](https://github.com/tatimblin/sonos-sdk/pull/168))
+- tell a moved group watch the group values that changed when coordination moves ([#217](https://github.com/tatimblin/sonos-sdk/pull/217))
+- refetch a member's watched values when it moves straight to another group ([#210](https://github.com/tatimblin/sonos-sdk/pull/210))
+- *(state)* tell group members only of coordinator changes that changed ([#193](https://github.com/tatimblin/sonos-sdk/pull/193))
+- *(state)* a member's coordinator watch no longer makes its coordinator emit ([#192](https://github.com/tatimblin/sonos-sdk/pull/192))
+- *(state)* coordinator watches follow regroups on their own and report what they now read ([#188](https://github.com/tatimblin/sonos-sdk/pull/188))
+- *(state)* take a speaker's topology attributes from its own view ([#174](https://github.com/tatimblin/sonos-sdk/pull/174))
+
+### Other
+
+- diagnostic-only variable table and home-theater handle listings ([#226](https://github.com/tatimblin/sonos-sdk/pull/226))
+- read track metadata with DidlObject and log the current coordinator ([#225](https://github.com/tatimblin/sonos-sdk/pull/225))
+- [**breaking**] keep BootSeq unexposed and drop sonos-state's unused BootSeq store ([#222](https://github.com/tatimblin/sonos-sdk/pull/222))
+- [**breaking**] generalize position refresh into a keyed refresh worker ([#170](https://github.com/tatimblin/sonos-sdk/pull/170))
+- *(sonos-state)* share list properties' items instead of copying them ([#211](https://github.com/tatimblin/sonos-sdk/pull/211))
+
 ## [0.14.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.14.0...sonos-sdk-v0.14.1) - 2026-12-09
 
 ### Fixed
