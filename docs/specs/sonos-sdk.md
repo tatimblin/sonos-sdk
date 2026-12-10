@@ -243,6 +243,10 @@ pub struct Speaker {
     pub button_lock: ButtonLockHandle,        // not evented: fetched after every DP event (§4.7)
     pub mic_enabled: MicEnabledHandle,        // read-only, event-only; None without a microphone
 
+    // HTControl: Some only on a soundbar or the Amp (serves_ht_control)
+    pub optical_connected: Option<OpticalConnectedHandle>, // TOSLinkConnected; event-only
+    pub ir_repeater: Option<IrRepeaterHandle>,              // IRRepeaterState; read-only
+
     context: Arc<SpeakerContext>,
 }
 ```
@@ -331,7 +335,15 @@ carries it.
 (explained at `src/property/handles.rs`): no action returns them, so the value only ever arrives
 on an event. `MicEnabled` has no `set()` either: no action sets it, and most models switch the
 microphone with a physical button. A speaker without a microphone never sends it, so `get()`
-stays `None` there rather than reading `false`.
+stays `None` there rather than reading `false`. `OpticalConnected` (HTControl
+`TOSLinkConnected`) has no `fetch()` for the same reason.
+
+The HTControl handles, `optical_connected` and `ir_repeater`, are `Option`s. Only
+home-theater speakers serve HTControl: any other answers its SUBSCRIBE with 503 and its
+actions with HTTP 500, and the event layer would retry that subscription and poll forever.
+`Speaker::new` therefore creates them only when `serves_ht_control(model_name)` says the model
+is a soundbar (Playbar, Playbase, Beam, Arc, Ray) or the Amp. An unknown model gets `None`:
+a missing handle costs less than a subscription the speaker refuses.
 
 `Speaker::set_play_mode` checks `valid_play_modes` first, but only when the value can be
 trusted: it is watched and `StateManager::is_notified(coordinator_ip, AVTransport)` says the
@@ -1141,6 +1153,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |
 | `MicEnabled` | Whether the microphone is on (read-only, event-only) |
+| `OpticalConnected`, `IrRepeater` | A home-theater speaker's optical input and IR repeater mode (HTControl) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |

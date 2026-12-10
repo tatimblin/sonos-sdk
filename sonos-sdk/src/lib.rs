@@ -76,6 +76,9 @@
 //! - `status_light` - Whether the status light is on
 //! - `button_lock` - Whether the physical buttons are locked
 //! - `mic_enabled` - Whether the microphone is on (read-only, event-only)
+//! - `optical_connected` - Whether an optical cable is plugged in (home-theater
+//!   speakers only, read-only, event-only)
+//! - `ir_repeater` - IR repeater mode (home-theater speakers only, read-only)
 //!
 //! On the system, for the whole household:
 //! - `alarms()` - Every alarm (time, days, room, what it plays), fetched again
@@ -142,10 +145,10 @@ pub mod sonos_discovery {
 pub use sonos_state::{
     Alarm, Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, ChangeEvent, ChangeIterator,
     ChangeSource, ChargingState, CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume,
-    GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource, MicEnabled,
-    MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlaybackSource, PlaybackState,
-    PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer,
-    SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled,
+    MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed, PlaybackSource,
+    PlaybackState, PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole,
+    SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
     SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
     Weekday, WriteOutcome, WriteStamp,
 };

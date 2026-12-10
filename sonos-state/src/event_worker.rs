@@ -3026,6 +3026,42 @@ mod tests {
         assert_eq!(store.read().get::<MicEnabled>(&id), None, "no microphone");
     }
 
+    /// Every HTControl NOTIFY carries both variables; each watched one emits
+    /// only when its own value changes.
+    #[test]
+    fn ht_control_events_emit_each_new_value() {
+        use crate::property::{IrRepeater, OpticalConnected};
+        use sonos_api::services::ht_control::state::HTControlState;
+
+        let (store, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
+        retain_direct_watch(&watched, &id, OpticalConnected::KEY);
+        retain_direct_watch(&watched, &id, IrRepeater::KEY);
+        let notify = |optical, ir: &str| {
+            let mut event = volume_event(ip, 0, std::time::Instant::now());
+            event.service = Service::HTControl;
+            let mut state = HTControlState::default();
+            state.toslink_connected = Some(optical);
+            state.ir_repeater_state = Some(ir.to_string());
+            event.event_data = EventData::HTControl(state);
+            event
+        };
+        let events = vec![notify(false, "On"), notify(true, "On"), notify(true, "Off")];
+        run_events(events, &store, &watched, &fanout, &ip_to_speaker);
+
+        let emitted: Vec<_> = iter
+            .try_iter()
+            .filter_map(|event| match event.change {
+                PropertyChange::OpticalConnected(v) => Some(format!("optical {}", v.0)),
+                PropertyChange::IrRepeater(v) => Some(format!("ir {}", v.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            emitted,
+            ["optical false", "ir On", "optical true", "ir Off"]
+        );
+    }
+
     #[test]
     fn test_sleep_timer_fetched_once_per_new_timer_generation() {
         let (mut store, watched, coordinator, member) = refresh_fixture();

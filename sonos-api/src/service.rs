@@ -32,6 +32,7 @@
 ///         Service::GroupManagement => "GroupManagement",
 ///         Service::DeviceProperties => "DeviceProperties",
 ///         Service::AlarmClock => "AlarmClock",
+///         Service::HTControl => "HTControl",
 ///     }
 /// }
 /// ```
@@ -59,6 +60,11 @@ pub enum Service {
 
     /// AlarmClock service - The household's alarms and clock settings
     AlarmClock,
+
+    /// HTControl service - A home-theater speaker's TV inputs and IR remote
+    /// (optical input, IR repeater). Only home-theater speakers (soundbars,
+    /// Amp) serve it; others refuse its SUBSCRIBE with 503
+    HTControl,
 }
 
 /// Contains the endpoint and service URI information for a UPnP service
@@ -99,6 +105,7 @@ impl Service {
             Service::GroupManagement => "GroupManagement",
             Service::DeviceProperties => "DeviceProperties",
             Service::AlarmClock => "AlarmClock",
+            Service::HTControl => "HTControl",
         }
     }
 
@@ -143,6 +150,11 @@ impl Service {
                 service_uri: "urn:schemas-upnp-org:service:AlarmClock:1",
                 event_endpoint: "AlarmClock/Event",
             },
+            Service::HTControl => ServiceInfo {
+                endpoint: "HTControl/Control",
+                service_uri: "urn:schemas-upnp-org:service:HTControl:1",
+                event_endpoint: "HTControl/Event",
+            },
         }
     }
 
@@ -160,6 +172,7 @@ impl Service {
             Service::GroupManagement => ServiceScope::PerCoordinator,
             Service::DeviceProperties => ServiceScope::PerSpeaker,
             Service::AlarmClock => ServiceScope::PerNetwork,
+            Service::HTControl => ServiceScope::PerSpeaker,
         }
     }
 }
@@ -183,5 +196,6 @@ mod scope_tests {
         );
         assert_eq!(Service::DeviceProperties.scope(), ServiceScope::PerSpeaker);
         assert_eq!(Service::AlarmClock.scope(), ServiceScope::PerNetwork);
+        assert_eq!(Service::HTControl.scope(), ServiceScope::PerSpeaker);
     }
 }

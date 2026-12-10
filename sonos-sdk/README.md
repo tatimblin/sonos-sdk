@@ -228,6 +228,16 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `button_lock` | `ButtonLock` (bool) | Physical buttons locked. Not evented: a watch fetches it after every DeviceProperties event |
 | `mic_enabled` | `MicEnabled` (bool) | Microphone on. Read-only and event-only (no `fetch()`); stays `None` on a speaker without a microphone |
 
+### Home theater inputs (HTControl)
+
+Only soundbars and the Amp serve HTControl, so these handles are `Option`s: `None` on any
+other speaker.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `optical_connected` | `OpticalConnected` (bool) | An optical (TOSLINK) cable is plugged in. Read-only and event-only (no `fetch()`). A TV on HDMI leaves it `false` |
+| `ir_repeater` | `IrRepeater` | IR repeater mode: `On`, `Off` or `Disabled`. Read-only |
+
 ### Household Properties (AlarmClock)
 
 These belong to the whole household and hang off `SonosSystem`:

@@ -18,11 +18,11 @@ pub use handles::{DiagnosticsHandle, WatchHandle, WatchMode};
 pub use handles::{
     AlarmsHandle, AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
     CrossfadeModeHandle, CurrentTrackHandle, GroupMembershipHandle, GroupMuteHandle,
-    GroupVolumeChangeableHandle, GroupVolumeHandle, HeightChannelLevelHandle, LoudnessHandle,
-    MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle,
-    NightModeHandle, OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle,
-    QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle,
-    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
-    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
-    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    GroupVolumeChangeableHandle, GroupVolumeHandle, HeightChannelLevelHandle, IrRepeaterHandle,
+    LoudnessHandle, MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle,
+    NextTrackHandle, NightModeHandle, OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle,
+    PlaybackStateHandle, PositionHandle, QueuePositionHandle, RoomNameHandle, SleepTimerHandle,
+    SoftwareVersionHandle, SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle,
+    SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle,
+    TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };

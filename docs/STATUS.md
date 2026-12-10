@@ -21,6 +21,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | GroupManagement | Done | Done | Done [3] | None | None | — | Deferred [4] |
 | DeviceProperties | Partial [5] | Done | Partial [6] | Partial [7] | Partial [7] | Partial [7] | Partial [7] |
 | AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | None [12] |
+| HTControl | Partial [13] | Done | Partial [14] | Done | Done [15] | Partial [14] | None [16] |
 
 **Footnotes:**
 
@@ -36,6 +37,10 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 10. `Alarms` is the first system-scoped property (`Scope::System`): the store keeps one household copy. Events never carry the list; a moved `AlarmListVersion` counter refetches it (`Trigger::Counter`). The clock variables (time zone, time server, formats) reach consumers only as diagnostics
 11. `SonosSystem::alarms()`, a handle that reads and subscribes through the speaker with the lowest id
 12. Read-only: no create, change or delete yet
+13. `Service::HTControl` (per-speaker), `HTControlEvent`/`HTControlState` (`TOSLinkConnected`, `IRRepeaterState`, the only evented variables) and one operation, `GetIRRepeaterState`. `SetIRRepeaterState`, `Get`/`SetLEDFeedbackState`, `IsRemoteConfigured` and the IR-learning actions are not added. Only home-theater speakers (soundbars, Amp) serve HTControl; others answer SUBSCRIBE with 503 and actions with HTTP 500
+14. Polls `GetIRRepeaterState`. No action returns `TOSLinkConnected`, so `OpticalConnected` has no fetch and polls as `None`
+15. `optical_connected` (`TOSLinkConnected`, get and watch) and `ir_repeater` (`IRRepeaterState`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model is a soundbar or the Amp (`serves_ht_control` in `sonos-sdk/src/speaker.rs`), so no speaker is subscribed to a service it refuses. `LEDFeedbackState` (not evented: a change sends no NOTIFY) and `RemoteConfigured` (not evented) are not modelled
+16. Read-only: no `SetIRRepeaterState` or LED-feedback setter yet
 
 ### Unstarted Services
 
@@ -46,7 +51,6 @@ These services are known from Sonos device descriptions but have no implementati
 | AudioIn | None | None | None | None | None | — | — |
 | ConnectionManager | None | None | None | None | None | — | — |
 | ContentDirectory | None | None | None | None | None | — | — |
-| HTControl | None | None | None | None | None | — | — |
 | MusicServices | None | None | None | None | None | — | — |
 | Queue | None | None | None | None | None | — | — |
 | SystemProperties | None | None | None | None | None | — | — |
@@ -125,7 +129,9 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [ ] ContentDirectory — browse media libraries
 - [x] AlarmClock: household alarm list on `SonosSystem::alarms()` (read-only)
 - [ ] AlarmClock writes: create, change and delete alarms
-- [ ] MusicServices, AudioIn, HTControl, ConnectionManager, SystemProperties, VirtualLineIn
+- [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers (read-only)
+- [ ] HTControl: IR repeater and LED feedback setters, LED feedback (not evented), remote configured
+- [ ] MusicServices, AudioIn, ConnectionManager, SystemProperties, VirtualLineIn
 
 - [x] Diagnostic stream: `Speaker::watch_diagnostics()` reports every evented variable of a
       subscribed service as `PropertyChange::Diagnostic`, so a service added later is covered

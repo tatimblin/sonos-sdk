@@ -1920,6 +1920,91 @@ impl MicEnabled {
     }
 }
 
+// ============================================================================
+// HTControl (home-theater speakers only)
+// ============================================================================
+
+/// Whether an optical (TOSLINK) cable is plugged into the speaker's optical
+/// input (`TOSLinkConnected`)
+///
+/// Only home-theater speakers serve HTControl. Event-only: no action returns
+/// it, so only an HTControl NOTIFY fills it. It reports the optical input
+/// only: a TV on an HDMI (ARC/eARC) input leaves it `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpticalConnected(pub bool);
+
+impl Property for OpticalConnected {
+    const KEY: &'static str = "optical_connected";
+}
+
+impl SonosProperty for OpticalConnected {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::HTControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::OpticalConnected(*self))
+    }
+}
+
+impl OpticalConnected {
+    pub fn new(connected: bool) -> Self {
+        Self(connected)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.0
+    }
+}
+
+/// The IR repeater mode of a home-theater speaker (`IRRepeaterState`)
+///
+/// Evented; `GetIRRepeaterState` returns it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum IrRepeater {
+    /// The speaker repeats IR remote commands (`On`).
+    On,
+    /// It does not (`Off`).
+    Off,
+    /// The repeater is unavailable (`Disabled`).
+    Disabled,
+}
+
+impl Property for IrRepeater {
+    const KEY: &'static str = "ir_repeater";
+}
+
+impl SonosProperty for IrRepeater {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::HTControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::IrRepeater(*self))
+    }
+}
+
+impl IrRepeater {
+    /// Parse the device value. The service allows only `On`, `Off` and
+    /// `Disabled`; anything else reads as `Disabled`, since a mode we cannot
+    /// read is not one that repeats.
+    pub fn from_value(value: &str) -> Self {
+        match value.trim() {
+            "On" => Self::On,
+            "Off" => Self::Off,
+            _ => Self::Disabled,
+        }
+    }
+
+    /// The device value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "On",
+            Self::Off => "Off",
+            Self::Disabled => "Disabled",
+        }
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.
@@ -2594,6 +2679,14 @@ mod tests {
         assert_eq!(CrossfadeMode::from_upnp("0"), Some(CrossfadeMode(false)));
         assert_eq!(CrossfadeMode::from_upnp("TRUE"), Some(CrossfadeMode(true)));
         assert_eq!(CrossfadeMode::from_upnp(""), None);
+    }
+
+    #[test]
+    fn test_ir_repeater_round_trips_and_reads_unknown_as_disabled() {
+        for mode in [IrRepeater::On, IrRepeater::Off, IrRepeater::Disabled] {
+            assert_eq!(IrRepeater::from_value(mode.as_str()), mode);
+        }
+        assert_eq!(IrRepeater::from_value(""), IrRepeater::Disabled);
     }
 
     #[test]

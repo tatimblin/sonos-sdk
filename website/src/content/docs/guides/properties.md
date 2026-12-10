@@ -34,6 +34,8 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `status_light` | `StatusLight(bool)` | `.is_on() -> bool` — see below |
 | `button_lock` | `ButtonLock(bool)` | `.is_locked() -> bool` — see below |
 | `mic_enabled` | `MicEnabled(bool)` | `.is_enabled() -> bool` — read-only, events only, no `fetch()`, see below |
+| `optical_connected` | `Option` of `OpticalConnected(bool)` | `.is_connected() -> bool` — soundbars and the Amp only, read-only, events only, no `fetch()`, see below |
+| `ir_repeater` | `Option` of `IrRepeater` | `On`, `Off`, `Disabled` — soundbars and the Amp only, read-only, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
@@ -91,6 +93,23 @@ let _watch = speaker.mic_enabled.watch()?;
 match speaker.mic_enabled.get() {
     Some(mic) => println!("microphone {}", if mic.is_enabled() { "on" } else { "off" }),
     None => println!("no microphone, or no event yet"),
+}
+```
+
+`optical_connected` and `ir_repeater` come from the HTControl service, which only
+soundbars (Playbar, Playbase, Beam, Arc, Ray) and the Amp have. On any other
+speaker the fields are `None`, so there is nothing to watch. `optical_connected`
+says whether an optical cable is plugged in; a TV on HDMI leaves it `false`. No
+action returns it, so `watch()` it and the first event fills it.
+
+```rust
+if let Some(optical) = &speaker.optical_connected {
+    let _watch = optical.watch()?;
+    // ...after the first event:
+    println!("optical cable: {:?}", optical.get().map(|o| o.is_connected()));
+}
+if let Some(ir) = &speaker.ir_repeater {
+    println!("IR repeater: {:?}", ir.fetch()?);
 }
 ```
 

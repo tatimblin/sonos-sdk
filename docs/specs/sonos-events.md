@@ -371,6 +371,7 @@ pub enum EventData {
     GroupRenderingControl(GroupRenderingControlState),
     DeviceProperties(DevicePropertiesState),
     AlarmClock(AlarmClockState),
+    HTControl(HTControlState),
 }
 ```
 
@@ -1198,6 +1199,11 @@ through NOTIFYs.
 
 `AlarmClock` polls with one `ListAlarms` request and keeps only its `CurrentAlarmListVersion`,
 the evented `AlarmListVersion`. sonos-state fetches the list itself when that version moves.
+
+`HTControl` polls with one `GetIRRepeaterState` request. No action returns `TOSLinkConnected`,
+so it polls as `None`. Only home-theater speakers serve HTControl; on any other speaker both
+SUBSCRIBE (503) and the poll (HTTP 500) fail and keep retrying, which is why sonos-sdk gives
+such a speaker no HTControl handle to watch.
 
 One `match` rather than a trait object per service because the service set is the
 `Service` enum. It is `#[non_exhaustive]`, so a missing arm is not a compile error: it falls

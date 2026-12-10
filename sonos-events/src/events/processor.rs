@@ -14,7 +14,7 @@ pub(crate) fn convert_api_event_data(
     use sonos_api::services::{
         alarm_clock::AlarmClockEvent, av_transport::AVTransportEvent,
         device_properties::DevicePropertiesEvent, group_management::GroupManagementEvent,
-        group_rendering_control::GroupRenderingControlEvent,
+        group_rendering_control::GroupRenderingControlEvent, ht_control::HTControlEvent,
         rendering_control::RenderingControlEvent, zone_group_topology::ZoneGroupTopologyEvent,
     };
 
@@ -63,6 +63,12 @@ pub(crate) fn convert_api_event_data(
                 .map_err(mismatch)?
                 .into_state(),
         ),
+        sonos_api::Service::HTControl => EventData::HTControl(
+            api_event_data
+                .downcast::<HTControlEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an `EventData` variant and an arm above; until then
         // its NOTIFYs are logged at `warn` and dropped.
@@ -108,5 +114,21 @@ mod tests {
             state.alarm_list_version.as_deref(),
             Some("RINCON_5CAAFDAE58BD01400:3")
         );
+    }
+
+    #[test]
+    fn ht_control_notify_becomes_its_state() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><TOSLinkConnected>1</TOSLinkConnected></e:property><e:property><IRRepeaterState>Off</IRRepeaterState></e:property></e:propertyset>"#;
+        let parsed = EventProcessor::new()
+            .process_upnp_event(Service::HTControl, body)
+            .unwrap();
+
+        let data = convert_api_event_data(Service::HTControl, parsed).unwrap();
+
+        let EventData::HTControl(state) = data else {
+            panic!("expected HTControl, got {data:?}");
+        };
+        assert_eq!(state.toslink_connected, Some(true));
+        assert_eq!(state.ir_repeater_state.as_deref(), Some("Off"));
     }
 }

@@ -9,7 +9,7 @@
 
 use sonos_api::services::{
     alarm_clock, av_transport, device_properties, group_management::state::GroupManagementState,
-    group_rendering_control, rendering_control, zone_group_topology,
+    group_rendering_control, ht_control, rendering_control, zone_group_topology,
 };
 use std::net::IpAddr;
 
@@ -86,6 +86,11 @@ async fn poll_sonos(
         // One request (ListAlarms) for the alarm-list version.
         Service::AlarmClock => {
             |client, ip| alarm_clock::state::poll(client, ip).map(EventData::AlarmClock)
+        }
+        // One request (GetIRRepeaterState). TOSLinkConnected has no Get action and
+        // polls as `None`.
+        Service::HTControl => {
+            |client, ip| ht_control::state::poll(client, ip).map(EventData::HTControl)
         }
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an arm above; until then no request goes out, and

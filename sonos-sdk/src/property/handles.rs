@@ -1040,6 +1040,7 @@ use sonos_api::services::{
         self, GetGroupMuteOperation, GetGroupMuteResponse, GetGroupVolumeOperation,
         GetGroupVolumeResponse, SetGroupMuteOperation, SetGroupVolumeOperation,
     },
+    ht_control::{self, GetIRRepeaterStateOperation, GetIRRepeaterStateResponse},
     rendering_control::{
         self, EqType, GetBassOperation, GetBassResponse, GetEQOperation, GetEQResponse,
         GetLoudnessOperation, GetLoudnessResponse, GetMuteOperation, GetMuteResponse,
@@ -1053,11 +1054,11 @@ use sonos_api::services::{
 };
 use sonos_state::{
     Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
-    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
-    MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
-    PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater,
+    Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position, QueuePosition, RoomName,
+    SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1334,6 +1335,20 @@ impl Fetchable for Alarms {
 
     fn from_response(response: ListAlarmsResponse) -> Self {
         Alarms::from_list_xml(&response.current_alarm_list)
+    }
+}
+
+impl Fetchable for IrRepeater {
+    type Operation = GetIRRepeaterStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        ht_control::get_ir_repeater_state()
+            .build()
+            .map_err(|e| build_error("GetIRRepeaterState", e))
+    }
+
+    fn from_response(response: GetIRRepeaterStateResponse) -> Self {
+        IrRepeater::from_value(&response.current_ir_repeater_state)
     }
 }
 
@@ -1618,11 +1633,12 @@ impl FetchableWithContext for SoftwareVersion {
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
 //
-// GroupVolumeChangeable, ValidPlayModes, NextTrack and MicEnabled have no
-// fetch(): no Sonos UPnP action returns GroupVolumeChangeable,
-// CurrentValidPlayModes, NextTrackURI (GetMediaInfo's NextURI is
-// NextAVTransportURI) or MicEnabled, so their values come only from
-// GroupRenderingControl, AVTransport and DeviceProperties events.
+// GroupVolumeChangeable, ValidPlayModes, NextTrack, MicEnabled and
+// OpticalConnected have no fetch(): no Sonos UPnP action returns
+// GroupVolumeChangeable, CurrentValidPlayModes, NextTrackURI (GetMediaInfo's
+// NextURI is NextAVTransportURI), MicEnabled or TOSLinkConnected, so their
+// values come only from GroupRenderingControl, AVTransport, DeviceProperties
+// and HTControl events.
 //
 // All other properties have fetch() via Fetchable, FetchableWithContext,
 // GroupFetchable or a concrete impl.
@@ -1681,6 +1697,13 @@ pub type ButtonLockHandle = PropertyHandle<ButtonLock>;
 
 /// Handle for whether the microphone is on (read-only, event-only, no fetch)
 pub type MicEnabledHandle = PropertyHandle<MicEnabled>;
+
+/// Handle for whether an optical cable is plugged in (home-theater speakers;
+/// read-only, event-only, no fetch)
+pub type OpticalConnectedHandle = PropertyHandle<OpticalConnected>;
+
+/// Handle for the IR repeater mode (home-theater speakers; read-only)
+pub type IrRepeaterHandle = PropertyHandle<IrRepeater>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;
@@ -2770,6 +2793,7 @@ mod tests {
         assert_fetchable::<OutputFixed>();
         assert_fetchable::<StatusLight>();
         assert_fetchable::<ButtonLock>();
+        assert_fetchable::<IrRepeater>();
         assert_fetchable::<CurrentTrack>();
         assert_fetchable::<PlayMode>();
         assert_fetchable::<CrossfadeMode>();

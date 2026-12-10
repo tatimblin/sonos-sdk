@@ -433,6 +433,10 @@ AVTransport NOTIFY carries it, no action returns it, and it is coordinator-owned
 returns it. Only a speaker with a microphone sends it; on one without, the value stays absent,
 because the topology's `MicEnabled` attribute says `0` for every speaker and cannot tell
 "no microphone" from "off".
+`OpticalConnected` and `IrRepeater` are HTControl's `TOSLinkConnected` (`0`/`1`) and
+`IRRepeaterState` (`On`/`Off`/`Disabled`; anything else reads as `Disabled`), per speaker. Only
+home-theater speakers serve HTControl. `OpticalConnected` is event-only (no action returns it)
+and reports the optical input only, not an HDMI one.
 `MediaSource` is the transport URI (`AVTransportURI`, `""` when nothing is loaded) with the
 `dc:title` of its metadata (`AVTransportURIMetaData`); both arrive in the same NOTIFY when the
 source changes, and the decoder emits it only for an event carrying the URI. A group member
@@ -522,7 +526,10 @@ handle_event                       src/event_worker.rs:118
    never carries it (no action returns it), so neither decodes to a value. Its other
    variables reach consumers only as diagnostics (4.7).
    `AlarmClock` decodes to an empty vec: its events never carry the alarm list, only
-   `AlarmListVersion`, which step 9 reads to refetch `Alarms`. `ZoneGroupTopology`
+   `AlarmListVersion`, which step 9 reads to refetch `Alarms`. `HTControl` goes to
+   `decode_ht_control`: every NOTIFY carries both `TOSLinkConnected` and `IRRepeaterState`,
+   and the store's dedup keeps a repeat from emitting; a poll carries only the IR repeater.
+   `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is
    `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to
    sonos-events but not yet here) to an empty vec and logs it at `debug`. `TransportState` goes through

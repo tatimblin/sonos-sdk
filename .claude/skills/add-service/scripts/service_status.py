@@ -214,7 +214,8 @@ def check_sdk_layer(service_name: str) -> dict:
     for key in ("speaker", "group"):
         if FILES["sdk"][key].exists():
             content = FILES["sdk"][key].read_text()
-            pattern = r'pub (\w+):\s*(\w+Handle)'
+            # A handle only some models get (HTControl) is an `Option<...Handle>`.
+            pattern = r'pub (\w+):\s*(?:Option<)?(\w+Handle)'
             for field, handle in re.findall(pattern, content):
                 status["speaker_fields"].append((field, handle))
 
