@@ -417,6 +417,11 @@ so `remaining_ms` stays the last fetched snapshot until something reads or sets 
 `CROSSFADE`; empty on Spotify Connect), and `allows(PlayMode)` says whether a mode's shuffle and
 repeat are both allowed (`Normal` always is). No action returns it, so it is event-only; it is
 coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fetch.
+`NextTrack` is the same for `NextTrackURI` and `NextTrackMetaData` (DIDL-Lite, read with the
+`CurrentTrack` parser): the same five fields as `CurrentTrack`, in its own type because the store
+keeps one value per type, with an empty URI read as `None` (`is_empty()`: no next track). Every
+AVTransport NOTIFY carries it, no action returns it, and it is coordinator-owned but not in
+`COORDINATOR_OWNED`.
 `MediaSource` is the transport URI (`AVTransportURI`, `""` when nothing is loaded) with the
 `dc:title` of its metadata (`AVTransportURIMetaData`); both arrive in the same NOTIFY when the
 source changes, and the decoder emits it only for an event carrying the URI. A group member

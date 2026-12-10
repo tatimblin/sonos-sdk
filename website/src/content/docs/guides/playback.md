@@ -230,6 +230,19 @@ match media.source() {
 }
 ```
 
+`next_track` is the track that plays after this one, with the same fields as
+`current_track`. No request returns it, so it has no `fetch()`: watch it, and
+the speaker's first event fills it. It is empty when the source has no next
+track, as on Spotify Connect or the last track of the queue:
+
+```rust
+let next = speaker.next_track.watch()?;
+// ...once the first event has arrived:
+if let Some(next) = next.value().filter(|n| !n.is_empty()) {
+    println!("Up next: {}", next.display());
+}
+```
+
 Watch for track changes:
 
 ```rust

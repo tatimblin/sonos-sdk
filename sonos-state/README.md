@@ -123,6 +123,7 @@ Sonos-specific property types with UPnP service metadata:
 | `TransportActions` | Speaker | AVTransport | Transport actions the current source allows |
 | `MediaSource` | Speaker | AVTransport | Transport URI and source name (what the group plays from) |
 | `ValidPlayModes` | Speaker | AVTransport | Play modes the current source allows (event-only) |
+| `NextTrack` | Speaker | AVTransport | Metadata of the track that plays next (event-only) |
 | `GroupMembership` | Speaker | ZoneGroupTopology | Group ID and coordinator flag |
 | `Battery` | Speaker | ZoneGroupTopology | Level, charging state and temperature (Roam, Move only) |
 | `RoomName` | Speaker | ZoneGroupTopology | Room name (`ZoneName`), following a rename |

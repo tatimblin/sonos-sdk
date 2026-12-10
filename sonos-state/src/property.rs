@@ -851,12 +851,7 @@ impl CurrentTrack {
 
     /// Get a display string for the track
     pub fn display(&self) -> String {
-        match (&self.artist, &self.title) {
-            (Some(artist), Some(title)) => format!("{artist} - {title}"),
-            (None, Some(title)) => title.clone(),
-            (Some(artist), None) => artist.clone(),
-            (None, None) => "Unknown".to_string(),
-        }
+        track_display(self.artist.as_deref(), self.title.as_deref())
     }
 
     /// Album art as an absolute URL, resolved against the speaker that
@@ -876,22 +871,170 @@ impl CurrentTrack {
     /// );
     /// ```
     pub fn album_art_url(&self, speaker_ip: std::net::IpAddr) -> Option<String> {
-        let uri = self.album_art_uri.as_deref()?.trim();
-        if uri.is_empty() {
-            return None;
-        }
-        if uri.contains("://") {
-            return Some(uri.to_string());
-        }
-        let origin = std::net::SocketAddr::new(speaker_ip, 1400);
-        let separator = if uri.starts_with('/') { "" } else { "/" };
-        Some(format!("http://{origin}{separator}{uri}"))
+        absolute_album_art_url(self.album_art_uri.as_deref()?, speaker_ip)
     }
 }
 
 impl Default for CurrentTrack {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `"{artist} - {title}"`, or whichever of the two is known, or `"Unknown"`.
+fn track_display(artist: Option<&str>, title: Option<&str>) -> String {
+    match (artist, title) {
+        (Some(artist), Some(title)) => format!("{artist} - {title}"),
+        (None, Some(title)) => title.to_string(),
+        (Some(artist), None) => artist.to_string(),
+        (None, None) => "Unknown".to_string(),
+    }
+}
+
+/// Resolve an `albumArtURI` against the speaker that reported it: a path is
+/// joined to `http://{speaker_ip}:1400`, an absolute URL is kept as it is.
+fn absolute_album_art_url(uri: &str, speaker_ip: std::net::IpAddr) -> Option<String> {
+    let uri = uri.trim();
+    if uri.is_empty() {
+        return None;
+    }
+    if uri.contains("://") {
+        return Some(uri.to_string());
+    }
+    let origin = std::net::SocketAddr::new(speaker_ip, 1400);
+    let separator = if uri.starts_with('/') { "" } else { "/" };
+    Some(format!("http://{origin}{separator}{uri}"))
+}
+
+/// The track that plays after the current one ("up next")
+///
+/// Carried as `NextTrackURI` and `NextTrackMetaData` (DIDL-Lite) in
+/// AVTransport `LastChange` events. Every AVTransport NOTIFY carries both, so
+/// the value follows a track change, a seek to another track and a queue
+/// edit. On a source with no next track (the last track of the queue,
+/// Spotify Connect, line-in, TV) both are empty and the value
+/// [`is_empty`](Self::is_empty).
+///
+/// No action returns it: `GetPositionInfo` reports only the current track,
+/// and `GetMediaInfo`'s `NextURI` is a different variable
+/// (`NextAVTransportURI`). So it only ever arrives on an event: the first
+/// NOTIFY of an AVTransport subscription carries it. Polling never fills it.
+///
+/// The next track is the group coordinator's. A group member reports an empty
+/// one for itself, so a member reads the coordinator's copy, as it does for
+/// [`CurrentTrack`].
+///
+/// It has the same fields as [`CurrentTrack`] but is its own type, because
+/// the store keeps one value per property type.
+///
+/// `#[non_exhaustive]`: build one with [`NextTrack::new`] and the `with_*`
+/// setters, or parse the device's values with [`NextTrack::from_upnp`].
+///
+/// ```
+/// # use sonos_state::NextTrack;
+/// let next = NextTrack::from_upnp(
+///     "x-sonos-spotify:spotify%3atrack%3a1oEq?sid=12",
+///     r#"<DIDL-Lite><item><dc:title>Silver Lining</dc:title><dc:creator>Henriette</dc:creator></item></DIDL-Lite>"#,
+/// );
+/// assert_eq!(next.display(), "Henriette - Silver Lining");
+///
+/// let none = NextTrack::from_upnp("", "");
+/// assert!(none.is_empty() && none.uri.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NextTrack {
+    /// Track title (`dc:title`)
+    pub title: Option<String>,
+    /// Artist (`dc:creator`, else `r:albumArtist`)
+    pub artist: Option<String>,
+    /// Album (`upnp:album`)
+    pub album: Option<String>,
+    /// Album art as the device reports it, often a path on the speaker; see
+    /// [`NextTrack::album_art_url`]
+    pub album_art_uri: Option<String>,
+    /// The track URI; `None` when there is no next track
+    pub uri: Option<String>,
+}
+
+impl Property for NextTrack {
+    const KEY: &'static str = "next_track";
+}
+
+impl SonosProperty for NextTrack {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::NextTrack(self.clone()))
+    }
+}
+
+impl NextTrack {
+    /// No next track: every field `None`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Parse `NextTrackURI` and `NextTrackMetaData` as the device sends them.
+    /// Never fails: an empty URI reads as `None`, and metadata that is empty,
+    /// `NOT_IMPLEMENTED` or will not parse leaves the other fields `None`.
+    pub fn from_upnp(uri: &str, metadata: &str) -> Self {
+        let (title, artist, album, album_art_uri) =
+            crate::decoder::parse_track_metadata(Some(metadata));
+        let uri = uri.trim();
+        Self {
+            title,
+            artist,
+            album,
+            album_art_uri,
+            uri: (!uri.is_empty()).then(|| uri.to_string()),
+        }
+    }
+
+    /// Set [`title`](Self::title).
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set [`artist`](Self::artist).
+    pub fn with_artist(mut self, artist: impl Into<String>) -> Self {
+        self.artist = Some(artist.into());
+        self
+    }
+
+    /// Set [`album`](Self::album).
+    pub fn with_album(mut self, album: impl Into<String>) -> Self {
+        self.album = Some(album.into());
+        self
+    }
+
+    /// Set [`album_art_uri`](Self::album_art_uri).
+    pub fn with_album_art_uri(mut self, album_art_uri: impl Into<String>) -> Self {
+        self.album_art_uri = Some(album_art_uri.into());
+        self
+    }
+
+    /// Set [`uri`](Self::uri).
+    pub fn with_uri(mut self, uri: impl Into<String>) -> Self {
+        self.uri = Some(uri.into());
+        self
+    }
+
+    /// Whether there is no next track (no URI and no title)
+    pub fn is_empty(&self) -> bool {
+        self.uri.is_none() && self.title.is_none()
+    }
+
+    /// `"{artist} - {title}"`, as [`CurrentTrack::display`]
+    pub fn display(&self) -> String {
+        track_display(self.artist.as_deref(), self.title.as_deref())
+    }
+
+    /// Album art as an absolute URL, as [`CurrentTrack::album_art_url`]
+    pub fn album_art_url(&self, speaker_ip: std::net::IpAddr) -> Option<String> {
+        absolute_album_art_url(self.album_art_uri.as_deref()?, speaker_ip)
     }
 }
 

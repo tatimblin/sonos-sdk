@@ -553,9 +553,9 @@ fn refresh_targets(
 /// coordinator drops its copy of all of them, so a watched one is fetched
 /// again (see [`coordinator_change_refreshes`]).
 ///
-/// `ValidPlayModes` is coordinator-owned too but is left out: no action
-/// returns it, so there is nothing to fetch. Its dropped copy reads `None`
-/// until the next AVTransport event carries it.
+/// `ValidPlayModes` and `NextTrack` are coordinator-owned too but are left
+/// out: no action returns them, so there is nothing to fetch. Their dropped
+/// copies read `None` until the next AVTransport event carries them.
 const COORDINATOR_OWNED: &[&str] = &[
     PlaybackState::KEY,
     Position::KEY,

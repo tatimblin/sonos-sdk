@@ -1005,9 +1005,9 @@ use sonos_api::services::{
 use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource,
-    MusicSurroundLevel, Mute, NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName,
-    SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode, PlaybackState, Position,
+    RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1510,8 +1510,9 @@ impl FetchableWithContext for SoftwareVersion {
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
 //
-// GroupVolumeChangeable and ValidPlayModes have no fetch(): no Sonos UPnP
-// action returns GroupVolumeChangeable or CurrentValidPlayModes, so their
+// GroupVolumeChangeable, ValidPlayModes and NextTrack have no fetch(): no
+// Sonos UPnP action returns GroupVolumeChangeable, CurrentValidPlayModes or
+// NextTrackURI (GetMediaInfo's NextURI is NextAVTransportURI), so their
 // values come only from GroupRenderingControl and AVTransport events.
 //
 // All other properties have fetch() via Fetchable, FetchableWithContext,
@@ -1580,6 +1581,9 @@ pub type MediaSourceHandle = PropertyHandle<MediaSource>;
 
 /// Handle for the play modes the current source allows (event-only, no fetch)
 pub type ValidPlayModesHandle = PropertyHandle<ValidPlayModes>;
+
+/// Handle for the track that plays after the current one (event-only, no fetch)
+pub type NextTrackHandle = PropertyHandle<NextTrack>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;

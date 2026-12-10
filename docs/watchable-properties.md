@@ -33,6 +33,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `TransportActions` | `transport_actions` | AVTransport | `speaker.transport_actions` | yes (`GetCurrentTransportActions`) | yes |
 | `ValidPlayModes` | `valid_play_modes` | AVTransport | `speaker.valid_play_modes` | **no** | yes |
 | `MediaSource` | `media_source` | AVTransport | `speaker.media_source` | yes (`GetMediaInfo`) | yes |
+| `NextTrack` | `next_track` | AVTransport | `speaker.next_track` | **no** | yes |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |
@@ -52,6 +53,12 @@ These rows are the exceptions worth knowing:
   polling leaves it `None`. It is the coordinator's value. While it is watched and the
   coordinator's AVTransport events arrive by NOTIFY, `Speaker::set_play_mode` refuses a mode it leaves out (on Spotify Connect the list is
   empty and the speaker would otherwise accept `SetPlayMode` and change nothing).
+- **`NextTrack` has no `fetch()` either.** Every AVTransport NOTIFY carries `NextTrackURI`
+  and `NextTrackMetaData`, but no action returns them (`GetPositionInfo` has only the
+  current track, and `GetMediaInfo`'s `NextURI` is `NextAVTransportURI`, which is always
+  empty here). The first NOTIFY after `watch()` fills it and polling leaves it `None`. It
+  is the coordinator's value; on Spotify Connect and other sources with no next track it
+  `is_empty()`.
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
   or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero

@@ -531,6 +531,32 @@ mod tests {
     }
 
     #[test]
+    fn test_next_track_parses() {
+        // From Bedroom's first NOTIFY while it played the queue: Sonos writes
+        // both with an `r:` prefix, which serde matches by local name.
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;r:NextTrackURI val="x-sonos-spotify:spotify%3atrack%3a1oEq?sid=12&amp;amp;sn=2"/&gt;
+                        &lt;r:NextTrackMetaData val="&amp;lt;DIDL-Lite&amp;gt;&amp;lt;item&amp;gt;&amp;lt;dc:title&amp;gt;Silver Lining&amp;lt;/dc:title&amp;gt;&amp;lt;/item&amp;gt;&amp;lt;/DIDL-Lite&amp;gt;"/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(
+            state.next_track_uri.as_deref(),
+            Some("x-sonos-spotify:spotify%3atrack%3a1oEq?sid=12&sn=2")
+        );
+        assert_eq!(
+            state.next_track_metadata.as_deref(),
+            Some("<DIDL-Lite><item><dc:title>Silver Lining</dc:title></item></DIDL-Lite>")
+        );
+    }
+
+    #[test]
     fn test_current_valid_play_modes_parses() {
         // From the Roam's first NOTIFY while Spotify Connect played: no play
         // mode is valid, and the empty list is still a value.

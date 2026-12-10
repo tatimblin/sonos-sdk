@@ -210,6 +210,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `transport_actions` | `TransportActions` | Actions the source allows: `can_play()`, `can_pause()`, `can_next()`, `can_previous()`, `can_seek_time()`... |
 | `valid_play_modes` | `ValidPlayModes` | Play modes the source allows: `can_shuffle()`, `can_repeat()`, `can_repeat_one()`, `can_crossfade()`, `allows(PlayMode)`. Event-only (no `fetch()`) |
 | `media_source` | `MediaSource` | What the group plays from: `.uri`, `.title` (station or service name), `.source()` (queue, TV, line-in, Spotify Connect/AirPlay...) |
+| `next_track` | `NextTrack` | The track that plays next: same fields as `current_track`, `.is_empty()` when there is none. Event-only (no `fetch()`) |
 
 ### Grouping (ZoneGroupTopology)
 | Property | Type | Description |
