@@ -405,6 +405,9 @@ pub(crate) struct StateStore {
     /// Main speaker -> its bonded satellites (Invisible="1" in topology), in
     /// display order
     pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
+    /// The last value of each change counter a speaker's events carry, by the
+    /// key of the property it stands for (see `Trigger::Counter`)
+    counters: HashMap<(SpeakerId, &'static str), u32>,
 }
 
 impl StateStore {
@@ -417,7 +420,19 @@ impl StateStore {
             group_props: HashMap::new(),
             speaker_to_group: HashMap::new(),
             home_theaters: HashMap::new(),
+            counters: HashMap::new(),
         }
+    }
+
+    /// Record `value` as the counter for `key` on `speaker_id`. Returns whether
+    /// it moved: a first value counts as moved, a repeat does not.
+    pub(crate) fn record_counter(
+        &mut self,
+        speaker_id: &SpeakerId,
+        key: &'static str,
+        value: u32,
+    ) -> bool {
+        self.counters.insert((speaker_id.clone(), key), value) != Some(value)
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerInfo) {

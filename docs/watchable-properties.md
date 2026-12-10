@@ -27,7 +27,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `CurrentTrack` | `current_track` | AVTransport | `speaker.current_track` | yes (`GetPositionInfo`) | yes |
 | `PlayMode` | `play_mode` | AVTransport | `speaker.play_mode` | yes (`GetTransportSettings`) | yes |
 | `CrossfadeMode` | `crossfade_mode` | AVTransport | `speaker.crossfade_mode` | yes (`GetCrossfadeMode`) | yes |
-| `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | **no** (fetch and local writes only) |
+| `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | yes (fetched when `SleepTimerGeneration` moves) |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
@@ -39,11 +39,12 @@ Three rows are the exceptions worth knowing:
 - **`GroupVolumeChangeable` has no `fetch()`.** GroupRenderingControl exposes no
   `GetGroupVolumeChangeable`, so the property implements none of the fetch traits. `get()`
   and `watch()` work; its value arrives only from an event. Polling leaves it `None`.
-- **`SleepTimer` is fetch-only.** AVTransport events carry `SleepTimerGeneration`, a
-  counter bumped when a timer is set or cleared, never the remaining time. The value comes
-  from `fetch()` or from `speaker.configure_sleep_timer()`, and a `watch()` reports only
-  those writes. `remaining_ms` is a snapshot from the moment it was read; it does not count
-  down in the cache.
+- **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
+  `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
+  or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero
+  generation makes the SDK fetch `GetRemainingSleepTimerDuration` from the coordinator.
+  `remaining_ms` is a snapshot from that fetch; it does not count down in the cache, and a
+  timer that runs out sends no event, so the last snapshot stays until the next fetch.
 - **`Topology` emits no change events.** It is the one property whose `to_change()` is not
   overridden, because it is written wholesale by `initialize()` rather than per property.
   It updates the store but cannot ride in a `ChangeEvent`, so it is not watchable.

@@ -77,6 +77,7 @@ Services that are started but have gaps across layers.
 - [ ] GroupManagement: add state decoder and SDK handles (API and stream layers are done)
 - [x] RenderingControl polling: query mute instead of hardcoding `false`
 - [x] AVTransport polling: add `GetPositionInfo` call for position/track data
+- [x] AVTransport events: sleep timer follows `SleepTimerGeneration` (fetched on change; polled too)
 
 ### Tier 3: Reliability Under Firewall
 

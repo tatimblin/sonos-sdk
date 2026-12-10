@@ -215,7 +215,7 @@ pub struct Speaker {
     pub current_track: CurrentTrackHandle,
     pub play_mode: PlayModeHandle,
     pub crossfade_mode: CrossfadeModeHandle,
-    pub sleep_timer: SleepTimerHandle,        // fetch-only, not evented
+    pub sleep_timer: SleepTimerHandle,        // fetched when its generation moves (§4.7)
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -280,7 +280,7 @@ implementation of each verb regardless of property.
 | Method | Cost |
 |--------|------|
 | `get(&self) -> Option<P>` | One read lock on the state store, one clone |
-| `watch(&self) -> Result<WatchHandle<P>, SdkError>` | Lazy event init on first call; then a ref-count increment. No speaker I/O, and no value until the first update lands |
+| `watch(&self) -> Result<WatchHandle<P>, SdkError>` | Lazy event init on first call; then a ref-count increment. No speaker I/O on the caller's thread (a property kept current by refetching, §4.7, queues one background fetch), and no value until the first update lands |
 | `is_watched(&self) -> bool` | One read lock |
 | `speaker_id()` / `speaker_ip()` | Field reads |
 | `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
@@ -923,25 +923,33 @@ first name that is not in it.
 | Future timestamps are stale | Treat them as fresh | A clock that moved backwards would otherwise pin a stale cache until the TTL elapsed in the new frame |
 | Absolute `SONOS_CACHE_DIR` only | Accept relative paths | A relative cache path resolves against the process CWD, so the same program caches to different places depending on where it was launched |
 
-### 4.7 Feature: Watched positions stay current
+### 4.7 Feature: Watched values events omit stay current
 
 #### What
 
 A watched `speaker.position` is refetched with `GetPositionInfo` whenever it has jumped: the
-track or transport state changed, or a new watcher arrived. Watchers get an ordinary
-`ChangeEvent`.
+track or transport state changed, or a new watcher arrived. A watched `speaker.sleep_timer` is
+refetched with `GetRemainingSleepTimerDuration` on the coordinator whenever the coordinator's
+`SleepTimerGeneration` moves to a new non-zero value, or a new watcher arrives; generation `0`
+reads as no timer without a fetch. Watchers get an ordinary `ChangeEvent`.
+
+A sleep timer that runs out sends no event, so a watched `remaining_ms` is the snapshot from the
+last fetch and does not count down.
 
 #### Why
 
 Sonos events never carry `RelTime`, so without a refetch a cached `Position` is only as fresh as
-the last manual `fetch()`.
+the last manual `fetch()`. They carry only a counter for the sleep timer, never its remaining time.
 
 #### How
 
 `sonos-state` decides *when* a watched value is stale and calls a `RefreshFn` hook with the
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
-service's events, make which property stale; `Position` is stale after a `CurrentTrack` or
-`PlaybackState` change).
+service's events, or which moved counter, make which property stale; `Position` is stale after a
+`CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
+`SleepTimerGeneration`). `watch()` also asks for a refresh of any property with a `FETCHES` row
+(`refresh::refreshes`), because the event that last moved it may have arrived before anyone
+watched.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
 `(speaker, key)` pair on a channel served by one `sonos-refresh` thread, spawned on the first
 request. The worker drains the queue, deduplicates by pair (one event can queue the same

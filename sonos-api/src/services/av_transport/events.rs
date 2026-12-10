@@ -75,6 +75,9 @@ struct AVTransportInstance {
 
     #[serde(rename = "NumberOfTracks", default)]
     pub queue_length: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "SleepTimerGeneration", default)]
+    pub sleep_timer_generation: Option<xml_utils::ValueAttribute>,
 }
 
 impl AVTransportEvent {
@@ -223,6 +226,17 @@ impl AVTransportEvent {
             .and_then(|v| v.val.parse().ok())
     }
 
+    /// Get the sleep timer generation: `0` when no timer is set, otherwise a
+    /// counter the device moves each time a timer is set or changed
+    pub fn sleep_timer_generation(&self) -> Option<u32> {
+        self.property
+            .last_change
+            .instance
+            .sleep_timer_generation
+            .as_ref()
+            .and_then(|v| v.val.parse().ok())
+    }
+
     /// Convert parsed UPnP event to canonical state representation.
     pub fn into_state(&self) -> super::state::AVTransportState {
         super::state::AVTransportState {
@@ -241,6 +255,7 @@ impl AVTransportEvent {
             next_track_uri: self.next_track_uri(),
             next_track_metadata: self.next_track_metadata(),
             queue_length: self.queue_length(),
+            sleep_timer_generation: self.sleep_timer_generation(),
         }
     }
 
@@ -281,6 +296,7 @@ mod tests {
                 next_track_uri: None,
                 next_track_metadata: None,
                 queue_length: None,
+                sleep_timer_generation: None,
             },
         };
 
@@ -356,6 +372,7 @@ mod tests {
                         queue_length: Some(xml_utils::ValueAttribute {
                             val: "5".to_string(),
                         }),
+                        sleep_timer_generation: None,
                     },
                 },
             },
@@ -404,5 +421,24 @@ mod tests {
         assert_eq!(state.transport_status, Some("OK".to_string()));
         assert_eq!(state.rel_count, Some(1));
         assert_eq!(state.queue_length, Some(5));
+    }
+
+    #[test]
+    fn test_sleep_timer_generation_parses_with_its_namespace_prefix() {
+        // As a Basement Amp sends it: Sonos's own variables carry an `r:` prefix.
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;TransportStatus val="OK"/&gt;
+                        &lt;r:SleepTimerGeneration val="3"/&gt;
+                        &lt;r:AlarmRunning val="0"/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(state.sleep_timer_generation, Some(3));
     }
 }

@@ -384,9 +384,10 @@ table to keep in sync. `to_change()` converts a value back into the `PropertyCha
 be announced — `maybe_emit_change()` (`src/state.rs:1098`) warns and drops the notification.
 
 Every built-in property implements `SonosProperty` (`src/property.rs`) and overrides
-`to_change()`. `SleepTimer` has no decoder arm: AVTransport events carry only
-`SleepTimerGeneration`, never the remaining time, so its value arrives by fetch or local write
-alone. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+`to_change()`. AVTransport events carry only `SleepTimerGeneration` for `SleepTimer`, never the
+remaining time: the decoder turns generation `0` into `SleepTimer::off()`, and any other
+generation is a `Trigger::Counter` refresh (§3.1 step 9). A timer that runs out sends no event,
+so `remaining_ms` stays the last fetched snapshot until something reads or sets it again. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
 URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track) and
@@ -472,9 +473,14 @@ handle_event                       src/event_worker.rs:118
    member's `get_property` resolves back to the coordinator's bag.
 9. **Ask for stale values** (`refresh_targets`, `src/event_worker.rs`): some values never
    arrive in an event (`Position` has no `RelTime`). `REFRESH_TRIGGERS` gives each such
-   property key a `Trigger`: `Change`, a decoded change that makes it stale, or `Notify`, any
+   property key a `Trigger`: `Change`, a decoded change that makes it stale; `Notify`, any
    event from a service, for a NOTIFY that names no changed variable (DeviceProperties' status
-   light and button lock). For every row the event fires whose key is watched on the speaker
+   light and button lock); or `Counter`, a change counter the event data carries
+   (`SleepTimerGeneration`). Every `Counter` row records the event's value in the store
+   (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
+   not `0`. A coordinator sends the same generation twice within about 250 ms, and polling
+   repeats it every poll, so comparing with the stored value is what keeps a repeat from
+   costing a fetch; `0` means no timer, which the decoder already stored. For every row the event fires whose key is watched on the speaker
    (or, for a value members read from their coordinator, on a member of its group; the row's
    `reads_coordinator` is the store's own rule), the loop calls the `RefreshFn` hook (`StateManager::set_refresh`) with `(speaker, key)`. `sonos-sdk`
    installs the hook and runs the fetch on its own thread (sonos-sdk spec §4.7). A new row

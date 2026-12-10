@@ -1,7 +1,8 @@
 //! Keeps watched values current that events do not carry.
 //!
 //! Some values never arrive in an event: Sonos events never carry `RelTime`, so
-//! a cached [`Position`] is as old as the last `fetch()`. `sonos-state` knows
+//! a cached [`Position`] is as old as the last `fetch()`, and they say only that
+//! a [`SleepTimer`] changed, not how long is left. `sonos-state` knows
 //! when such a watched value has gone stale and calls the hook installed here
 //! with the speaker and the property key; the hook queues the pair for a
 //! background thread that runs that property's fetch from [`FETCHES`]. The
@@ -15,7 +16,7 @@ use std::thread;
 
 use sonos_api::SonosClient;
 use sonos_state::property::Property;
-use sonos_state::{Position, RefreshFn, SpeakerId, StateManager};
+use sonos_state::{Position, RefreshFn, SleepTimer, SpeakerId, StateManager};
 
 use crate::property::{Fetchable, PropertyHandle, SpeakerContext};
 use crate::SdkError;
@@ -28,7 +29,10 @@ type Fetch = fn(Arc<SpeakerContext>) -> Result<(), SdkError>;
 
 /// The fetch for each property key that can be refreshed. A property joins by
 /// adding a row here and a trigger in `sonos-state`'s `REFRESH_TRIGGERS`.
-const FETCHES: &[(&str, Fetch)] = &[(Position::KEY, fetch_into_store::<Position>)];
+const FETCHES: &[(&str, Fetch)] = &[
+    (Position::KEY, fetch_into_store::<Position>),
+    (SleepTimer::KEY, fetch_into_store::<SleepTimer>),
+];
 
 fn fetch_into_store<P: Fetchable>(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
     PropertyHandle::<P>::new(context).fetch().map(drop)
@@ -36,6 +40,12 @@ fn fetch_into_store<P: Fetchable>(context: Arc<SpeakerContext>) -> Result<(), Sd
 
 fn fetch_for(key: &str) -> Option<Fetch> {
     FETCHES.iter().find(|(k, _)| *k == key).map(|(_, f)| *f)
+}
+
+/// Whether the property `key` is kept current by fetching it, so a new watch
+/// should start from a fresh copy.
+pub(crate) fn refreshes(key: &str) -> bool {
+    fetch_for(key).is_some()
 }
 
 /// Install the refresh hook on `state_manager`.
@@ -177,8 +187,9 @@ mod tests {
     }
 
     #[test]
-    fn test_position_has_a_fetch() {
-        assert!(fetch_for(Position::KEY).is_some());
-        assert!(fetch_for("no_such_property").is_none());
+    fn test_refreshed_properties_have_a_fetch() {
+        assert!(refreshes(Position::KEY));
+        assert!(refreshes(SleepTimer::KEY));
+        assert!(!refreshes("no_such_property"));
     }
 }

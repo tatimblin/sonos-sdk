@@ -948,11 +948,18 @@ impl CrossfadeMode {
 
 /// Sleep timer state, as of the last time it was read or set
 ///
-/// Not evented: AVTransport events carry only `SleepTimerGeneration`, a counter
-/// that changes when a timer is set or cleared, never the remaining time. The
-/// value therefore comes from `GetRemainingSleepTimerDuration` (a fetch) or from
-/// the SDK's own `configure_sleep_timer()`, and `remaining_ms` is a snapshot —
-/// it does not count down in the cache.
+/// AVTransport events never carry the remaining time, only
+/// `SleepTimerGeneration`: `0` when no timer is set, otherwise a counter the
+/// coordinator moves each time a timer is set or changed. A `0` is stored as
+/// [`SleepTimer::off`] straight from the event; a new non-zero generation makes
+/// a watched timer stale, and `sonos-sdk` fetches it again with
+/// `GetRemainingSleepTimerDuration`. Group members get no events: the timer is
+/// the coordinator's, and a member reads the coordinator's copy.
+///
+/// `remaining_ms` is a snapshot from that fetch (or from the SDK's own
+/// `configure_sleep_timer()`); it does not count down in the cache. A timer
+/// that runs out sends no event, so the cache keeps reporting the last
+/// snapshot until the next `fetch()` or the next set, change or cancel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SleepTimer {
     /// Remaining time in milliseconds when read, or `None` if no timer is set
