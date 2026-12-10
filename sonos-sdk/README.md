@@ -156,6 +156,12 @@ fn main() -> Result<(), SdkError> {
 `event.property_key()` and `event.service()` are derived from the payload. The event's own
 fields are `speaker_id`, `change`, `source` and `timestamp`.
 
+### Diagnostics
+
+`speaker.watch_diagnostics()` reports every variable the speaker's NOTIFYs carry, typed or not,
+as `PropertyChange::Diagnostic(RawVariable)`, each time its value changes. It covers the services
+your other watches subscribe to and opens none itself; drop the handle to stop.
+
 ### Non-Blocking Iteration
 
 For applications that need to check for events without blocking. Bind the iterator first —

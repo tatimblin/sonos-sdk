@@ -313,6 +313,7 @@ pub struct EnrichedEvent {
     pub event_source: EventSource,
     pub observed_at: Instant,
     pub event_data: EventData,
+    pub notify_body: Option<String>,
 }
 ```
 
@@ -327,9 +328,15 @@ pub struct EnrichedEvent {
   the request, exactly like `fetch()`. See [sonos-state.md](./sonos-state.md) §4.1a for the
   ordering rule these stamps feed. It is an `Instant`, not a `SystemTime`, because it exists only
   to be compared and only the monotonic clock makes that sound; there is no wall-clock timestamp
+- `notify_body` is the NOTIFY body the event was parsed from, `None` for a poll. The registration
+  task moves `NotificationPayload::event_xml` into it after parsing, so it costs no copy.
+  sonos-state reads every variable out of it for its diagnostics stream, and only for a speaker
+  someone watches diagnostics on (see [sonos-state.md](./sonos-state.md) §4.7). Keeping the body
+  rather than a parsed variable list is what keeps that parse off the path when nobody asked
 
 **Construction**: `EnrichedEvent::observed_at(registration_id, speaker_ip, service,
-event_source, event_data, observed_at)` is the only constructor. It takes the instant explicitly
+event_source, event_data, observed_at)` is the only constructor; it leaves `notify_body`
+`None`, and the registration task sets it on a NOTIFY's event. It takes the instant explicitly
 because neither source builds the event at the moment it observed the device; a constructor
 that stamped "now" would be wrong on every production path. `sonos-state` uses it in its tests
 and in `StateManager::record_test_delivery` (its `test-support` feature).

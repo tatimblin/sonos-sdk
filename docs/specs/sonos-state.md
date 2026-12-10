@@ -160,6 +160,7 @@ src/
 |                     #   StateWatchRegistry
 +-- event_worker.rs   # spawn_state_event_worker: the std::thread event loop
 +-- decoder.rs        # PropertyChange enum + per-service decode functions
++-- diagnostic.rs     # RawVariable + the generic NOTIFY body reader for diagnostics
 +-- iter.rs           # EventFanout, ChangeIterator, TryIter, TimeoutIter
 +-- property.rs       # Property, Scope, SonosProperty, the 13 property types + GroupInfo
 +-- model/            # SpeakerId/GroupId re-exports, SpeakerInfo
@@ -174,6 +175,7 @@ src/
 | `state` | Manager, store, type-erased bags, watch registry | `pub` |
 | `event_worker` | Background thread draining the event manager | `pub(crate)` (`src/lib.rs:71`) |
 | `decoder` | `EnrichedEvent` -> `Vec<PropertyChange>` (`decode_event` is `pub(crate)`; `decode_topology_event` and `parse_track_metadata` are `pub` for the SDK's polling and `fetch()` paths) | `pub` |
+| `diagnostic` | `RawVariable`; `raw_variables` reads every variable out of a NOTIFY body, whatever the service | private (`RawVariable` re-exported) |
 | `iter` | Per-subscriber fan-out; blocking / try / timeout iteration over `ChangeEvent` | `pub` (`EventFanout` is `pub(crate)`) |
 | `property` | `Scope`, `SonosProperty`, built-in property types | `pub` |
 | `model` | Identity and static device metadata | `pub` |
@@ -1011,6 +1013,58 @@ total. There is deliberately no health-check API — the log is the interface.
 | No health-check API | `is_healthy()` / panic count accessor | Out of scope; would add public surface to an internal crate for a condition that should be fixed, not polled |
 
 ---
+
+### 4.7 Feature: diagnostic stream of raw variables
+
+#### What
+
+While a speaker has the `RawVariable::KEY` (`"diagnostic"`) pair watched, every variable its
+NOTIFYs carry, typed or not, is emitted as `PropertyChange::Diagnostic(RawVariable { service,
+variable, channel, value })`, each time its value changes. `RawVariable`'s `Display` is
+`AVTransport.CurrentPlayMode REPEAT_ALL`, or `RenderingControl.Volume[LF] 100` with a channel.
+sonos-sdk turns it on with `Speaker::watch_diagnostics()`.
+
+#### Why
+
+The audit for event parity found dozens of evented variables the SDK does not type. A consumer
+(`sonos watch --diagnostics` in sonos-cli) needs to see them without a unit per variable, and
+an SDK developer needs to see what a speaker actually sent.
+
+#### How
+
+- **Where the body comes from.** sonos-events moves the NOTIFY body into
+  `EnrichedEvent::notify_body`. `emit_diagnostics` (`src/event_worker.rs`) runs first for each
+  event, inside the per-event `catch_unwind`, before the topology branch and the coordinator gate:
+  a speaker's NOTIFY is reported as that speaker sent it.
+- **One generic reader.** `raw_variables` (`src/diagnostic.rs`) reads each `<e:property>`
+  child as text and, for `LastChange`, each variable element under each instance element
+  (`InstanceID`, or `QueueID`) with its `val` and `channel` attributes. Names lose their namespace
+  prefix (`r:SleepTimerGeneration` -> `SleepTimerGeneration`). It shares nothing with the
+  per-service parsers, so a service added later is covered as soon as its events reach this crate.
+  A malformed body yields what was read before the fault.
+- **Off by default.** The watched-pairs rule (4.2) applies: the body is parsed only when the
+  pair is watched on the speaker that sent it. Otherwise the event costs one map lookup.
+- **Only on change.** The worker thread keeps the last value per `(speaker, service, variable,
+  channel)` (`LastRaw`), only for speakers with diagnostics watched. Each watch entry carries a
+  generation (`WatchHolds::generation`, new whenever the pair is watched again) and the cache
+  is tagged with it, so a new watch reports values afresh even when the speaker sent nothing
+  between the old watch ending and the new one starting. A speaker's entries are freed on its
+  first event after the watch ends.
+  `Diagnostic` is never stored: `PropertyChange::apply` reports it `Unchanged`.
+- **Coverage.** Only NOTIFYs of subscriptions some property watch already holds: a diagnostics
+  watch opens none, because subscribing a service the speaker does not serve (a satellite's
+  RenderingControl, a member's GroupRenderingControl) would push the device into polling. Polls
+  have no body and report nothing. Values are passed whole, `ZoneGroupState` XML and DIDL-Lite
+  metadata included; shortening them is the consumer's call.
+
+#### Trade-offs
+
+| Decision | Alternative Considered | Why We Chose This |
+|----------|----------------------|-------------------|
+| Carry the body, parse in sonos-state | Parse in sonos-events behind a flag | The watch set lives here; a flag would have to be mirrored into the event worker |
+| A generic reader | Extend each service's event parser | No coupling to per-service parsers that other work edits, and new services come free |
+| Report typed variables too | Only untyped ones | No list of typed names to keep in sync; the consumer filters if it wants |
+| Pass values whole | Truncate in the SDK | Only the consumer knows its width |
 
 ## 5. Data Model
 

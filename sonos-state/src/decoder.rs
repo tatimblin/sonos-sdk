@@ -14,6 +14,7 @@ use url::{Host, Url};
 
 use std::net::IpAddr;
 
+use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
     AudioDelay, Bass, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership, GroupMute,
@@ -78,6 +79,10 @@ pub enum PropertyChange {
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
+    /// A variable exactly as a NOTIFY carried it, typed or not. Emitted only
+    /// while diagnostics are watched on the speaker (`RawVariable::KEY`), and
+    /// never stored: see [`RawVariable`].
+    Diagnostic(RawVariable),
 }
 
 impl PropertyChange {
@@ -134,6 +139,8 @@ impl PropertyChange {
                     None => self.log_unmapped_group_change(speaker_id),
                 }
             }
+            // Not a stored value: the event worker emits it on its own.
+            PropertyChange::Diagnostic(_) => WriteOutcome::Unchanged,
         }
     }
 
@@ -185,6 +192,7 @@ impl PropertyChange {
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
+            PropertyChange::Diagnostic(_) => RawVariable::KEY,
         }
     }
 
@@ -216,6 +224,7 @@ impl PropertyChange {
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
+            PropertyChange::Diagnostic(_) => crate::property::Scope::Speaker,
         }
     }
 
@@ -247,6 +256,7 @@ impl PropertyChange {
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
+            PropertyChange::Diagnostic(raw) => raw.service,
         }
     }
 }

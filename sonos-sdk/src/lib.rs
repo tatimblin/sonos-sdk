@@ -88,7 +88,9 @@ pub use speaker::{PlayMode, Satellite, SeekTarget, Speaker};
 pub use system::SonosSystem;
 
 // Re-export the generic PropertyHandle, SpeakerContext, and watch types
-pub use property::{PropertyHandle, Settable, SpeakerContext, WatchHandle, WatchMode};
+pub use property::{
+    DiagnosticsHandle, PropertyHandle, Settable, SpeakerContext, WatchHandle, WatchMode,
+};
 
 // Re-export group property handle types
 pub use property::{
@@ -122,9 +124,9 @@ pub mod sonos_discovery {
 pub use sonos_state::{
     AudioDelay, Bass, ChangeEvent, ChangeIterator, ChangeSource, CrossfadeMode, CurrentTrack,
     GroupId, GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute,
-    NightMode, PlaybackSource, PlaybackState, PropertyChange, SatelliteRole, SleepTimer, SpeakerId,
-    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Treble,
-    Volume, WriteOutcome, WriteStamp,
+    NightMode, PlaybackSource, PlaybackState, PropertyChange, RawVariable, SatelliteRole,
+    SleepTimer, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, Treble, Volume, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

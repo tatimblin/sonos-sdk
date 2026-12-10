@@ -286,6 +286,42 @@ impl Drop for CacheOnlyGuard {
     }
 }
 
+/// RAII handle returned by [`Speaker::watch_diagnostics`](crate::Speaker::watch_diagnostics).
+///
+/// While any handle for a speaker is alive, every variable its NOTIFYs carry
+/// arrives in `system.iter()` as a [`PropertyChange::Diagnostic`], each time
+/// its value changes. Dropping the last one turns that off at once.
+///
+/// [`PropertyChange::Diagnostic`]: sonos_state::PropertyChange::Diagnostic
+#[must_use = "diagnostics stop when the handle is dropped"]
+pub struct DiagnosticsHandle {
+    _cleanup: CacheOnlyGuard,
+}
+
+impl DiagnosticsHandle {
+    pub(crate) fn new(context: &SpeakerContext) -> Self {
+        let key = sonos_state::RawVariable::KEY;
+        context
+            .state_manager
+            .register_watch(&context.speaker_id, key);
+        Self {
+            _cleanup: CacheOnlyGuard {
+                state_manager: Arc::clone(&context.state_manager),
+                speaker_id: context.speaker_id.clone(),
+                property_key: key,
+            },
+        }
+    }
+}
+
+impl fmt::Debug for DiagnosticsHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiagnosticsHandle")
+            .field("speaker_id", &self._cleanup.speaker_id)
+            .finish()
+    }
+}
+
 /// Trait for properties that can be fetched from the device
 ///
 /// This trait defines how to fetch a property value from a Sonos device.

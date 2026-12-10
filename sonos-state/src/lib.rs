@@ -69,6 +69,7 @@ pub mod property;
 
 // Event decoding
 pub mod decoder;
+mod diagnostic;
 
 // Event processing
 pub(crate) mod event_worker;
@@ -106,6 +107,7 @@ pub use model::{GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 
 // Event decoder
 pub use decoder::{decode_topology_event, parse_track_metadata, PropertyChange, TopologyChanges};
+pub use diagnostic::RawVariable;
 
 // Error types
 pub use error::StateError;

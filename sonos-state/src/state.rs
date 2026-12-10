@@ -28,6 +28,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -271,15 +272,27 @@ impl ChangeEvent {
 /// flag is clear *and* the count is zero. Keeping them apart is the actual fix:
 /// a subscription teardown must not take the individually-held `direct` watches
 /// of its sibling properties with it.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WatchHolds {
     /// Whether any `WatchGuard` is registered for this pair.
     subscription: bool,
     /// Number of outstanding `register_watch` holds.
     direct: usize,
+    /// Unique per watch: a pair released and watched again gets a new one, so
+    /// a consumer can tell a fresh watch from one that never ended.
+    generation: u64,
 }
 
 impl WatchHolds {
+    fn new() -> Self {
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
+        Self {
+            subscription: false,
+            direct: 0,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
     fn is_held(&self) -> bool {
         self.subscription || self.direct > 0
     }
@@ -297,7 +310,7 @@ fn retain_subscription_watch(
     watched
         .write()
         .entry((speaker_id.clone(), key))
-        .or_default()
+        .or_insert_with(WatchHolds::new)
         .subscription = true;
 }
 
@@ -310,7 +323,7 @@ pub(crate) fn retain_direct_watch(
     watched
         .write()
         .entry((speaker_id.clone(), key))
-        .or_default()
+        .or_insert_with(WatchHolds::new)
         .direct += 1;
 }
 
@@ -356,6 +369,19 @@ pub(crate) fn is_pair_watched(
     key: &'static str,
 ) -> bool {
     watched.contains_key(&(speaker_id.clone(), key))
+}
+
+/// The generation of the current watch on `(speaker_id, key)`, or `None` if
+/// the pair is not watched. It changes whenever the pair is released and
+/// watched again, even if nothing happened in between.
+pub(crate) fn watch_generation(
+    watched: &WatchCounts,
+    speaker_id: &SpeakerId,
+    key: &'static str,
+) -> Option<u64> {
+    watched
+        .get(&(speaker_id.clone(), key))
+        .map(|holds| holds.generation)
 }
 
 // ============================================================================
