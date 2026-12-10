@@ -1761,7 +1761,7 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 | `Speaker` command methods | Evolving | The set grows as operations are surfaced; existing signatures are stable |
 | `Group` lifecycle methods | Evolving | `add_speaker`, `remove_speaker`, `dissolve`, `create_group` |
 | `SdkError` | Stable | `#[non_exhaustive]`, so adding a variant is not breaking |
-| `CurrentTrack` (re-exported) and `Position` (the value `speaker.position` returns) | Evolving | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Build with `CurrentTrack::new()` and the `with_title`/`with_artist`/`with_album`/`with_album_art_uri`/`with_uri` chain (or assign fields), or `Position::new(position_ms, duration_ms)`; a struct literal, even with `..CurrentTrack::new()`, does not compile |
+| `CurrentTrack` (re-exported) and `Position` (the value `speaker.position` returns) | Evolving | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Build with `CurrentTrack::new()` and the `with_title`/`with_artist`/`with_album`/`with_album_art_uri`/`with_uri`/`with_duration_ms` chain (or assign fields), or `Position::new(position_ms, duration_ms)`; a struct literal, even with `..CurrentTrack::new()`, does not compile |
 | `RawVariable` (re-exported) | Evolving | `#[non_exhaustive]`; build with `RawVariable::new(service, variable, value)` and `.with_channel(..)` |
 | `property::{Fetchable, GroupFetchable}` | Unstable | Extension points for this crate, not part of the consumer vocabulary |
 | `test-support` items | Unstable | Test scaffolding; shape follows the tests' needs |

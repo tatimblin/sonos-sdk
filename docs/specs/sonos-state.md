@@ -418,6 +418,12 @@ Every built-in property implements `SonosProperty` (`src/property.rs`) and overr
 remaining time: the decoder turns generation `0` into `SleepTimer::off()`, and any other
 generation is a `Trigger::Counter` refresh (§3.1 step 9). A timer that runs out sends no event,
 so `remaining_ms` stays the last fetched snapshot until something reads or sets it again.
+`CurrentTrack.duration_ms` is `CurrentTrackDuration` (events) or `TrackDuration`
+(`GetPositionInfo`), `None` for `""`/`NOT_IMPLEMENTED` (streams, Spotify Connect, a group
+member's own copy) and `0:00:00` (nothing loaded). It rides on `CurrentTrack`, not `Position`:
+events never carry `RelTime`, so an event `Position` would pair the old track's playhead with
+the new track's length until the refresh worker's fetch; the decoder emits `Position` only when
+`RelTime` is present (polls).
 `TransportStatus` is `Ok`, `ErrorOccurred`, or `Other(String)` for any other value of
 `TransportStatus` (events) and `CurrentTransportStatus` (`GetTransportInfo`); it is
 coordinator-owned like `PlaybackState` and in `COORDINATOR_OWNED`.
@@ -428,8 +434,8 @@ coordinator-owned like `PlaybackState` and in `COORDINATOR_OWNED`.
 repeat are both allowed (`Normal` always is). No action returns it, so it is event-only; it is
 coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fetch.
 `NextTrack` is the same for `NextTrackURI` and `NextTrackMetaData` (DIDL-Lite, read with the
-`CurrentTrack` parser): the same five fields as `CurrentTrack`, in its own type because the store
-keeps one value per type, with an empty URI read as `None` (`is_empty()`: no next track). Every
+`CurrentTrack` parser): the fields of `CurrentTrack` except `duration_ms`, in its own type
+because the store keeps one value per type, with an empty URI read as `None` (`is_empty()`: no next track). Every
 AVTransport NOTIFY carries it, no action returns it, and it is coordinator-owned but not in
 `COORDINATOR_OWNED`.
 `MicEnabled` is DeviceProperties' `MicEnabled` (`0`/`1`), per speaker and event-only: no action
@@ -1796,7 +1802,7 @@ should depend on `sonos-sdk`.
 |-----|-----------|-------|
 | `StateManager`, `ChangeEvent`, `ChangeIterator` | Internal | Shaped by SDK needs |
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
-| `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): chain setters (`CurrentTrack::new().with_title(..).with_artist(..)`; one `with_*` per field, each `impl Into<String>`) or assign fields, and use `Position::new(position_ms, duration_ms)` |
+| `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): chain setters (`CurrentTrack::new().with_title(..).with_artist(..)`; one `with_*` per field, each text one `impl Into<String>`, `with_duration_ms(u64)`) or assign fields, and use `Position::new(position_ms, duration_ms)` |
 | `RawVariable` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `RawVariable::new(service, variable, value)`, plus `.with_channel(..)` for a channel |
 | `Scope` | Internal | `#[non_exhaustive]` since 0.15; `System` (household-wide, for `Alarms`, `Favorites` and `Playlists`) was added that way. A downstream `match` needs a wildcard arm |
 | `Balance` | Internal, re-exported by `sonos-sdk` | Two public `u8` fields, `left` and `right`; `Balance::new` clamps each to 100 |

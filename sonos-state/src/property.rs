@@ -822,7 +822,7 @@ impl Position {
 /// Outside this crate a struct literal does not compile, and neither does
 /// struct-update syntax (`CurrentTrack { title: .., ..CurrentTrack::new() }`).
 /// Start from [`CurrentTrack::new`] and chain a `with_*` setter for each field
-/// you need; each takes anything that converts into a `String`:
+/// you need; the text setters take anything that converts into a `String`:
 ///
 /// ```
 /// # use sonos_state::CurrentTrack;
@@ -831,13 +831,15 @@ impl Position {
 ///     .with_artist("Artist")
 ///     .with_album("Album")
 ///     .with_album_art_uri("/getaa?s=1&u=x-sonos-spotify")
-///     .with_uri(String::from("x-sonos-spotify:track"));
+///     .with_uri(String::from("x-sonos-spotify:track"))
+///     .with_duration_ms(164_000);
 /// assert_eq!(track.display(), "Artist - Song");
 /// assert_eq!(track.title.as_deref(), Some("Song"));
 /// assert_eq!(track.artist.as_deref(), Some("Artist"));
 /// assert_eq!(track.album.as_deref(), Some("Album"));
 /// assert_eq!(track.album_art_uri.as_deref(), Some("/getaa?s=1&u=x-sonos-spotify"));
 /// assert_eq!(track.uri.as_deref(), Some("x-sonos-spotify:track"));
+/// assert_eq!(track.duration_ms, Some(164_000));
 /// ```
 ///
 /// Assigning the public fields of a `mut` binding also works.
@@ -858,6 +860,13 @@ pub struct CurrentTrack {
     pub album: Option<String>,
     pub album_art_uri: Option<String>,
     pub uri: Option<String>,
+    /// The track's length in milliseconds (`CurrentTrackDuration`).
+    ///
+    /// `None` when the source has no length to report: a radio stream,
+    /// Spotify Connect, TV or line-in (`""` or `NOT_IMPLEMENTED`), and
+    /// nothing loaded (`0:00:00`). Unlike [`Position`], it arrives on every
+    /// track change event, so it is current without a fetch.
+    pub duration_ms: Option<u64>,
 }
 
 impl Property for CurrentTrack {
@@ -882,6 +891,7 @@ impl CurrentTrack {
             album: None,
             album_art_uri: None,
             uri: None,
+            duration_ms: None,
         }
     }
 
@@ -912,6 +922,12 @@ impl CurrentTrack {
     /// Set [`uri`](Self::uri).
     pub fn with_uri(mut self, uri: impl Into<String>) -> Self {
         self.uri = Some(uri.into());
+        self
+    }
+
+    /// Set [`duration_ms`](Self::duration_ms).
+    pub fn with_duration_ms(mut self, duration_ms: u64) -> Self {
+        self.duration_ms = Some(duration_ms);
         self
     }
 
@@ -1002,8 +1018,8 @@ fn absolute_album_art_url(uri: &str, speaker_ip: std::net::IpAddr) -> Option<Str
 /// one for itself, so a member reads the coordinator's copy, as it does for
 /// [`CurrentTrack`].
 ///
-/// It has the same fields as [`CurrentTrack`] but is its own type, because
-/// the store keeps one value per property type.
+/// It has the same fields as [`CurrentTrack`] except `duration_ms`, and is its
+/// own type because the store keeps one value per property type.
 ///
 /// `#[non_exhaustive]`: build one with [`NextTrack::new`] and the `with_*`
 /// setters, or parse the device's values with [`NextTrack::from_upnp`].
@@ -3372,6 +3388,7 @@ mod tests {
             album: None,
             album_art_uri: None,
             uri: None,
+            duration_ms: None,
         };
         assert_eq!(track.display(), "Artist - Song");
 
@@ -3381,6 +3398,7 @@ mod tests {
             album: None,
             album_art_uri: None,
             uri: None,
+            duration_ms: None,
         };
         assert_eq!(title_only.display(), "Song");
     }

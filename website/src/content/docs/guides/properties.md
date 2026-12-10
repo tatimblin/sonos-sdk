@@ -18,7 +18,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `output_fixed` | `OutputFixed(bool)` | `.is_fixed() -> bool`; read-only |
 | `playback_state` | `PlaybackState` | `Playing`, `Paused`, `Stopped`, `Transitioning`; plus `.is_playing()`, `.is_paused()`, `.is_stopped()` |
 | `position` | `Position` | `.position_ms`, `.duration_ms`, `.progress() -> f64` |
-| `current_track` | `CurrentTrack` | `.title`, `.artist`, `.album`, `.album_art_uri`, `.uri` — each `Option<String>`; plus `.display() -> String` and `.album_art_url(ip) -> Option<String>` |
+| `current_track` | `CurrentTrack` | `.title`, `.artist`, `.album`, `.album_art_uri`, `.uri` — each `Option<String>`; `.duration_ms: Option<u64>` (`None` for streams, Spotify Connect, TV, line-in); plus `.display() -> String` and `.album_art_url(ip) -> Option<String>` |
 | `play_mode` | `PlayMode` | `Normal`, `RepeatAll`, `RepeatOne`, `ShuffleNoRepeat`, `Shuffle`, `ShuffleRepeatOne`; plus `.is_shuffle()`, `.is_repeat()` |
 | `crossfade_mode` | `CrossfadeMode(bool)` | `.is_enabled() -> bool` |
 | `sleep_timer` | `SleepTimer` | `.remaining_ms: Option<u64>`, `.is_active()` — a snapshot, see below |

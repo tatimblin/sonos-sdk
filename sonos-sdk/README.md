@@ -206,12 +206,12 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 |----------|------|-------------|
 | `playback_state` | `PlaybackState` | Playing/Paused/Stopped/Transitioning |
 | `position` | `Position` | Current position and duration, in milliseconds |
-| `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) |
+| `current_track` | `CurrentTrack` | Track metadata (title, artist, album, art, uri) and length (`duration_ms`, `None` for streams and Spotify Connect) |
 | `transport_actions` | `TransportActions` | Actions the source allows: `can_play()`, `can_pause()`, `can_next()`, `can_previous()`, `can_seek_time()`... |
 | `transport_status` | `TransportStatus` | `Ok`, `ErrorOccurred` after a failed playback, or `Other(String)`; `.is_ok()` |
 | `valid_play_modes` | `ValidPlayModes` | Play modes the source allows: `can_shuffle()`, `can_repeat()`, `can_repeat_one()`, `can_crossfade()`, `allows(PlayMode)`. Event-only (no `fetch()`) |
 | `media_source` | `MediaSource` | What the group plays from: `.uri`, `.title` (station or service name), `.source()` (queue, TV, line-in, Spotify Connect/AirPlay...) |
-| `next_track` | `NextTrack` | The track that plays next: same fields as `current_track`, `.is_empty()` when there is none. Event-only (no `fetch()`) |
+| `next_track` | `NextTrack` | The track that plays next: same fields as `current_track` except `duration_ms`, `.is_empty()` when there is none. Event-only (no `fetch()`) |
 | `queue_position` | `QueuePosition` | The current track's number and the track count: `.track` (1-based, 0 for none), `.total`. The queue's while the group plays it |
 | `queue` | `Queue` | The group's queue: `.iter()` over `QueueItem { position, title, artist, album, album_art_uri, uri, duration_ms }`, `.len()`, `.update_id()`. The coordinator's; read again after every add, remove or move. Read-only |
 

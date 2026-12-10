@@ -597,13 +597,19 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
 
     // Position
     //
+    // Only a poll carries `RelTime`; NOTIFYs never do, so an event never
+    // emits a Position (the refresh worker fetches it on track and transport
+    // changes, see `REFRESH_TRIGGERS`). An event's `CurrentTrackDuration`
+    // goes into `CurrentTrack` instead: pairing it with the last fetched
+    // position would report the old track's playhead against the new length.
+    //
     // Only emit when `rel_time` actually parses. The previous `unwrap_or(0)`
-    // turned an unparseable or missing position into 0:00, which a consumer
-    // cannot tell apart from a track that genuinely just started — so a garbage
-    // value would visibly rewind the playhead. `track_duration` keeps its
+    // turned an unparseable position into 0:00, which a consumer cannot tell
+    // apart from a track that genuinely just started — so a garbage value
+    // would visibly rewind the playhead. `track_duration` keeps its
     // `unwrap_or(0)` because "unknown duration" is a real, common state for
-    // live streams and 0 is how the SDK already represents it.
-    if event.rel_time.is_some() || event.track_duration.is_some() {
+    // live streams and 0 is how `Position` represents it.
+    if event.rel_time.is_some() {
         match parse_duration_ms(event.rel_time.as_deref()) {
             Some(position_ms) => {
                 let duration_ms = parse_duration_ms(event.track_duration.as_deref()).unwrap_or(0);
@@ -633,6 +639,7 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
             album,
             album_art_uri,
             uri: event.current_track_uri.clone(),
+            duration_ms: track_duration_ms(event.track_duration.as_deref()),
         };
         changes.push(PropertyChange::CurrentTrack(track));
     }
@@ -913,6 +920,13 @@ fn extract_ip_from_location(location: &str) -> Option<IpAddr> {
     }
 }
 
+/// A track's length from `CurrentTrackDuration` or `TrackDuration`: `None`
+/// for `""` and `NOT_IMPLEMENTED` (streams, Spotify Connect, a group member)
+/// and for `0:00:00` (nothing loaded).
+fn track_duration_ms(duration: Option<&str>) -> Option<u64> {
+    parse_duration_ms(duration).filter(|&ms| ms > 0)
+}
+
 /// Parse duration string (HH:MM:SS or H:MM:SS) to milliseconds
 pub(crate) fn parse_duration_ms(duration: Option<&str>) -> Option<u64> {
     let d = duration?;
@@ -1138,6 +1152,29 @@ mod tests {
                 .any(|c| matches!(c, PropertyChange::Position(_))),
             "expected no Position change, got {changes:?}"
         );
+    }
+
+    #[test]
+    fn test_decode_av_transport_track_duration_goes_into_current_track() {
+        // Shaped like Bedroom's NOTIFY after a seek to its second queue track.
+        // A NOTIFY never carries RelTime, so its duration must not surface
+        // as a Position (the old track's playhead against the new length).
+        let event = |duration: &str| {
+            let mut event = AVTransportState::default();
+            event.current_track_uri = Some("x-sonos-spotify:spotify%3atrack%3a2SHj".into());
+            event.track_duration = Some(duration.into());
+            decode_av_transport(&event)
+        };
+        let duration = |changes: &[PropertyChange]| match changes {
+            [PropertyChange::CurrentTrack(track)] => track.duration_ms,
+            _ => panic!("expected only a CurrentTrack, got {changes:?}"),
+        };
+
+        assert_eq!(duration(&event("0:03:12")), Some(192_000));
+        // Spotify Connect and group members send "", nothing loaded 0:00:00.
+        assert_eq!(duration(&event("")), None);
+        assert_eq!(duration(&event("NOT_IMPLEMENTED")), None);
+        assert_eq!(duration(&event("0:00:00")), None);
     }
 
     #[test]

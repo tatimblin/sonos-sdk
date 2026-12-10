@@ -112,6 +112,7 @@ Services that are started but have gaps across layers.
 - [x] AVTransport events: `valid_play_modes` from `CurrentValidPlayModes` (event-only: no action returns it). While watched and delivered by NOTIFY, `set_play_mode` refuses a mode it leaves out instead of the Spotify Connect silent no-op
 - [x] AVTransport events: `media_source` from `AVTransportURI` and `AVTransportURIMetaData` (evented; polled with `GetMediaInfo`): what the group plays from (queue, TV, line-in, Spotify Connect...) and the source's name
 - [x] AVTransport events: `next_track` from `NextTrackURI` and `NextTrackMetaData` (event-only: no action returns them; `GetMediaInfo`'s `NextURI` is `NextAVTransportURI`). The poll no longer copies `NextURI` into `next_track_uri`
+- [x] AVTransport events: `current_track.duration_ms` from `CurrentTrackDuration` (evented; fetched and polled with `GetPositionInfo`'s `TrackDuration`; `None` for streams, Spotify Connect and nothing loaded). It used to be decoded and dropped, because events never carry `RelTime` and `Position` needs both
 - [x] AVTransport events: `queue_position` from `CurrentTrack` and `NumberOfTracks` (evented; fetched and polled with `GetPositionInfo`'s `Track` and `GetMediaInfo`'s `NrTracks`): the current track's number and the track count. The poll now reads the track number from `Track` instead of `RelCount` (always 2147483647)
 
 ### Tier 3: Reliability Under Firewall
