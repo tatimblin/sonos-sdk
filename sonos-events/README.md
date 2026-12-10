@@ -68,10 +68,12 @@ for event in events {
 drop(guard); // UNSUBSCRIBE 50 ms later, unless re-acquired
 ```
 
-`acquire_watch` takes the lease first and then calls `WatchRegistry::register_watch`. A
-teardown calls `unregister_watches_for_service` under the pool's lock, so a registration made
-after the lease can never be wiped by a teardown already in flight. The `WatchRegistry` docs
-list what an implementation may and may not do inside that call.
+`acquire_watch` takes the lease first and then calls `WatchRegistry::register_watch`.
+Dropping the guard calls `unregister_watch` for its own `(speaker, key)` at once, so that pair
+stops being watched even while other guards keep the subscription open. A teardown calls
+`subscription_ended` under the pool's lock, so a registration made after the lease always
+comes after the end of the subscription it replaced. The `WatchRegistry` docs list what an
+implementation may and may not do inside those calls.
 
 ## Threads and Runtime
 

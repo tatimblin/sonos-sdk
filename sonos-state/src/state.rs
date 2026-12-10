@@ -263,33 +263,30 @@ impl ChangeEvent {
 /// The holds on one watched `(speaker_id, property_key)` pair.
 ///
 /// A watch is a *hold*, not a flag: several independent watchers can claim the
-/// same pair, and it stays watched until the last of them lets go. The two
-/// fields are separate — rather than one counter — because the two kinds of hold
-/// are released by completely different events, on different schedules:
+/// same pair, and it stays watched until the last of them lets go. Both kinds
+/// of hold are counted per watcher and released by that watcher alone:
 ///
 /// - **`direct`** holds come from [`StateManager::register_watch`]: the SDK's
-///   polling-fallback and cache-only paths, group-member notification
-///   forwarding, and tests. Each is released individually by
-///   [`StateManager::unregister_watch`], normally from a `CacheOnlyGuard::drop`. These are what need counting: *n* watchers of one
-///   property must survive *n-1* drops.
-/// - **`subscription`** is a single flag covering every `WatchGuard` acquired
-///   through [`WatchRegistry::register_watch`]. It cannot be a counter, because
-///   nothing decrements it one at a time: `WatchGuard::drop` only decrements
-///   sonos-events' per-`(ip, service)` subscription ref count, and
-///   `unregister_watches_for_service` fires once, later, when *that* count hits
-///   zero — at which point every contributing guard is provably gone. A counter
-///   incremented per guard but cleared only in bulk would either leak (a watch
-///   nobody holds emitting forever) or, if decremented by one, drop while other
-///   guards are still alive.
+///   polling-fallback and cache-only paths, a `CoordinatorWatch`'s hold on its
+///   own speaker, and tests. Each is released by
+///   [`StateManager::unregister_watch`], normally from a `CacheOnlyGuard::drop`.
+/// - **`subscription`** holds come from `WatchGuard`s, through
+///   [`WatchRegistry::register_watch`], and each is released by
+///   [`WatchRegistry::unregister_watch`] as its guard drops.
 ///
-/// The pair stops being watched, and the entry leaves the map, only when the
-/// flag is clear *and* the count is zero. Keeping them apart is the actual fix:
-/// a subscription teardown must not take the individually-held `direct` watches
-/// of its sibling properties with it.
+/// Releasing by guard rather than by subscription teardown is what makes a
+/// dropped watch fall silent: the `(ip, service)` subscription outlives a guard
+/// whenever another property, a `CoordinatorWatch`'s private key, or the grace
+/// period keeps it open, and its pairs used to keep emitting until it ended.
+///
+/// They are counted apart because only a `subscription` hold means a live
+/// subscription is delivering for the speaker (see `StateWatchRegistry::is_live`).
+/// The pair stops being watched, and the entry leaves the map, when both
+/// counts are zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WatchHolds {
-    /// Whether any `WatchGuard` is registered for this pair.
-    subscription: bool,
+    /// Number of outstanding `WatchGuard` holds.
+    subscription: usize,
     /// Number of outstanding `register_watch` holds.
     direct: usize,
     /// Unique per watch: a pair released and watched again gets a new one, so
@@ -301,21 +298,21 @@ impl WatchHolds {
     fn new() -> Self {
         static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
         Self {
-            subscription: false,
+            subscription: 0,
             direct: 0,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     fn is_held(&self) -> bool {
-        self.subscription || self.direct > 0
+        self.subscription > 0 || self.direct > 0
     }
 }
 
 /// Watch holds per `(speaker_id, property_key)` pair.
 pub(crate) type WatchCounts = HashMap<(SpeakerId, &'static str), WatchHolds>;
 
-/// Mark `(speaker_id, key)` as held by a `WatchGuard`.
+/// Add one `WatchGuard` hold on `(speaker_id, key)`.
 fn retain_subscription_watch(
     watched: &RwLock<WatchCounts>,
     speaker_id: &SpeakerId,
@@ -325,7 +322,7 @@ fn retain_subscription_watch(
         .write()
         .entry((speaker_id.clone(), key))
         .or_insert_with(WatchHolds::new)
-        .subscription = true;
+        .subscription += 1;
 }
 
 /// Add one `direct` hold on `(speaker_id, key)`.
@@ -360,11 +357,8 @@ pub(crate) fn release_direct_watch(
     }
 }
 
-/// Clear the subscription hold on `(speaker_id, key)`, keeping `direct` holds.
-///
-/// Called when a UPnP subscription is finally torn down. `direct` holders are
-/// deliberately untouched: they are tracked per watcher and released by their
-/// own guards, and their property may not even be the one that was subscribed.
+/// Release one `WatchGuard` hold, dropping the entry once no holds remain.
+/// Like [`release_direct_watch`], an over-release is a no-op.
 fn release_subscription_watch(
     watched: &RwLock<WatchCounts>,
     speaker_id: &SpeakerId,
@@ -373,7 +367,7 @@ fn release_subscription_watch(
     let mut guard = watched.write();
     let entry_key = (speaker_id.clone(), key);
     if let Some(holds) = guard.get_mut(&entry_key) {
-        holds.subscription = false;
+        holds.subscription = holds.subscription.saturating_sub(1);
         if !holds.is_held() {
             guard.remove(&entry_key);
         }
@@ -893,11 +887,12 @@ pub struct StateManager {
 ///
 /// # Contract this must keep
 ///
-/// `unregister_watches_for_service` is called from the event manager's
+/// `subscription_ended` is called from the event manager's
 /// teardown thread **while its subscription pool's lock is held**, or, for
 /// the final teardown, from whichever thread drops the last `WatchGuard` or
-/// the manager itself.
-/// Both methods must therefore stay short and lock-local — `watched`,
+/// the manager itself. `unregister_watch` runs on whichever thread drops a
+/// `WatchGuard`.
+/// Every method must therefore stay short and lock-local — `watched`,
 /// `ip_to_speaker`, `key_to_service` and `deliveries` only — with no I/O, no waiting on
 /// another thread, and no call back into `SonosEventManager`, which would
 /// deadlock on that same lock. A panic here is caught and logged; nothing can
@@ -905,9 +900,9 @@ pub struct StateManager {
 ///
 /// Note also that `acquire_watch` now calls `register_watch` *after* it has
 /// resolved any pending teardown, not before, so a re-acquire racing an expiry
-/// is guaranteed to register on top of the unregister rather than underneath
-/// it. Nothing here depends on the old order, but an implementor that assumed
-/// "register always precedes the matching unregister" would be wrong.
+/// is guaranteed to register after the end rather than before it. Nothing
+/// here depends on the old order, but an implementor that assumed "register
+/// always precedes the matching end" would be wrong.
 #[derive(Default)]
 pub(crate) struct StateWatchRegistry {
     pub(crate) watched: Arc<RwLock<WatchCounts>>,
@@ -922,14 +917,16 @@ impl WatchRegistry for StateWatchRegistry {
         self.key_to_service.write().insert(key, service);
     }
 
-    fn unregister_watches_for_service(&self, ip: IpAddr, service: Service) {
-        self.release_subscription_watches(ip, service);
+    fn unregister_watch(&self, speaker_id: &SpeakerId, key: &'static str) {
+        release_subscription_watch(&self.watched, speaker_id, key);
+    }
 
+    fn subscription_ended(&self, ip: IpAddr, service: Service) {
         // The subscription is gone, so whatever delivered its last update no
         // longer describes it. A later subscription to the same pair starts
         // out as events until its own updates say otherwise.
         //
-        // Forgotten only after the holds are released: `record_delivery`
+        // Its guards have all released their holds by now: `record_delivery`
         // checks the holds while holding this lock, so an update still in
         // flight is either refused or recorded before this removal.
         self.deliveries.write().remove(&(ip, service));
@@ -940,8 +937,8 @@ impl StateWatchRegistry {
     /// Whether the speaker at `ip` has a live `service` subscription: a
     /// `WatchGuard` holds one of that service's properties on it.
     ///
-    /// The teardown releases those holds, so an update still in flight when
-    /// its subscription ends finds it dead here.
+    /// Each guard releases its hold as it drops, so an update still in flight
+    /// once the last of them has gone finds it dead here.
     pub(crate) fn is_live(&self, ip: IpAddr, service: Service) -> bool {
         // One lock at a time, as the teardown takes them.
         let Some(speaker_id) = self.ip_to_speaker.read().get(&ip).cloned() else {
@@ -952,42 +949,8 @@ impl StateWatchRegistry {
         keys.into_iter().any(|key| {
             watched
                 .get(&(speaker_id.clone(), key))
-                .is_some_and(|holds| holds.subscription)
+                .is_some_and(|holds| holds.subscription > 0)
         })
-    }
-
-    /// Drop the subscription hold on each of `service`'s properties of the
-    /// speaker at `ip`.
-    fn release_subscription_watches(&self, ip: IpAddr, service: Service) {
-        // 1. Resolve IP → SpeakerId. Bound to a local first so the read guard
-        //    is released before this function takes any other lock.
-        let resolved = self.ip_to_speaker.read().get(&ip).cloned();
-        let speaker_id = match resolved {
-            Some(id) => id,
-            None => {
-                // Happens when a speaker's IP changed under a live subscription;
-                // nothing to clean up, and nothing the user can act on.
-                tracing::debug!(
-                    ip = %ip,
-                    service = ?service,
-                    "not unregistering watches: no speaker found for IP"
-                );
-                return;
-            }
-        };
-
-        // 2. Find property keys belonging to this service
-        let service_keys = keys_of_service(&self.key_to_service, service);
-
-        // 3. Drop the subscription hold on each of this service's keys.
-        //
-        // Only the subscription hold: a `direct` hold is owned by an individual
-        // watcher (polling fallback, cache-only, member forwarding) which
-        // releases it through its own guard. Removing entries wholesale here is
-        // what previously made dropping one `WatchHandle` silence its siblings.
-        for key in service_keys {
-            release_subscription_watch(&self.watched, &speaker_id, key);
-        }
     }
 }
 
@@ -2162,102 +2125,75 @@ mod tests {
     // StateWatchRegistry Tests
     // ========================================================================
 
-    #[test]
-    fn test_state_watch_registry_register_and_unregister() {
-        let watched = Arc::new(RwLock::new(WatchCounts::new()));
-        let ip_to_speaker = Arc::new(RwLock::new(HashMap::new()));
-        let key_to_service = Arc::new(RwLock::new(HashMap::new()));
-
+    /// A registry over one speaker at `192.168.1.100`, with its watched set.
+    fn one_speaker_registry() -> (StateWatchRegistry, SpeakerId, IpAddr) {
         let ip: IpAddr = "192.168.1.100".parse().unwrap();
         let speaker_id = SpeakerId::new("RINCON_123");
-        ip_to_speaker.write().insert(ip, speaker_id.clone());
-
         let registry = StateWatchRegistry {
-            watched: Arc::clone(&watched),
-            ip_to_speaker: Arc::clone(&ip_to_speaker),
-            key_to_service: Arc::clone(&key_to_service),
-            deliveries: Default::default(),
+            ip_to_speaker: Arc::new(RwLock::new(HashMap::from([(ip, speaker_id.clone())]))),
+            ..Default::default()
         };
+        (registry, speaker_id, ip)
+    }
 
-        // Register watches on two services
+    /// Dropping a guard releases its own pair at once, whatever else holds the
+    /// subscription open: the sibling on the same service keeps emitting.
+    #[test]
+    fn test_unregister_watch_releases_only_that_pair() {
+        let (registry, speaker_id, ip) = one_speaker_registry();
         registry.register_watch(&speaker_id, "volume", Service::RenderingControl);
         registry.register_watch(&speaker_id, "mute", Service::RenderingControl);
-        registry.register_watch(&speaker_id, "playback_state", Service::AVTransport);
 
-        assert_eq!(watched.read().len(), 3);
+        registry.unregister_watch(&speaker_id, "volume");
 
-        // Unregister RenderingControl — should remove volume + mute, keep playback_state
-        registry.unregister_watches_for_service(ip, Service::RenderingControl);
-
-        let w = watched.read();
-        assert_eq!(w.len(), 1);
-        assert!(is_pair_watched(&w, &speaker_id, "playback_state"));
+        let w = registry.watched.read();
         assert!(!is_pair_watched(&w, &speaker_id, "volume"));
-        assert!(!is_pair_watched(&w, &speaker_id, "mute"));
+        assert!(is_pair_watched(&w, &speaker_id, "mute"));
+        drop(w);
+        assert!(registry.is_live(ip, Service::RenderingControl));
     }
 
+    /// Two guards on one pair: the first drop must not silence the second, and
+    /// an over-release must not wrap around and resurrect the watch.
     #[test]
-    fn test_state_watch_registry_unknown_ip_is_noop() {
-        let watched = Arc::new(RwLock::new(WatchCounts::new()));
-        let ip_to_speaker = Arc::new(RwLock::new(HashMap::new()));
-        let key_to_service = Arc::new(RwLock::new(HashMap::new()));
+    fn test_unregister_watch_counts_guards_per_pair() {
+        let (registry, speaker_id, ip) = one_speaker_registry();
+        registry.register_watch(&speaker_id, "volume", Service::RenderingControl);
+        registry.register_watch(&speaker_id, "volume", Service::RenderingControl);
 
-        let speaker_id = SpeakerId::new("RINCON_123");
+        registry.unregister_watch(&speaker_id, "volume");
+        assert!(is_pair_watched(
+            &registry.watched.read(),
+            &speaker_id,
+            "volume"
+        ));
 
-        let registry = StateWatchRegistry {
-            watched: Arc::clone(&watched),
-            ip_to_speaker,
-            key_to_service: Arc::clone(&key_to_service),
-            deliveries: Default::default(),
-        };
-
-        // Register a watch (simulating direct add to shared set)
-        retain_direct_watch(&watched, &speaker_id, "volume");
-        key_to_service
-            .write()
-            .insert("volume", Service::RenderingControl);
-
-        // Unregister for an unknown IP — should be a no-op
-        let unknown_ip: IpAddr = "10.0.0.1".parse().unwrap();
-        registry.unregister_watches_for_service(unknown_ip, Service::RenderingControl);
-
-        // Watch should still be there
-        assert_eq!(watched.read().len(), 1);
+        registry.unregister_watch(&speaker_id, "volume");
+        registry.unregister_watch(&speaker_id, "volume");
+        assert!(!is_pair_watched(
+            &registry.watched.read(),
+            &speaker_id,
+            "volume"
+        ));
+        assert!(!registry.is_live(ip, Service::RenderingControl));
     }
 
+    /// A guard's release leaves the pair's `direct` holds alone. The pair is
+    /// still watched, but no guard means no live subscription.
     #[test]
-    fn test_state_watch_registry_only_removes_matching_speaker() {
-        let watched = Arc::new(RwLock::new(WatchCounts::new()));
-        let ip_to_speaker = Arc::new(RwLock::new(HashMap::new()));
-        let key_to_service = Arc::new(RwLock::new(HashMap::new()));
+    fn test_unregister_watch_keeps_directly_held_watches() {
+        let (registry, speaker_id, ip) = one_speaker_registry();
+        registry.register_watch(&speaker_id, "volume", Service::RenderingControl);
+        retain_direct_watch(&registry.watched, &speaker_id, "volume");
 
-        let ip1: IpAddr = "192.168.1.100".parse().unwrap();
-        let ip2: IpAddr = "192.168.1.101".parse().unwrap();
-        let speaker1 = SpeakerId::new("RINCON_111");
-        let speaker2 = SpeakerId::new("RINCON_222");
+        registry.unregister_watch(&speaker_id, "volume");
 
-        ip_to_speaker.write().insert(ip1, speaker1.clone());
-        ip_to_speaker.write().insert(ip2, speaker2.clone());
-
-        let registry = StateWatchRegistry {
-            watched: Arc::clone(&watched),
-            ip_to_speaker,
-            key_to_service: Arc::clone(&key_to_service),
-            deliveries: Default::default(),
-        };
-
-        // Both speakers watch volume
-        registry.register_watch(&speaker1, "volume", Service::RenderingControl);
-        registry.register_watch(&speaker2, "volume", Service::RenderingControl);
-        assert_eq!(watched.read().len(), 2);
-
-        // Unregister only speaker1's IP
-        registry.unregister_watches_for_service(ip1, Service::RenderingControl);
-
-        let w = watched.read();
-        assert_eq!(w.len(), 1);
-        assert!(is_pair_watched(&w, &speaker2, "volume"));
-        assert!(!is_pair_watched(&w, &speaker1, "volume"));
+        assert!(is_pair_watched(
+            &registry.watched.read(),
+            &speaker_id,
+            "volume"
+        ));
+        assert!(!registry.is_live(ip, Service::RenderingControl));
     }
 
     // ========================================================================
@@ -2295,55 +2231,11 @@ mod tests {
         assert!(!manager.is_watched(&speaker_id, "volume"));
     }
 
-    /// A subscription teardown for one service must not take individually-held
-    /// watches with it.
-    ///
-    /// `unregister_watches_for_service` clears every key of a service at once.
-    /// Previously it removed the map entries outright, so a `direct` hold taken
-    /// by the polling-fallback / cache-only path — or by a second watcher of the
-    /// same property — was destroyed by an unrelated subscription expiring.
-    #[test]
-    fn test_service_unregister_keeps_directly_held_watches() {
-        let watched = Arc::new(RwLock::new(WatchCounts::new()));
-        let ip_to_speaker = Arc::new(RwLock::new(HashMap::new()));
-        let key_to_service = Arc::new(RwLock::new(HashMap::new()));
-
-        let ip: IpAddr = "192.168.1.100".parse().unwrap();
-        let speaker_id = SpeakerId::new("RINCON_123");
-        ip_to_speaker.write().insert(ip, speaker_id.clone());
-
-        let registry = StateWatchRegistry {
-            watched: Arc::clone(&watched),
-            ip_to_speaker,
-            key_to_service,
-            deliveries: Default::default(),
-        };
-
-        // A guard-based watch and a direct watch on the same property...
-        registry.register_watch(&speaker_id, "volume", Service::RenderingControl);
-        retain_direct_watch(&watched, &speaker_id, "volume");
-        // ...plus a direct hold on a sibling property of the same service.
-        registry.register_watch(&speaker_id, "mute", Service::RenderingControl);
-        retain_direct_watch(&watched, &speaker_id, "mute");
-
-        registry.unregister_watches_for_service(ip, Service::RenderingControl);
-
-        let w = watched.read();
-        assert!(
-            is_pair_watched(&w, &speaker_id, "volume"),
-            "the direct hold on volume must survive the subscription teardown"
-        );
-        assert!(
-            is_pair_watched(&w, &speaker_id, "mute"),
-            "the direct hold on mute must survive the subscription teardown"
-        );
-    }
-
     /// A torn-down subscription forgets its deliveries, so the next
     /// subscription to the same pair does not report a fallback it never had,
     /// and the speaker's own topology view no longer counts as arriving.
     #[test]
-    fn test_service_unregister_forgets_deliveries_for_that_subscription_only() {
+    fn test_subscription_ended_forgets_deliveries_for_that_subscription_only() {
         let ip: IpAddr = "192.168.1.100".parse().unwrap();
         let deliveries = Arc::new(RwLock::new(Deliveries::from([
             ((ip, Service::RenderingControl), Delivery::Poll),
@@ -2356,7 +2248,7 @@ mod tests {
             deliveries: Arc::clone(&deliveries),
         };
 
-        registry.unregister_watches_for_service(ip, Service::RenderingControl);
+        registry.subscription_ended(ip, Service::RenderingControl);
 
         let deliveries = deliveries.read();
         assert!(!deliveries.contains_key(&(ip, Service::RenderingControl)));

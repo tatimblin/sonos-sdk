@@ -660,9 +660,10 @@ impl<P: SonosProperty> PropertyHandle<P> {
 
     /// Check if this property is currently being watched
     ///
-    /// Returns `true` while *any* `WatchHandle` for this property is alive, or
-    /// during the grace period after the last handle was dropped. Watches are
-    /// reference-counted, so dropping one of several handles leaves this `true`.
+    /// Returns `true` while *any* `WatchHandle` for this property is alive.
+    /// Watches are reference-counted, so dropping one of several handles leaves
+    /// this `true`. Dropping the last one turns it `false` at once, even though
+    /// the UPnP subscription itself lingers for a 50ms grace period.
     ///
     /// # Example
     ///
@@ -670,8 +671,8 @@ impl<P: SonosProperty> PropertyHandle<P> {
     /// let handle = speaker.volume.watch()?;
     /// assert!(speaker.volume.is_watched());
     ///
-    /// drop(handle); // starts 50ms grace period
-    /// // is_watched() remains true during grace period
+    /// drop(handle); // the subscription's 50ms grace period starts
+    /// assert!(!speaker.volume.is_watched()); // but the property stops at once
     /// ```
     #[must_use = "returns whether the property is being watched"]
     pub fn is_watched(&self) -> bool {

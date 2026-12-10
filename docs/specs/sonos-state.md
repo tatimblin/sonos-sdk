@@ -235,10 +235,11 @@ first NOTIFY), and returns to events when one arrives, without telling anyone. T
 event's `EventSource` against its `(ip, service)` — `Delivery::Poll` for `PollingDetection`,
 `Delivery::Notify` for `UPnPNotification` — before any filtering, since a polled update nobody watches is still
 evidence of the fallback. It records only while the subscription is live
-(`is_subscription_live`: a `WatchGuard` still holds one of the service's properties on that
-speaker), checked under the `deliveries` write lock. `StateWatchRegistry::unregister_watches_for_service`
-releases those holds first and then removes the pair, so a later subscription starts as events, and
-an event already queued or routed when the subscription ended cannot put the pair back (it would
+(`is_live`: a `WatchGuard` still holds one of the service's properties on that
+speaker), checked under the `deliveries` write lock. Each guard releases its hold as it drops,
+and `StateWatchRegistry::subscription_ended` then removes the pair, so a later subscription
+starts as events, and an event already queued or routed when the subscription ended cannot put
+the pair back (it would
 otherwise keep a speaker's own topology view counting as live after it stopped). `is_polling(ip, service)` reads the mode; the
 SDK's `WatchHandle::mode()` is its consumer. `is_notified(ip, service)` is its opposite for a
 live pair (latest update by NOTIFY); `Speaker::set_play_mode` trusts `ValidPlayModes` only then. The topology flow (3.2) reads presence alone: an
@@ -270,8 +271,8 @@ event manager can add and remove watches without depending on `sonos-state`.
 must not depend on `sonos-state`. Keeping it a separate struct holding only the `Arc`-shared
 fields it needs keeps that dependency edge one-way and keeps the store, the worker handle and
 the fan-out out of reach of the event manager. `key_to_service` exists so
-`unregister_watches_for_service` (`src/state.rs:722`) can reverse a `Service` back into the
-property keys that belong to it when a subscription is finally torn down.
+`is_live` (`src/state.rs:942`) can reverse a `Service` back into the property keys that
+belong to it.
 
 #### `StateStore` (`src/state.rs:350`)
 
@@ -979,53 +980,43 @@ Watches are keyed `(SpeakerId, &'static str)` — per speaker *and* per property
 service — and each key maps to a `WatchHolds`, not to a bare presence bit:
 
 ```rust
-// src/state.rs:259
+// src/state.rs:287
 pub(crate) struct WatchHolds {
-    subscription: bool,   // any WatchGuard registered for this pair
+    subscription: usize,  // outstanding WatchGuards for this pair
     direct: usize,        // outstanding StateManager::register_watch holds
+    generation: u64,      // new whenever the pair is watched again
 }
-// src/state.rs:273
+// src/state.rs:313
 pub(crate) type WatchCounts = HashMap<(SpeakerId, &'static str), WatchHolds>;
 ```
 
-A pair is watched while the map contains it, and the entry is removed only when the flag is
-clear *and* the count is zero. Registration comes either from `register_watch()` or through
-`StateWatchRegistry` when a `WatchGuard` is acquired; release happens on `unregister_watch()`
-or, when a subscription is finally torn down after its grace period, on
-`unregister_watches_for_service()`, which uses `key_to_service` to find every key belonging to
-that service. `is_pair_watched()` (`src/state.rs:337`) is the single read used by every
-emission gate; `retain_direct_watch` (`:289`) and `release_direct_watch` (`:305`) are its
-counting counterparts, with `saturating_sub` on release.
+A pair is watched while the map contains it, and the entry is removed when both counts are
+zero. A `direct` hold is taken by `register_watch()` and released by `unregister_watch()`. A
+`subscription` hold is taken through `StateWatchRegistry::register_watch` when a `WatchGuard`
+is acquired, and released through `StateWatchRegistry::unregister_watch` when that guard drops.
+`is_pair_watched()` (`src/state.rs:391`) is the single read used by every emission gate;
+`retain_direct_watch` (`:329`) and `release_direct_watch` (`:345`) are its counting
+counterparts, with `saturating_sub` on release (the subscription pair does the same).
 
 **Why a watch is a hold, not a flag.** Several independent watchers can hold the same pair at
 once: two widgets on one property, an SDK `WatchHandle` alongside a direct `register_watch()`, or
 a handle being reacquired while the previous one has not yet dropped. With a presence-only
 `HashSet` the first release would remove the only entry, so a surviving watcher would go silent
 while still holding its `WatchHandle` — `is_watched()` would answer `false` and `system.iter()`
-would stop reporting the property. Teardown is also *wholesale*:
-`unregister_watches_for_service` covers every key belonging to the service, so releasing a
-`Volume` handle would additionally unregister `Mute`, `Bass`, `Treble` and `Loudness`, which all
-share `RenderingControl`. Refcounting is what keeps one handle's release from silencing its
-siblings.
+would stop reporting the property.
 
-**Why two fields instead of one counter.** The two kinds of hold are released by different
-events on different schedules, and no single integer models both:
+**Why a guard releases its own pair.** The `(ip, service)` subscription outlives any one guard
+whenever another holds it: a sibling property on the same service, a `CoordinatorWatch`'s
+private `coordinator_watch_*` keys, or the 50 ms grace period. Holds used to be cleared only
+when the subscription was torn down, so a dropped `Volume` handle kept emitting for as long as
+a `Mute` watch on the same speaker lived. `WatchGuard::drop` now calls
+`WatchRegistry::unregister_watch` for its own pair, so the pair falls silent at once and the
+subscription's lifetime is `sonos-events`' business alone.
 
-- `direct` holds are taken and released one at a time — `register_watch()` /
-  `unregister_watch()`, normally from the SDK's `CacheOnlyGuard::drop`. These are the ones that
-  need counting, so that *n* watchers survive *n-1* drops.
-- `subscription` covers every `WatchGuard`, and is only ever cleared in *bulk*.
-  `WatchGuard::drop` does not touch this map at all; it decrements
-  `sonos-events`' per-`(ip, service)` ref count, and
-  `unregister_watches_for_service()` fires later, once *that* count has reached zero — at which
-  point every contributing guard is provably gone. A counter incremented per guard but cleared
-  only in bulk would either leak (decrement-by-one leaves a residue, and a watch nobody holds
-  emits forever) or over-release (clearing to zero while sibling guards are still alive). A
-  boolean states exactly what is knowable.
-
-Keeping them separate is what fixes the sibling bug: a subscription teardown clears only its
-own flag and leaves individually-held `direct` watches — possibly on entirely different
-properties — untouched.
+**Why two fields instead of one counter.** Both count holds one at a time, but only a
+`subscription` hold means a guard keeps a subscription delivering for that speaker, which is
+what `is_live` asks. A `direct` hold (cache-only or polling-fallback watches, a
+`CoordinatorWatch`'s hold on its own speaker) watches the pair without one.
 
 #### Trade-offs
 
@@ -1641,7 +1632,7 @@ fallback).
 |----------|-------------|---------|---------|
 | Worker thread | First `start_events()` | When the event manager's receiver ends | One per `StateManager` |
 | `PropertyBag` entry | First `set` for that speaker | With the speaker | One per `(entity, property type)` |
-| `watched` hold | `register_watch` (counted) / `WatchGuard` acquisition (flag) | `unregister_watch` releases one count; `unregister_watches_for_service` clears the flag after the grace period. Entry removed at zero holds | Shared across `StateManager` clones |
+| `watched` hold | `register_watch` (`direct`) / `WatchGuard` acquisition (`subscription`), both counted | `unregister_watch` releases one `direct` hold; a `WatchGuard`'s drop releases its `subscription` hold at once, whatever the subscription's grace period. Entry removed at zero holds | Shared across `StateManager` clones |
 | UPnP subscription | Delegated | Delegated | `sonos-events` |
 
 `StateManager` has no `Drop` impl. Shutdown is by closure: dropping the last clone drops the
@@ -1768,7 +1759,6 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| Watch holds are split across two crates: `WatchHolds.subscription` is a flag here because the real per-guard count lives in `sonos-events`' `sublease` pool, keyed `(ip, service)` rather than `(speaker, key)` | `src/state.rs` (`WatchHolds`), `sonos-events/src/manager.rs` | Low | Have `WatchGuard::drop` release its own `(speaker, key)` hold directly, so one counter covers both kinds and the flag can go |
 | Write lock retaken per change inside one event | `src/event_worker.rs:460` | Low | Batch under one lock if profiling shows it matters |
 | Panic containment is a net, not a fix | `src/event_worker.rs:92` | Low | Any `error!` from it marks a real bug to be fixed at its source |
 

@@ -368,8 +368,9 @@ constraint — and the type is not `Clone`, because each handle is exactly one h
 **Invariants**:
 - While the handle lives, `value()` reports the property's current value, including after a
   regrouping the handle knew nothing about
-- Dropping the handle releases exactly one hold; the subscription survives if any other holder
-  remains, and otherwise enters a 50 ms grace period
+- Dropping the handle releases exactly one hold. The property stops emitting at once unless
+  another handle watches it, even if other properties keep the subscription open; the
+  subscription survives if any other holder remains, and otherwise enters a 50 ms grace period
 
 #### `WatchMode` (`src/property/handles.rs`)
 
@@ -864,7 +865,7 @@ pub fn value(&self) -> Option<P> { (self.read)() }
 
 | Variant | When | What drop does |
 |---------|------|----------------|
-| `Guard(WatchGuard)` | Event manager present, property of a speaker-owned service (or a group handle's property) | Releases one `(ip, service)` ref count; a 50 ms grace period starts at zero |
+| `Guard(WatchGuard)` | Event manager present, property of a speaker-owned service (or a group handle's property) | Stops the pair emitting at once if no other watcher holds it, then releases one `(ip, service)` ref count; a 50 ms grace period starts at zero |
 | `CacheOnly(CacheOnlyGuard)` | No event manager, or the subscription could not be acquired | Releases one hold on `(speaker_id, property_key)` in the watched set |
 | `Coordinator(Arc<CoordinatorWatch>)` | Event manager present, property of a `PerCoordinator` service | Releases the speaker's own watched-set entry and the lease on whichever coordinator's subscription the watch holds *now* (it follows regroups) |
 

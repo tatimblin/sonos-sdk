@@ -33,14 +33,16 @@ const GRACE_PERIOD: Duration = Duration::from_millis(50);
 ///
 /// # Implementor contract
 ///
-/// [`unregister_watches_for_service`](WatchRegistry::unregister_watches_for_service)
+/// [`subscription_ended`](WatchRegistry::subscription_ended)
 /// runs **inside the subscription pool's lock**, on the event worker's thread,
 /// as part of tearing a subscription down. That is what orders it against a
 /// concurrent `acquire_watch` (see [`SonosEventManager::acquire_watch`]).
 /// The one exception is the pool's final teardown: once the manager and every
 /// [`WatchGuard`] are gone, it runs without the lock (nothing is left to race
 /// it) on whichever thread dropped the last of them.
-/// Implementations must therefore be:
+/// [`unregister_watch`](WatchRegistry::unregister_watch) runs on whichever
+/// thread drops a [`WatchGuard`], outside the pool's lock.
+/// Implementations of both must therefore be:
 ///
 /// - short and non-blocking: no network or disk I/O, no sleeping, no waiting
 ///   on another thread;
@@ -53,12 +55,20 @@ const GRACE_PERIOD: Duration = Duration::from_millis(50);
 /// teardown. A **hang** blocks every later subscribe and teardown, and the
 /// event worker with them.
 pub trait WatchRegistry: Send + Sync + 'static {
-    /// Register a property as watched (called during acquire_watch)
+    /// Register a property as watched (called during acquire_watch). Each
+    /// call is one hold, balanced by one [`unregister_watch`](Self::unregister_watch).
     fn register_watch(&self, speaker_id: &SpeakerId, key: &'static str, service: Service);
 
-    /// Unregister all watched properties for a given service on a device.
-    /// Called when the grace period expires and the subscription is actually torn down.
-    fn unregister_watches_for_service(&self, ip: IpAddr, service: Service);
+    /// Release the hold one [`WatchGuard`] took on `(speaker_id, key)`.
+    ///
+    /// Called as the guard drops, at once: the pair stops being watched when
+    /// its own last guard goes, even while other guards keep the `(ip,
+    /// service)` subscription open, or the grace period keeps it alive.
+    fn unregister_watch(&self, speaker_id: &SpeakerId, key: &'static str);
+
+    /// The `(ip, service)` subscription was torn down: the grace period after
+    /// its last guard expired. Every guard on it has already been unregistered.
+    fn subscription_ended(&self, ip: IpAddr, service: Service);
 }
 
 // ============================================================================
@@ -87,15 +97,15 @@ impl Transport for SonosTransport {
             .map_err(|_| EventManagerError::WorkerDisconnected)
     }
 
-    /// Unsubscribe, then clear the watched set for the service.
+    /// Unsubscribe, then tell the registry the subscription has ended.
     ///
     /// Both happen here, under the pool's lock, rather than after it, because
     /// `acquire_watch` registers only once its `lease` has returned. A lease
-    /// racing this teardown therefore waits for the unregister to finish and
-    /// registers on top of it, instead of landing in between and being wiped.
+    /// racing this teardown therefore waits for the registry to hear of the
+    /// end and registers after it, never before.
     fn unsubscribe(&self, &(ip, service): &Self::Key) -> Result<()> {
         let sent = self.command_tx.send(Command::Unsubscribe { ip, service });
-        self.registry.unregister_watches_for_service(ip, service);
+        self.registry.subscription_ended(ip, service);
         sent.map_err(|_| EventManagerError::WorkerDisconnected)
     }
 }
@@ -109,8 +119,8 @@ fn log_teardown_error(e: TeardownError<(IpAddr, Service), EventManagerError>) {
         None => tracing::error!(
             %ip,
             ?service,
-            "teardown panicked (WatchRegistry::unregister_watches_for_service?); \
-             the watched set may be stale for that service"
+            "teardown panicked (WatchRegistry::subscription_ended?); \
+             the registry may be stale for that service"
         ),
     }
 }
@@ -119,28 +129,41 @@ fn log_teardown_error(e: TeardownError<(IpAddr, Service), EventManagerError>) {
 // WatchGuard
 // ============================================================================
 
-/// RAII guard holding one subscription ref count.
+/// RAII guard holding one subscription ref count and one watch of its
+/// `(speaker_id, key)` pair.
 ///
-/// Each guard represents exactly one reference. When dropped, the ref count is
-/// decremented. If it reaches zero, a 50ms grace period starts — if no new
-/// `watch()` arrives, the UPnP subscription is torn down.
+/// Each guard represents exactly one reference. When dropped, it unregisters
+/// its pair at once, then decrements the ref count. If that reaches zero, a
+/// 50ms grace period starts — if no new `watch()` arrives, the UPnP
+/// subscription is torn down.
 ///
 /// Not `Clone`, not `Copy`. Each guard is one hold. The guard also keeps the
 /// worker's command channel open, so the worker outlives the manager for as
 /// long as any guard does.
-#[derive(Debug)]
 #[must_use = "dropping the guard immediately starts the grace period"]
 pub struct WatchGuard {
     lease: Option<Lease<SonosTransport>>,
+    pair: (SpeakerId, &'static str),
+    registry: Arc<dyn WatchRegistry>,
     clock: Arc<Clock>,
     commands: tokio_mpsc::UnboundedSender<Command>,
 }
 
+impl std::fmt::Debug for WatchGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WatchGuard")
+            .field("lease", &self.lease)
+            .field("pair", &self.pair)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Drop for WatchGuard {
-    /// Release the lease, on a clock brought up to date first so its grace period
-    /// counts from now, then wake the worker: it may be sleeping towards a later
-    /// teardown, or none.
+    /// Unregister the pair, then release the lease, on a clock brought up to
+    /// date first so its grace period counts from now, then wake the worker:
+    /// it may be sleeping towards a later teardown, or none.
     fn drop(&mut self) {
+        self.registry.unregister_watch(&self.pair.0, self.pair.1);
         self.clock.sync();
         drop(self.lease.take());
         let _ = self.commands.send(Command::Nudge);
@@ -235,10 +258,10 @@ impl SonosEventManager {
     /// grace period. Then registers the `(speaker_id, key)` pair in the
     /// [`WatchRegistry`] so that change events are forwarded for it.
     ///
-    /// The order is load-bearing: a teardown unregisters the whole service
-    /// under the pool's lock (see `SonosTransport`), and `lease` takes that
-    /// lock, so registering *after* it means this registration can never be
-    /// wiped by a teardown already in flight.
+    /// The order is load-bearing: a teardown reports the end of the
+    /// subscription under the pool's lock (see `SonosTransport`), and `lease`
+    /// takes that lock, so registering *after* it means the registry never
+    /// hears of the end after this registration.
     ///
     /// # Errors
     ///
@@ -256,6 +279,8 @@ impl SonosEventManager {
             .register_watch(speaker_id, property_key, service);
         Ok(WatchGuard {
             lease: Some(lease),
+            pair: (speaker_id.clone(), property_key),
+            registry: Arc::clone(&self.registry),
             clock: Arc::clone(&self.clock),
             commands: self.commands.clone(),
         })
@@ -331,12 +356,15 @@ mod tests {
         fn register_watch(&self, _: &SpeakerId, _: &'static str, _: Service) {
             self.events.lock().unwrap().push("register");
         }
-        fn unregister_watches_for_service(&self, _: IpAddr, _: Service) {
-            self.events.lock().unwrap().push("unregister");
+        fn unregister_watch(&self, _: &SpeakerId, _: &'static str) {
+            self.events.lock().unwrap().push("release");
+        }
+        fn subscription_ended(&self, _: IpAddr, _: Service) {
+            self.events.lock().unwrap().push("end");
         }
     }
 
-    /// An `OrderingRegistry` whose `unregister` reports that it has started,
+    /// An `OrderingRegistry` whose `subscription_ended` reports that it has started,
     /// then parks until the test releases it: a teardown held open on demand.
     /// Parks only the first time, so later teardowns (pool drop) run freely.
     struct ParkingRegistry {
@@ -346,7 +374,7 @@ mod tests {
     }
 
     impl ParkingRegistry {
-        /// The registry, a receiver that fires when `unregister` is entered,
+        /// The registry, a receiver that fires when `subscription_ended` is entered,
         /// and a sender that lets it finish.
         fn new() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
             let (entered_tx, entered_rx) = mpsc::channel();
@@ -364,18 +392,21 @@ mod tests {
         fn register_watch(&self, id: &SpeakerId, key: &'static str, service: Service) {
             self.log.register_watch(id, key, service);
         }
-        fn unregister_watches_for_service(&self, ip: IpAddr, service: Service) {
+        fn unregister_watch(&self, id: &SpeakerId, key: &'static str) {
+            self.log.unregister_watch(id, key);
+        }
+        fn subscription_ended(&self, ip: IpAddr, service: Service) {
             let _ = self.entered.lock().unwrap().send(());
             let release = self.release.lock().unwrap().take();
             if let Some(release) = release {
                 let _ = release.recv_timeout(PATIENCE);
             }
-            self.log.unregister_watches_for_service(ip, service);
+            self.log.subscription_ended(ip, service);
         }
     }
 
     /// Arm a teardown for one RenderingControl watch and start expiring it on
-    /// another thread; returns once that thread is parked inside `unregister`.
+    /// another thread; returns once that thread is parked inside `subscription_ended`.
     fn park_a_teardown(
         manager: &SonosEventManager,
         timer: ManualTimer,
@@ -390,8 +421,9 @@ mod tests {
         expiry
     }
 
-    /// Two watches on one service share one subscription; the teardown waits
-    /// out the grace period and then both unsubscribes and unregisters.
+    /// Two watches on one service share one subscription. Each guard releases
+    /// its own pair as it drops; the teardown waits out the grace period and
+    /// then both unsubscribes and reports the end.
     #[test]
     fn test_shared_subscription_torn_down_after_grace() {
         let registry = Arc::new(OrderingRegistry::default());
@@ -400,25 +432,32 @@ mod tests {
         let volume = watch(&manager, "volume", Service::RenderingControl);
         let mute = watch(&manager, "mute", Service::RenderingControl);
         drop(volume);
+        assert_eq!(registry.events(), ["register", "register", "release"]);
         drop(mute);
 
         timer.advance(GRACE_PERIOD / 2);
         assert_eq!(sent(&mut rx), ["sub RenderingControl"]);
-        assert_eq!(registry.events(), ["register", "register"]);
+        assert_eq!(
+            registry.events(),
+            ["register", "register", "release", "release"]
+        );
 
         timer.advance(GRACE_PERIOD);
         assert_eq!(sent(&mut rx), ["unsub RenderingControl"]);
-        assert_eq!(registry.events(), ["register", "register", "unregister"]);
+        assert_eq!(
+            registry.events(),
+            ["register", "register", "release", "release", "end"]
+        );
     }
 
     /// The acceptance gate: a re-acquire racing an expiry must end up
     /// subscribed *and registered*.
     ///
-    /// The teardown is parked inside `unregister` while the re-acquire starts.
-    /// Its `lease` blocks on the pool's lock until the teardown has finished,
-    /// then subscribes afresh and registers last, whatever the scheduling.
-    /// Registering before the lease lets it land during the sleep, where the
-    /// teardown then wipes it.
+    /// The teardown is parked inside `subscription_ended` while the re-acquire
+    /// starts. Its `lease` blocks on the pool's lock until the teardown has
+    /// finished, then subscribes afresh and registers last, whatever the
+    /// scheduling. Registering before the lease lets it land during the sleep,
+    /// so the registry hears the old subscription end after the new watch began.
     #[test]
     fn test_expiry_racing_reacquire_keeps_the_watch_registered() {
         let (registry, entered, release) = ParkingRegistry::new();
@@ -437,7 +476,7 @@ mod tests {
         let reacquired = reacquire.join().unwrap();
         assert_eq!(
             registry.log.events(),
-            ["register", "unregister", "register"]
+            ["register", "release", "end", "register"]
         );
         assert_eq!(
             sent(&mut rx),
@@ -464,7 +503,7 @@ mod tests {
 
         release.send(()).unwrap();
         assert!(expiry.join().is_ok(), "the teardown thread must not panic");
-        assert_eq!(registry.log.events(), ["register", "unregister"]);
+        assert_eq!(registry.log.events(), ["register", "release", "end"]);
         assert_eq!(
             sent(&mut rx),
             ["sub RenderingControl", "unsub RenderingControl"]
@@ -493,10 +532,10 @@ mod tests {
             ),
             "the channel must close once the last teardown is queued"
         );
-        assert_eq!(registry.events(), ["register", "unregister"]);
+        assert_eq!(registry.events(), ["register", "release", "end"]);
     }
 
-    /// A registry whose first unregister panics. The backtrace is expected.
+    /// A registry whose first `subscription_ended` panics. The backtrace is expected.
     #[derive(Default)]
     struct PanickingRegistry {
         calls: AtomicUsize,
@@ -504,7 +543,8 @@ mod tests {
 
     impl WatchRegistry for PanickingRegistry {
         fn register_watch(&self, _: &SpeakerId, _: &'static str, _: Service) {}
-        fn unregister_watches_for_service(&self, ip: IpAddr, service: Service) {
+        fn unregister_watch(&self, _: &SpeakerId, _: &'static str) {}
+        fn subscription_ended(&self, ip: IpAddr, service: Service) {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 panic!("registry panic on {ip}:{service:?} (expected by this test)");
             }
@@ -570,13 +610,13 @@ mod tests {
             .unwrap();
         drop(guard);
         let deadline = std::time::Instant::now() + PATIENCE;
-        while registry.events().len() < 2 && std::time::Instant::now() < deadline {
+        while registry.events().len() < 3 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(registry.events(), ["register", "unregister"]);
+        assert_eq!(registry.events(), ["register", "release", "end"]);
 
-        // Hold the port lock until the worker has exited: the registry sees the
-        // unregister when the grace period ends, before the registration's task has
+        // Hold the port lock until the worker has exited: the registry hears of
+        // the end when the grace period ends, before the registration's task has
         // necessarily sent its SUBSCRIBE, which would otherwise reach the next
         // test's fake speaker. The receiver disconnects once the worker has closed
         // its registrations and shut down.
@@ -764,8 +804,11 @@ mod tests {
         fn register_watch(&self, _: &SpeakerId, _: &'static str, _: Service) {
             self.record("register");
         }
-        fn unregister_watches_for_service(&self, _: IpAddr, _: Service) {
-            self.record("unregister");
+        fn unregister_watch(&self, _: &SpeakerId, _: &'static str) {
+            self.record("release");
+        }
+        fn subscription_ended(&self, _: IpAddr, _: Service) {
+            self.record("end");
         }
     }
 
@@ -777,12 +820,12 @@ mod tests {
                 .unwrap()
                 .push((call, thread, std::time::Instant::now()));
         }
-        fn unregistered(&self) -> Option<(Option<String>, std::time::Instant)> {
+        fn ended(&self) -> Option<(Option<String>, std::time::Instant)> {
             self.calls
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|(call, ..)| *call == "unregister")
+                .find(|(call, ..)| *call == "end")
                 .map(|(_, thread, at)| (thread.clone(), *at))
         }
     }
@@ -817,11 +860,8 @@ mod tests {
         let released = std::time::Instant::now();
         drop(guard);
 
-        assert!(
-            eventually(|| registry.unregistered().is_some()),
-            "never torn down"
-        );
-        let (thread, at) = registry.unregistered().unwrap();
+        assert!(eventually(|| registry.ended().is_some()), "never torn down");
+        let (thread, at) = registry.ended().unwrap();
         assert_eq!(thread.as_deref(), Some(WORKER_THREAD));
         let after = at - released;
         assert!(
@@ -890,7 +930,7 @@ mod tests {
             .iter()
             .any(|r| r.starts_with("POST"))));
         drop(guard);
-        assert!(eventually(|| registry.events().contains(&"unregister")));
+        assert!(eventually(|| registry.events().contains(&"end")));
 
         std::thread::sleep(Duration::from_millis(300)); // anything in flight lands
         let settled = speaker.requests().len();

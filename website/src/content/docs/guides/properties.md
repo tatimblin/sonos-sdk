@@ -157,7 +157,7 @@ so acquire every handle you care about before entering the loop.
 
 `watch()` does not wait for a value. It returns immediately, and `value()` (like `get()`) is `None` until the speaker's first update arrives, typically around 100 ms later. Use `watch_or_fetch()` below when you need a value straight away.
 
-Hold the handle for as long as you want updates. The subscription starts on the first `watch()` and is torn down 50ms after the last handle drops, so a handle that genuinely must be dropped and reacquired does not churn the subscription.
+Hold the handle for as long as you want updates. The subscription starts on the first `watch()` and is torn down 50ms after the last handle drops, so a handle that genuinely must be dropped and reacquired does not churn the subscription. The property itself stops appearing in `iter()` as soon as its last handle drops, even while handles for other properties of the same speaker keep the subscription open.
 
 **Use when:**
 - Building a live dashboard or TUI
