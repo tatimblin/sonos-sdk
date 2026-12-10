@@ -23,7 +23,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 
 **Footnotes:**
 
-1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as is AVTransport's `ValidPlayModes`
+1. `GroupVolume` and `GroupMute` implement `GroupFetchable`; `GroupVolumeChangeable` is event-only and has no fetch path, as are AVTransport's `ValidPlayModes` and `NextTrack`
 2. `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` on Speaker; `Topology` is system-level with no SDK handle. Other `ZoneGroupMember` attributes are parsed and not yet exposed
 3. GroupManagement is action-only (`AddMember`, `RemoveMember`, `ReportTrackBufferingResult`, `SetSourceAreaIds` — no Get operations); poller returns stable empty state so polling never emits spurious change events
 4. The GroupManagement UPnP operations are unexposed in the SDK. The ergonomic group-lifecycle API is implemented over AVTransport instead: `Group::add_speaker` (`x-rincon:` via `SetAVTransportURI`), `Group::remove_speaker` and `Group::dissolve` (`BecomeCoordinatorOfStandaloneGroup`) in `sonos-sdk/src/group.rs`
@@ -87,6 +87,7 @@ Services that are started but have gaps across layers.
 - [x] AVTransport events: `transport_actions` from `CurrentTransportActions` (evented; polled with `GetCurrentTransportActions`)
 - [x] AVTransport events: `valid_play_modes` from `CurrentValidPlayModes` (event-only: no action returns it). While watched and delivered by NOTIFY, `set_play_mode` refuses a mode it leaves out instead of the Spotify Connect silent no-op
 - [x] AVTransport events: `media_source` from `AVTransportURI` and `AVTransportURIMetaData` (evented; polled with `GetMediaInfo`): what the group plays from (queue, TV, line-in, Spotify Connect...) and the source's name
+- [x] AVTransport events: `next_track` from `NextTrackURI` and `NextTrackMetaData` (event-only: no action returns them; `GetMediaInfo`'s `NextURI` is `NextAVTransportURI`). The poll no longer copies `NextURI` into `next_track_uri`
 
 ### Tier 3: Reliability Under Firewall
 

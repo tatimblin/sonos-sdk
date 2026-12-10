@@ -67,6 +67,7 @@
 //! - `transport_actions` - Which transport actions (play, pause, next...) the source allows
 //! - `valid_play_modes` - Which play modes (shuffle, repeat, crossfade) the source allows
 //! - `media_source` - What the group plays from (queue, TV, line-in, Spotify Connect...) and its name
+//! - `next_track` - The track that plays after the current one (event-only, no fetch)
 //! - `group_membership` - Group id and whether this speaker coordinates it
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //! - `room_name` - Room name, following a rename in the Sonos app
@@ -132,9 +133,9 @@ pub mod sonos_discovery {
 pub use sonos_state::{
     AudioDelay, Balance, Bass, Battery, ChangeEvent, ChangeIterator, ChangeSource, ChargingState,
     CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, Loudness, MediaSource, MusicSurroundLevel, Mute, NightMode, OutputFixed,
-    PlaybackSource, PlaybackState, PropertyChange, RawVariable, RoomName, SatelliteRole,
-    SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,
+    HeightChannelLevel, Loudness, MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    OutputFixed, PlaybackSource, PlaybackState, PropertyChange, RawVariable, RoomName,
+    SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, SubEnabled, SubLevel,
     SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
     WriteOutcome, WriteStamp,
 };

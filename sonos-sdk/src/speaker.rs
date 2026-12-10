@@ -77,9 +77,9 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
     CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, HeightChannelLevelHandle,
-    LoudnessHandle, MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NightModeHandle,
-    OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
-    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
+    LoudnessHandle, MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle,
+    NightModeHandle, OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle,
+    PropertyHandle, RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
     SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
     SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
     ValidPlayModesHandle, VolumeHandle,
@@ -237,6 +237,12 @@ pub struct Speaker {
     /// radio station. Owned by the group coordinator; a member reads the
     /// coordinator's copy
     pub media_source: MediaSourceHandle,
+    /// The track that plays after the current one ("up next"): title,
+    /// artist, album, art and URI, or [`is_empty`](crate::NextTrack::is_empty)
+    /// when the source has none (Spotify Connect, the last queue track). Owned
+    /// by the group coordinator. No action returns it, so it has no `fetch()`:
+    /// `watch()` it and the subscription's first NOTIFY fills it
+    pub next_track: NextTrackHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -308,6 +314,7 @@ impl Speaker {
             transport_actions: PropertyHandle::new(Arc::clone(&context)),
             valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
             media_source: PropertyHandle::new(Arc::clone(&context)),
+            next_track: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),

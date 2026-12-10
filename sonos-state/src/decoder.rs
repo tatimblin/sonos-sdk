@@ -19,9 +19,9 @@ use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, Speake
 use crate::property::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource,
-    MusicSurroundLevel, Mute, NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName,
-    SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode, PlaybackState, Position,
+    RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -113,6 +113,7 @@ pub enum PropertyChange {
     TransportActions(TransportActions),
     ValidPlayModes(ValidPlayModes),
     MediaSource(MediaSource),
+    NextTrack(NextTrack),
     GroupMembership(GroupMembership),
     Battery(Battery),
     RoomName(RoomName),
@@ -168,6 +169,7 @@ impl PropertyChange {
             PropertyChange::TransportActions(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::ValidPlayModes(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::MediaSource(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::NextTrack(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
@@ -244,6 +246,7 @@ impl PropertyChange {
             PropertyChange::TransportActions(_) => TransportActions::KEY,
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::KEY,
             PropertyChange::MediaSource(_) => MediaSource::KEY,
+            PropertyChange::NextTrack(_) => NextTrack::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
@@ -285,6 +288,7 @@ impl PropertyChange {
             PropertyChange::TransportActions(_) => TransportActions::SCOPE,
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::SCOPE,
             PropertyChange::MediaSource(_) => MediaSource::SCOPE,
+            PropertyChange::NextTrack(_) => NextTrack::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
@@ -326,6 +330,7 @@ impl PropertyChange {
             PropertyChange::TransportActions(_) => TransportActions::SERVICE,
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::SERVICE,
             PropertyChange::MediaSource(_) => MediaSource::SERVICE,
+            PropertyChange::NextTrack(_) => NextTrack::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
@@ -580,6 +585,15 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
     if let Some(uri) = &event.av_transport_uri {
         let metadata = event.av_transport_uri_metadata.as_deref().unwrap_or("");
         changes.push(PropertyChange::MediaSource(MediaSource::from_upnp(
+            uri, metadata,
+        )));
+    }
+
+    // NextTrack: every NOTIFY carries it. An empty URI is a value: there is no
+    // next track.
+    if let Some(uri) = &event.next_track_uri {
+        let metadata = event.next_track_metadata.as_deref().unwrap_or("");
+        changes.push(PropertyChange::NextTrack(NextTrack::from_upnp(
             uri, metadata,
         )));
     }
@@ -1391,6 +1405,45 @@ mod tests {
                     if source.source() == Some(PlaybackSource::VirtualLineIn)
                         && source.title.as_deref() == Some("Spotify")
             ),
+            "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_next_track() {
+        // Shaped like Bedroom's first NOTIFY while it played the queue.
+        let mut event = AVTransportState::default();
+        event.next_track_uri = Some("x-sonos-spotify:spotify%3atrack%3a1oEq?sid=12".into());
+        event.next_track_metadata = Some(
+            "<DIDL-Lite><item id=\"-1\"><upnp:albumArtURI>/getaa?s=1</upnp:albumArtURI>\
+             <dc:title>Silver Lining</dc:title><dc:creator>Henriette Martin</dc:creator>\
+             <upnp:album>Rain</upnp:album></item></DIDL-Lite>"
+                .into(),
+        );
+
+        let changes = decode_av_transport(&event);
+        let expected = NextTrack::new()
+            .with_title("Silver Lining")
+            .with_artist("Henriette Martin")
+            .with_album("Rain")
+            .with_album_art_uri("/getaa?s=1")
+            .with_uri("x-sonos-spotify:spotify%3atrack%3a1oEq?sid=12");
+        assert!(
+            matches!(changes.as_slice(), [PropertyChange::NextTrack(next)] if *next == expected),
+            "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_no_next_track() {
+        // Spotify Connect, a group member and the last queue track send both empty.
+        let mut event = AVTransportState::default();
+        event.next_track_uri = Some(String::new());
+        event.next_track_metadata = Some(String::new());
+
+        let changes = decode_av_transport(&event);
+        assert!(
+            matches!(changes.as_slice(), [PropertyChange::NextTrack(next)] if next.is_empty() && next.uri.is_none()),
             "got {changes:?}"
         );
     }

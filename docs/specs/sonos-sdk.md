@@ -221,6 +221,7 @@ pub struct Speaker {
     pub transport_actions: TransportActionsHandle, // coordinator's; replaces get_current_transport_actions()
     pub valid_play_modes: ValidPlayModesHandle, // coordinator's; event-only, no fetch()
     pub media_source: MediaSourceHandle,      // coordinator's transport URI and source name
+    pub next_track: NextTrackHandle,          // coordinator's "up next"; event-only, no fetch()
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -306,7 +307,7 @@ express. `set()` writes the channel with the higher target first, so moving from
 to the other never passes through `0`/`0` (a silent speaker), even if the second call fails. It is not in the refresh table, so it has no `watch_or_fetch()`;
 the first RenderingControl NOTIFY after `watch()` carries it.
 
-`GroupVolumeChangeable` and `ValidPlayModes` have no `fetch()` at all (explained at
+`GroupVolumeChangeable`, `ValidPlayModes` and `NextTrack` have no `fetch()` at all (explained at
 `src/property/handles.rs`): no action returns them, so the value only ever arrives on an event.
 
 `Speaker::set_play_mode` checks `valid_play_modes` first, but only when the value can be
@@ -1106,7 +1107,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
+| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource`, `NextTrack` | Transport state, track metadata, the next track, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |

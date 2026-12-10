@@ -779,6 +779,9 @@ pub struct AVTransportEvent {
 // - av_transport_uri(), av_transport_uri_metadata(): the transport URI ("x-rincon-queue:...",
 //   "" when nothing is loaded) and its DIDL-Lite, sent together only when the source changes;
 //   `poll` reads them from GetMediaInfo (CurrentURI, CurrentURIMetaData)
+// - next_track_uri(), next_track_metadata(): the next track's URI and DIDL-Lite ("" when
+//   there is none), in every NOTIFY. Event-only: GetMediaInfo's NextURI is
+//   NextAVTransportURI, so `poll` leaves them None
 ```
 
 **Memory considerations**: Events contain String fields for flexibility. For high-frequency event processing, consider reusing allocations.

@@ -73,10 +73,15 @@ pub struct AVTransportState {
     /// Current crossfade mode (`"0"` off, `"1"` on)
     pub crossfade_mode: Option<String>,
 
-    /// Next track URI
+    /// URI of the track that plays after the current one (`NextTrackURI`);
+    /// `""` when there is none, as on Spotify Connect, a group member or the
+    /// last queue track. Every NOTIFY carries it. No action returns it
+    /// (`GetMediaInfo`'s `NextURI` is `NextAVTransportURI`, a different
+    /// variable), so a poll leaves it `None`.
     pub next_track_uri: Option<String>,
 
-    /// Next track metadata
+    /// The next track's DIDL-Lite metadata (`NextTrackMetaData`); `""` when
+    /// there is no next track. Event-only, like `next_track_uri`.
     pub next_track_metadata: Option<String>,
 
     /// Queue size/length
@@ -163,8 +168,8 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
         crossfade_mode: crossfade.map(|c| c.crossfade_mode),
         av_transport_uri: media.as_ref().map(|m| m.current_uri.clone()),
         av_transport_uri_metadata: media.as_ref().map(|m| m.current_uri_meta_data.clone()),
-        next_track_uri: media.as_ref().map(|m| m.next_uri.clone()),
-        next_track_metadata: media.as_ref().map(|m| m.next_uri_meta_data.clone()),
+        next_track_uri: None,
+        next_track_metadata: None,
         queue_length: media.map(|m| m.nr_tracks),
         sleep_timer_generation: sleep_timer.map(|t| t.current_sleep_timer_generation),
         current_transport_actions: actions.map(|a| a.actions),
