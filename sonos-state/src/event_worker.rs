@@ -24,7 +24,7 @@ use crate::model::SpeakerId;
 use crate::property::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
     PlaybackState, Playlists, Position, Property, Queue, QueuePosition, Scope, SleepTimer,
-    StatusLight, TransportActions, TransportStatus,
+    SoftwareUpdate, StatusLight, TransportActions, TransportStatus,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -289,6 +289,11 @@ fn handle_event(
             topology_changes.retain_member_values(|member| {
                 view_speaks_for(member, event.speaker_ip, &store, &deliveries)
             });
+        }
+        if let Some(update) = topology_changes.software_update.take() {
+            // Before the groups: a NOTIFY that carries only this variable
+            // has none, and `apply_topology_changes` ignores it.
+            apply_software_update(store, watched, fanout, update, stamp);
         }
         let regrouped = apply_topology_changes(
             store,
@@ -721,6 +726,41 @@ fn view_speaks_for(
     match store.speakers.get(member).map(|speaker| speaker.ip_address) {
         Some(ip) => ip == sender_ip || !deliveries.contains_key(&(ip, Service::ZoneGroupTopology)),
         None => true,
+    }
+}
+
+/// Store the household's available update and, if it changed, emit it on
+/// every speaker it is watched through.
+///
+/// It is one household value, and any speaker's ZoneGroupTopology view can
+/// carry it first. Emitting only on the speaker that sent it would miss a
+/// watcher on another speaker: by the time that speaker's own view arrives,
+/// the value is unchanged and nothing is emitted.
+fn apply_software_update(
+    store: &RwLock<StateStore>,
+    watched: &RwLock<WatchCounts>,
+    fanout: &EventFanout,
+    update: SoftwareUpdate,
+    stamp: WriteStamp,
+) {
+    // A system-scoped write ignores the speaker id.
+    let household = SpeakerId::new("");
+    if !store
+        .write()
+        .set(&household, update.clone(), stamp)
+        .changed()
+    {
+        return;
+    }
+    let watchers: Vec<SpeakerId> = watched
+        .read()
+        .keys()
+        .filter(|(_, key)| *key == SoftwareUpdate::KEY)
+        .map(|(speaker_id, _)| speaker_id.clone())
+        .collect();
+    for speaker_id in watchers {
+        let change = PropertyChange::SoftwareUpdate(update.clone());
+        fanout.send(ChangeEvent::new(speaker_id, change, stamp));
     }
 }
 
@@ -1323,6 +1363,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1373,6 +1414,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let apply = |changes| {
@@ -1442,6 +1484,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1520,6 +1563,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1573,6 +1617,7 @@ mod tests {
                 software_versions: vec![],
                 bonded_sets: vec![],
                 group_names: vec![],
+                software_update: None,
             };
             apply_topology_changes(
                 &store,
@@ -1907,6 +1952,56 @@ mod tests {
         );
     }
 
+    /// A ZoneGroupTopology NOTIFY from `from_ip` that carries only
+    /// `AvailableSoftwareUpdate`, as Sonos sends one when only it changes.
+    fn update_only(from_ip: &str, update: &str) -> EnrichedEvent {
+        let mut event = view(from_ip, "RINCON_ROAM:1", 99);
+        if let EventData::ZoneGroupTopology(state) = &mut event.event_data {
+            state.zone_groups.clear();
+            state.available_software_update = Some(update.to_string());
+        }
+        event
+    }
+
+    /// The household's update, watched through the Office, reaches its
+    /// watcher from whichever speaker's view carries it first, also in a
+    /// NOTIFY with no groups. A view without the variable leaves it alone.
+    #[test]
+    fn test_software_update_reaches_its_watcher_from_any_view() {
+        let views = TwoViews::new();
+        let changes = ChangeIterator::new(&views.fanout);
+        let office = SpeakerId::new("RINCON_OFFICE");
+        views
+            .registry
+            .register_watch(&office, SoftwareUpdate::KEY, Service::ZoneGroupTopology);
+        let offered = r#"<UpdateItem Type="Software" Version="98.1-83231"/>"#;
+
+        views.run(update_only(ROAM_IP, offered));
+        views.run(update_only(OFFICE_IP, offered));
+        views.run(view(OFFICE_IP, "RINCON_ROAM:1", 99));
+        views.run(update_only(OFFICE_IP, ""));
+
+        let told: Vec<(SpeakerId, Option<String>)> = std::iter::from_fn(|| changes.try_recv())
+            .filter_map(|event| match event.change {
+                PropertyChange::SoftwareUpdate(update) => {
+                    Some((event.speaker_id, update.available.map(|item| item.version)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (office.clone(), Some("98.1-83231".to_string())),
+                (office.clone(), None)
+            ]
+        );
+        assert_eq!(
+            views.store.read().get_resolved::<SoftwareUpdate>(&office),
+            Some(SoftwareUpdate::none())
+        );
+    }
+
     /// `view` with the Roam's `ChannelMapSet` set to `map`.
     fn view_with_roam_channel_map(from_ip: &str, map: &str) -> EnrichedEvent {
         let mut event = view(from_ip, "RINCON_ROAM:1", 99);
@@ -2024,6 +2119,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -2089,6 +2185,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -2150,6 +2247,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -2216,6 +2314,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
         apply_topology_changes(
@@ -2624,6 +2723,7 @@ mod tests {
             software_versions: vec![],
             bonded_sets: vec![],
             group_names: vec![],
+            software_update: None,
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));

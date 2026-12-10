@@ -78,6 +78,30 @@ discovery name.
 shows. The SDK reads it when the system starts, so `get()` has a value without
 a watch, and a watch follows a firmware update.
 
+The firmware update Sonos offers belongs to the household, not to a speaker,
+so it is on the system: `system.software_update()`. Its `available` is the
+offered `UpdateItem` (`version`, `kind`, `url`), or `None` when there is no
+update. `is_newer_than(&version)` says whether a speaker runs an older build.
+The update does not say which models it applies to, so a model Sonos no longer
+updates also reads as behind. It has no `fetch()`: the only call that returns
+it asks Sonos to check for updates, and the SDK never makes it. `get()` is
+`None` until the first topology event arrives, so `watch()` it. It is
+read-only: the SDK never starts an update.
+
+```rust
+let update = system.software_update().expect("a speaker").watch()?;
+// ... once the first event has arrived:
+if let Some(update) = update.value() {
+    for speaker in system.speakers() {
+        if let Some(version) = speaker.software_version.get() {
+            if update.is_newer_than(&version) {
+                println!("{} runs {version}", speaker.name);
+            }
+        }
+    }
+}
+```
+
 `bonded_set` says which stereo pair or home theater the speaker belongs to.
 `.kind` is `Standalone`, `StereoPair`, `HomeTheater` or `WithSub` (one
 speaker bonded only to a sub). `.members` lists every speaker in the set,

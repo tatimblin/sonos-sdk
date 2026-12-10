@@ -253,7 +253,7 @@ Only speakers with a line-in jack (Connect, Connect:Amp, Amp, Port, Play:5, Five
 | `line_in_connected` | `LineInConnected` (bool) | A cable is plugged into the line-in jack. Read-only and event-only (no `fetch()`) |
 | `line_in_level` | `LineInLevel` | Line-in input level, `left` and `right` (`i32`). Read-only |
 
-### Household Properties (AlarmClock, ContentDirectory)
+### Household Properties (AlarmClock, ContentDirectory, ZoneGroupTopology)
 
 These belong to the whole household and hang off `SonosSystem`:
 
@@ -262,6 +262,7 @@ These belong to the whole household and hang off `SonosSystem`:
 | `alarms()` | `Alarms` | Every alarm: `.iter()` over `Alarm { id, start_time, duration, recurrence, enabled, room, program_uri, volume, .. }`. Refetched whenever an alarm is created, changed or deleted. Read-only |
 | `favorites()` | `Favorites` | Every Sonos favorite: `.iter()` over `Favorite { id, title, uri, metadata, album_art_uri, description, kind }`. Read again whenever a favorite is added, changed or removed. Read-only |
 | `playlists()` | `Playlists` | Every Sonos playlist: `.iter()` over `Playlist { id, title, uri, album_art_uri }` (no track count). Read again whenever a playlist is saved, edited or deleted. Read-only |
+| `software_update()` | `SoftwareUpdate` | The firmware update Sonos offers: `available: Option<UpdateItem { version, kind, url }>`. `.is_newer_than(&version)` compares it with a speaker's `software_version`. Event-only (no `fetch()`), read-only |
 
 ### Group Properties (GroupRenderingControl)
 

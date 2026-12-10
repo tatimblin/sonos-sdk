@@ -302,11 +302,14 @@ properties are excluded from that redirect because they already live in `group_p
 `resolve_write_target()` (`:462`) applies the identical rule to writes, so a write lands where
 the matching read looks.
 
-**System scope**: a `Scope::System` property (`Alarms`, `Favorites`, `Playlists`) is household-wide, so the store keeps one
+**System scope**: a `Scope::System` property (`Alarms`, `Favorites`, `Playlists`, `SoftwareUpdate`) is household-wide, so the store keeps one
 copy in `system_props`, a single `PropertyBag`. `get_resolved()` and `set()` route it there
 whatever the speaker id: written through one speaker, it reads the same through every other.
 Watches and change events stay keyed on `(speaker, key)`: the SDK watches a system property
 through one chosen speaker, and a change emits on the speaker the write named.
+`SoftwareUpdate` is the exception: every speaker's ZoneGroupTopology view carries it and any of
+them can arrive first, so `apply_software_update` emits a change on every speaker that watches
+it.
 
 **Key methods — `record_counter()` / `forget_counter()`**: `counters` holds the last value of
 each change counter a speaker's events carry (`SleepTimerGeneration`), keyed by the property
@@ -634,8 +637,16 @@ each member's `BondedSet` (from its `HTSatChanMapSet`, else its `ChannelMapSet`;
 both are empty; satellites are skipped),
 each group's `GroupName` keyed by its coordinator (`GroupName::from_zone_group`: the
 coordinator's `ZoneName`, plus `+ N` for the other members not marked `Invisible`),
-current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and each
-main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`).
+current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), each
+main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`), and
+the household's `SoftwareUpdate` (`SoftwareUpdate::from_upnp` of `AvailableSoftwareUpdate`)
+when the event carries that variable.
+
+`handle_event` takes the `SoftwareUpdate` out first and stores it with `apply_software_update`,
+before `apply_topology_changes`, because Sonos sends a NOTIFY carrying only that variable when
+it alone changes, and such a NOTIFY has no groups. It is one household value, so it is not
+filtered per view. `GetZoneGroupState` does not return it and the only action that does,
+`CheckForUpdate`, asks Sonos to check for updates, so it is event-only: a poll leaves it alone.
 
 Before applying, `handle_event` drops the per-member attributes (`Battery`, `RoomName`,
 `SoftwareVersion`, `BondedSet`) that this view gives for any *other* speaker whose own
@@ -1844,7 +1855,7 @@ should depend on `sonos-sdk`.
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
 | `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): chain setters (`CurrentTrack::new().with_title(..).with_artist(..)`; one `with_*` per field, each text one `impl Into<String>`, `with_duration_ms(u64)`) or assign fields, and use `Position::new(position_ms, duration_ms)` |
 | `RawVariable` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `RawVariable::new(service, variable, value)`, plus `.with_channel(..)` for a channel |
-| `Scope` | Internal | `#[non_exhaustive]` since 0.15; `System` (household-wide, for `Alarms`, `Favorites` and `Playlists`) was added that way. A downstream `match` needs a wildcard arm |
+| `Scope` | Internal | `#[non_exhaustive]` since 0.15; `System` (household-wide, for `Alarms`, `Favorites`, `Playlists` and `SoftwareUpdate`) was added that way. A downstream `match` needs a wildcard arm |
 | `Balance` | Internal, re-exported by `sonos-sdk` | Two public `u8` fields, `left` and `right`; `Balance::new` clamps each to 100 |
 | `Battery`, `ChargingState` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `Battery::new(level, charging, temperature_c)` or `Battery::from_more_info`; a `match` on `ChargingState` needs a wildcard arm |
 | `TopologyChanges` | Internal | `#[non_exhaustive]` since 0.15: each newly exposed topology attribute adds a field. Only `decode_topology_event` builds one outside this crate |

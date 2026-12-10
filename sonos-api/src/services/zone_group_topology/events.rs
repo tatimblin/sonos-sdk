@@ -25,6 +25,12 @@ struct ZoneGroupTopologyProperty {
         deserialize_with = "xml_utils::deserialize_zone_group_state"
     )]
     zone_group_state: Option<ZoneGroupState>,
+
+    /// The raw `UpdateItem` XML, unescaped; `Some("")` when the element is
+    /// present but empty (no update), `None` when this property is another
+    /// variable.
+    #[serde(rename = "AvailableSoftwareUpdate", default)]
+    available_software_update: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -434,6 +440,10 @@ impl ZoneGroupTopologyEvent {
     pub fn into_state(&self) -> super::state::ZoneGroupTopologyState {
         super::state::ZoneGroupTopologyState {
             zone_groups: self.zone_groups(),
+            available_software_update: self
+                .properties
+                .iter()
+                .find_map(|p| p.available_software_update.clone()),
         }
     }
 
@@ -492,6 +502,7 @@ mod tests {
         let event = ZoneGroupTopologyEvent {
             properties: vec![ZoneGroupTopologyProperty {
                 zone_group_state: Some(event_data),
+                available_software_update: None,
             }],
         };
 
@@ -559,6 +570,47 @@ mod xml_parsing_tests {
 
         let event = result.unwrap();
         assert!(event.zone_groups().is_empty());
+    }
+
+    /// As every speaker in the household sent it on 2026-12-09, next to a
+    /// variable the parser ignores.
+    #[test]
+    fn test_available_software_update_is_kept_raw() {
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+<e:property><AvailableSoftwareUpdate>&lt;UpdateItem xmlns=&quot;urn:schemas-rinconnetworks-com:update-1-0&quot; Type=&quot;Software&quot; Version=&quot;98.1-83231&quot; DownloadSize=&quot;0&quot;/&gt;</AvailableSoftwareUpdate></e:property>
+<e:property><AlarmRunSequence>RINCON_000E583FEE3401400:30:0</AlarmRunSequence></e:property>
+</e:propertyset>"#;
+
+        let state = ZoneGroupTopologyEvent::from_xml(xml).unwrap().into_state();
+
+        assert_eq!(
+            state.available_software_update.as_deref(),
+            Some(
+                r#"<UpdateItem xmlns="urn:schemas-rinconnetworks-com:update-1-0" Type="Software" Version="98.1-83231" DownloadSize="0"/>"#
+            )
+        );
+        assert!(state.zone_groups.is_empty());
+    }
+
+    /// An empty variable says there is no update, which is not the same as
+    /// an event that does not carry the variable.
+    #[test]
+    fn test_empty_available_software_update_differs_from_an_absent_one() {
+        let empty = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+<e:property><AvailableSoftwareUpdate></AvailableSoftwareUpdate></e:property>
+</e:propertyset>"#;
+        let absent = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+<e:property><ThirdPartyMediaServersX></ThirdPartyMediaServersX></e:property>
+</e:propertyset>"#;
+
+        let read = |xml| {
+            ZoneGroupTopologyEvent::from_xml(xml)
+                .unwrap()
+                .into_state()
+                .available_software_update
+        };
+        assert_eq!(read(empty).as_deref(), Some(""));
+        assert_eq!(read(absent), None);
     }
 
     #[test]

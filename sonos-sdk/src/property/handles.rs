@@ -1163,9 +1163,9 @@ use sonos_state::{
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
-    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhanceEnabled, SpeechEnhancement,
-    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeechEnhanceEnabled,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1817,6 +1817,11 @@ impl FetchableWithContext for BondedSet {
 // events. (GetRunningAlarmProperties fails with UPnP error 800 when no alarm
 // runs rather than saying so.)
 //
+// SoftwareUpdate has no fetch() either: the only action that returns
+// AvailableSoftwareUpdate, CheckForUpdate, asks Sonos to check for updates,
+// and the SDK makes no such request. It comes only from ZoneGroupTopology
+// events.
+//
 // All other properties have fetch() via Fetchable, FetchableWithContext,
 // GroupFetchable or a concrete impl.
 
@@ -1938,6 +1943,10 @@ pub type FavoritesHandle = PropertyHandle<Favorites>;
 /// Handle for the household's Sonos playlists, from
 /// [`crate::SonosSystem::playlists`]
 pub type PlaylistsHandle = PropertyHandle<Playlists>;
+
+/// Handle for the firmware update the household is offered, from
+/// [`crate::SonosSystem::software_update`] (event-only, no fetch)
+pub type SoftwareUpdateHandle = PropertyHandle<SoftwareUpdate>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;

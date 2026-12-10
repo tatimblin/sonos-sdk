@@ -25,9 +25,9 @@ use crate::property::{
     GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected,
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
-    SleepTimer, SnoozeRunning, SoftwareVersion, SpeechEnhanceEnabled, SpeechEnhancement,
-    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeechEnhanceEnabled,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -40,6 +40,7 @@ use sonos_api::services::rendering_control::HomeTheaterState;
 /// - Battery for each speaker that reports one
 /// - RoomName for each speaker
 /// - SoftwareVersion for each speaker
+/// - The household's SoftwareUpdate, when the event carries it
 /// - BondedSet for each speaker
 /// - GroupName for each group
 ///
@@ -75,6 +76,10 @@ pub struct TopologyChanges {
     /// The name of each group, keyed by its coordinator: it is read from the
     /// coordinator's own attributes, so it is filtered like them.
     pub group_names: Vec<(SpeakerId, GroupName)>,
+    /// The update the household is offered, when the event carries
+    /// `AvailableSoftwareUpdate`. It is one value for the household, so it
+    /// is not filtered per member like the fields above.
+    pub software_update: Option<SoftwareUpdate>,
 }
 
 impl TopologyChanges {
@@ -141,6 +146,7 @@ pub enum PropertyChange {
     Battery(Battery),
     RoomName(RoomName),
     SoftwareVersion(SoftwareVersion),
+    SoftwareUpdate(SoftwareUpdate),
     StatusLight(StatusLight),
     ButtonLock(ButtonLock),
     MicEnabled(MicEnabled),
@@ -215,6 +221,8 @@ impl PropertyChange {
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::SoftwareVersion(v) => store.set(speaker_id, v.clone(), stamp),
+            // System-scoped, like Alarms.
+            PropertyChange::SoftwareUpdate(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::StatusLight(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::ButtonLock(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::MicEnabled(v) => store.set(speaker_id, *v, stamp),
@@ -316,6 +324,7 @@ impl PropertyChange {
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::KEY,
+            PropertyChange::SoftwareUpdate(_) => SoftwareUpdate::KEY,
             PropertyChange::StatusLight(_) => StatusLight::KEY,
             PropertyChange::ButtonLock(_) => ButtonLock::KEY,
             PropertyChange::MicEnabled(_) => MicEnabled::KEY,
@@ -376,6 +385,7 @@ impl PropertyChange {
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SCOPE,
+            PropertyChange::SoftwareUpdate(_) => SoftwareUpdate::SCOPE,
             PropertyChange::StatusLight(_) => StatusLight::SCOPE,
             PropertyChange::ButtonLock(_) => ButtonLock::SCOPE,
             PropertyChange::MicEnabled(_) => MicEnabled::SCOPE,
@@ -436,6 +446,7 @@ impl PropertyChange {
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
             PropertyChange::SoftwareVersion(_) => SoftwareVersion::SERVICE,
+            PropertyChange::SoftwareUpdate(_) => SoftwareUpdate::SERVICE,
             PropertyChange::StatusLight(_) => StatusLight::SERVICE,
             PropertyChange::ButtonLock(_) => ButtonLock::SERVICE,
             PropertyChange::MicEnabled(_) => MicEnabled::SERVICE,
@@ -952,6 +963,10 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         software_versions,
         bonded_sets,
         group_names,
+        software_update: event
+            .available_software_update
+            .as_deref()
+            .map(SoftwareUpdate::from_upnp),
     }
 }
 
@@ -2112,6 +2127,24 @@ mod tests {
                     SoftwareVersion::new("86.2-70230")
                 ),
             ]
+        );
+    }
+
+    /// The update is decoded when the event carries the variable, and left
+    /// out when it does not (a poll never does).
+    #[test]
+    fn test_decode_topology_software_update_only_when_carried() {
+        let mut event = ZoneGroupTopologyState::new(vec![]);
+        assert_eq!(decode_topology_event(&event).software_update, None);
+
+        event.available_software_update = Some(r#"<UpdateItem Version="98.1-83231"/>"#.into());
+        let update = decode_topology_event(&event).software_update.unwrap();
+        assert_eq!(update.available.unwrap().version, "98.1-83231");
+
+        event.available_software_update = Some(String::new());
+        assert_eq!(
+            decode_topology_event(&event).software_update,
+            Some(SoftwareUpdate::none())
         );
     }
 
