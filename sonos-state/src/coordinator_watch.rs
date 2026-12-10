@@ -26,6 +26,12 @@
 //! [`TOPOLOGY_KEY`], which no property has, so it makes no `ChangeEvent`
 //! watched: a `GroupMembership` event is still emitted only for a speaker
 //! whose `group_membership` is watched.
+//!
+//! The lease on the coordinator is held under [`target_key`], also a key no
+//! property has. Under the property's own key it would mark the
+//! coordinator's pair watched, and the coordinator would emit `ChangeEvent`s
+//! that only its member asked for. The private key still belongs to the
+//! service, so the subscription counts as live while the lease is held.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -41,6 +47,22 @@ use crate::state::{release_direct_watch, retain_direct_watch, StateStore, WatchC
 /// The watched-set key the topology leases register under. No property
 /// has it, so the pair it marks emits nothing.
 pub(crate) const TOPOLOGY_KEY: &str = "coordinator_watch_topology";
+
+/// The watched-set key a lease on a coordinator's `service` subscription
+/// registers under. No property has it, so the coordinator's own pairs stay
+/// unwatched unless something watches them. One per service, because the
+/// registry maps each key to a single service.
+fn target_key(service: Service) -> &'static str {
+    match service {
+        Service::AVTransport => "coordinator_watch_av_transport",
+        Service::GroupRenderingControl => "coordinator_watch_group_rendering_control",
+        Service::GroupManagement => "coordinator_watch_group_management",
+        Service::RenderingControl => "coordinator_watch_rendering_control",
+        Service::DeviceProperties => "coordinator_watch_device_properties",
+        Service::ZoneGroupTopology => TOPOLOGY_KEY,
+        _ => "coordinator_watch_other",
+    }
+}
 
 /// Every live [`CoordinatorWatch`] of one `StateManager`, so a topology change
 /// can move them.
@@ -71,6 +93,7 @@ impl CoordinatorWatches {
 
     /// Lease the `service` subscription of `speaker_id`'s coordinator now, and
     /// hold `(speaker_id, key)` in the watched set for the watch's lifetime.
+    /// The coordinator's own `(id, key)` is not marked watched.
     pub(crate) fn acquire(
         &self,
         store: &RwLock<StateStore>,
@@ -96,7 +119,7 @@ impl CoordinatorWatches {
             TOPOLOGY_KEY,
             Service::ZoneGroupTopology,
         )?;
-        let target = Lease::acquire(&manager, id, ip, key, service)?;
+        let target = Lease::acquire(&manager, id, ip, target_key(service), service)?;
         // The speaker's own pair is what its watchers are told about. Held
         // directly rather than through the subscription, which may be another
         // speaker's and is torn down on its own schedule.
@@ -149,7 +172,7 @@ struct Routed {
     speaker_ip: IpAddr,
     key: &'static str,
     watched: Arc<RwLock<WatchCounts>>,
-    /// The coordinator's `service` subscription, under `key`.
+    /// The coordinator's `service` subscription, under [`target_key`].
     target: Mutex<Lease>,
     /// The speaker's own topology subscription, which tells this watch when
     /// to move.
