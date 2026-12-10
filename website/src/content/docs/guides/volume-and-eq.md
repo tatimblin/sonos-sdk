@@ -79,6 +79,20 @@ if speaker.output_fixed.fetch()?.is_fixed() {
 }
 ```
 
+## Trueplay
+
+Trueplay is Sonos's room calibration, made in the Sonos app. `trueplay_available`
+says whether the speaker has a calibration, and `trueplay` whether it is applied.
+Only `trueplay` can be set:
+
+```rust
+use sonos_sdk::Trueplay;
+
+if speaker.trueplay_available.fetch()?.is_available() {
+    speaker.trueplay.set(Trueplay::new(false))?; // compare without the tuning
+}
+```
+
 ## Read EQ values
 
 ```rust

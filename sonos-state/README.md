@@ -118,6 +118,8 @@ Sonos-specific property types with UPnP service metadata:
 | `Loudness` (bool) | Speaker | RenderingControl | Loudness compensation |
 | `Balance` | Speaker | RenderingControl | Left/right balance, from the `LF`/`RF` channel volumes |
 | `OutputFixed` (bool) | Speaker | RenderingControl | Line-out fixed: volume changes are ignored |
+| `Trueplay` (bool) | Speaker | RenderingControl | Trueplay room calibration applied (`SonarEnabled`) |
+| `TrueplayAvailable` (bool) | Speaker | RenderingControl | The speaker holds a Trueplay calibration (`SonarCalibrationAvailable`) |
 | `PlaybackState` | Speaker | AVTransport | Playing/Paused/Stopped/Transitioning |
 | `Position` | Speaker | AVTransport | Track position and duration, in milliseconds |
 | `CurrentTrack` | Speaker | AVTransport | Track metadata |

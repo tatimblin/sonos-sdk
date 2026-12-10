@@ -282,6 +282,70 @@ impl OutputFixed {
     }
 }
 
+/// Whether the speaker applies its Trueplay tuning (`SonarEnabled`).
+///
+/// Trueplay is Sonos's room calibration. It can only be on when the speaker
+/// holds a calibration ([`TrueplayAvailable`]); a speaker that was never
+/// tuned reports `false` for both. Switching it changes other settings the
+/// tuning owns: on a Playbar with surrounds, turning it off also moved the
+/// rear audio delays (`AudioDelayLeftRear`/`AudioDelayRightRear`) from 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trueplay(pub bool);
+
+impl Property for Trueplay {
+    const KEY: &'static str = "trueplay";
+}
+
+impl SonosProperty for Trueplay {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::RenderingControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Trueplay(*self))
+    }
+}
+
+impl Trueplay {
+    pub fn new(enabled: bool) -> Self {
+        Self(enabled)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.0
+    }
+}
+
+/// Whether the speaker holds a Trueplay calibration
+/// (`SonarCalibrationAvailable`).
+///
+/// It becomes `true` once the room has been tuned from the Sonos app, and
+/// stays `true` while [`Trueplay`] is switched off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrueplayAvailable(pub bool);
+
+impl Property for TrueplayAvailable {
+    const KEY: &'static str = "trueplay_available";
+}
+
+impl SonosProperty for TrueplayAvailable {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::RenderingControl;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::TrueplayAvailable(*self))
+    }
+}
+
+impl TrueplayAvailable {
+    pub fn new(available: bool) -> Self {
+        Self(available)
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.0
+    }
+}
+
 /// Left/right balance: the volume of the left (`LF`) and right (`RF`) channels,
 /// 0-100 each.
 ///

@@ -14,6 +14,7 @@
 //! | `get_treble` / `set_treble` | Get/set treble level (-10 to +10) |
 //! | `get_loudness` / `set_loudness` | Get/set loudness compensation |
 //! | `get_output_fixed` | Whether the line-out is fixed (volume changes ignored) |
+//! | `get_room_calibration_status` / `set_room_calibration_status` | Get whether Trueplay is on and calibrated / turn it on or off |
 //!
 //! # Examples
 //! ```rust,ignore

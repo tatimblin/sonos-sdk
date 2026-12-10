@@ -24,6 +24,8 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `Loudness` | `loudness` | RenderingControl | `speaker.loudness` | yes (`GetLoudness`) | yes |
 | `Balance` | `balance` | RenderingControl | `speaker.balance` | yes (`GetVolume` on `LF` and `RF`) | yes |
 | `OutputFixed` | `output_fixed` | RenderingControl | `speaker.output_fixed` | yes (`GetOutputFixed`) | yes |
+| `Trueplay` | `trueplay` | RenderingControl | `speaker.trueplay` | yes (`GetRoomCalibrationStatus`) | yes |
+| `TrueplayAvailable` | `trueplay_available` | RenderingControl | `speaker.trueplay_available` | yes (`GetRoomCalibrationStatus`) | yes |
 | `PlaybackState` | `playback_state` | AVTransport | `speaker.playback_state` | yes (`GetTransportInfo`) | yes |
 | `Position` | `position` | AVTransport | `speaker.position` | yes (`GetPositionInfo`) | yes |
 | `CurrentTrack` | `current_track` | AVTransport | `speaker.current_track` | yes (`GetPositionInfo`) | yes |
@@ -162,6 +164,14 @@ These rows are the exceptions worth knowing:
   and reported `false`. Satellites answer `GetOutputFixed`
   with error 803. The SDK does not wrap `SetOutputFixed`: switching it on sends full-level
   audio to whatever amplifier is connected.
+- **`Trueplay` and `TrueplayAvailable` are two properties** because they are two
+  variables, `SonarEnabled` and `SonarCalibrationAvailable`, and they differ: switching
+  Trueplay off leaves `TrueplayAvailable` true. Only `Trueplay` has `set()`; a
+  calibration is made in the Sonos app. Switching it also
+  changes values the tuning owns: on the Playbar, turning it off moved the rear audio
+  delays from 0 to 1, and turning it back on restored 0. ZoneGroupTopology also reports
+  the state per member as `RoomCalibrationState` (1 on, 3 off, 4 no calibration,
+  5 satellite); the SDK reads RenderingControl instead, which has a fetch and a setter.
 - **`Topology` emits no change events.** It is the one property whose `to_change()` is not
   overridden, because it is written wholesale by `initialize()` rather than per property.
   It updates the store but cannot ride in a `ChangeEvent`, so it is not watchable.

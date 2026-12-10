@@ -106,7 +106,8 @@ pub use property::{
     Queue, QueueItem, QueuePosition, Recurrence, RoomName, SleepTimer, SnoozeRunning,
     SoftwareUpdate, SoftwareVersion, SonosProperty, SpeechEnhanceEnabled, SpeechEnhancement,
     StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Topology,
-    TransportActions, TransportStatus, Treble, UpdateItem, ValidPlayModes, Volume, Weekday,
+    TransportActions, TransportStatus, Treble, Trueplay, TrueplayAvailable, UpdateItem,
+    ValidPlayModes, Volume, Weekday,
 };
 
 // Model types

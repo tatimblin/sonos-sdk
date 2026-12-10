@@ -27,7 +27,8 @@ use crate::property::{
     OutputFixed, PlayMode, PlaybackState, Playlists, Position, Queue, QueuePosition, RoomName,
     SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeechEnhanceEnabled,
     SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume,
+    SurroundMode, TransportActions, TransportStatus, Treble, Trueplay, TrueplayAvailable,
+    ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -119,6 +120,8 @@ pub enum PropertyChange {
     Treble(Treble),
     Loudness(Loudness),
     OutputFixed(OutputFixed),
+    Trueplay(Trueplay),
+    TrueplayAvailable(TrueplayAvailable),
     Balance(Balance),
     SubEnabled(SubEnabled),
     SubLevel(SubLevel),
@@ -194,6 +197,8 @@ impl PropertyChange {
             PropertyChange::Treble(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Loudness(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::OutputFixed(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::Trueplay(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::TrueplayAvailable(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::Balance(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SubEnabled(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::SubLevel(v) => store.set(speaker_id, *v, stamp),
@@ -297,6 +302,8 @@ impl PropertyChange {
             PropertyChange::Treble(_) => Treble::KEY,
             PropertyChange::Loudness(_) => Loudness::KEY,
             PropertyChange::OutputFixed(_) => OutputFixed::KEY,
+            PropertyChange::Trueplay(_) => Trueplay::KEY,
+            PropertyChange::TrueplayAvailable(_) => TrueplayAvailable::KEY,
             PropertyChange::Balance(_) => Balance::KEY,
             PropertyChange::SubEnabled(_) => SubEnabled::KEY,
             PropertyChange::SubLevel(_) => SubLevel::KEY,
@@ -358,6 +365,8 @@ impl PropertyChange {
             PropertyChange::Treble(_) => Treble::SCOPE,
             PropertyChange::Loudness(_) => Loudness::SCOPE,
             PropertyChange::OutputFixed(_) => OutputFixed::SCOPE,
+            PropertyChange::Trueplay(_) => Trueplay::SCOPE,
+            PropertyChange::TrueplayAvailable(_) => TrueplayAvailable::SCOPE,
             PropertyChange::Balance(_) => Balance::SCOPE,
             PropertyChange::SubEnabled(_) => SubEnabled::SCOPE,
             PropertyChange::SubLevel(_) => SubLevel::SCOPE,
@@ -419,6 +428,8 @@ impl PropertyChange {
             PropertyChange::Treble(_) => Treble::SERVICE,
             PropertyChange::Loudness(_) => Loudness::SERVICE,
             PropertyChange::OutputFixed(_) => OutputFixed::SERVICE,
+            PropertyChange::Trueplay(_) => Trueplay::SERVICE,
+            PropertyChange::TrueplayAvailable(_) => TrueplayAvailable::SERVICE,
             PropertyChange::Balance(_) => Balance::SERVICE,
             PropertyChange::SubEnabled(_) => SubEnabled::SERVICE,
             PropertyChange::SubLevel(_) => SubLevel::SERVICE,
@@ -548,6 +559,18 @@ fn decode_rendering_control(event: &RenderingControlState) -> Vec<PropertyChange
     if let Some(fixed_str) = &event.output_fixed {
         let fixed = fixed_str.trim() == "1" || fixed_str.trim().eq_ignore_ascii_case("true");
         changes.push(PropertyChange::OutputFixed(OutputFixed(fixed)));
+    }
+
+    // Trueplay: SonarEnabled and SonarCalibrationAvailable. Each is decoded on
+    // its own, so a NOTIFY that carries only one still updates it.
+    let flag = |s: &str| s.trim() == "1" || s.trim().eq_ignore_ascii_case("true");
+    if let Some(enabled) = &event.sonar_enabled {
+        changes.push(PropertyChange::Trueplay(Trueplay(flag(enabled))));
+    }
+    if let Some(available) = &event.sonar_calibration_available {
+        changes.push(PropertyChange::TrueplayAvailable(TrueplayAvailable(flag(
+            available,
+        ))));
     }
 
     // Balance: Sonos sends LF and RF together in every volume NOTIFY. A lone
@@ -1551,6 +1574,28 @@ mod tests {
         } else {
             panic!("Expected Mute change");
         }
+    }
+
+    #[test]
+    fn test_decode_rendering_control_trueplay() {
+        let mut event = RenderingControlState::default();
+        event.sonar_enabled = Some("0".to_string());
+        event.sonar_calibration_available = Some("1".to_string());
+        assert_eq!(
+            decode_rendering_control(&event),
+            [
+                PropertyChange::Trueplay(Trueplay(false)),
+                PropertyChange::TrueplayAvailable(TrueplayAvailable(true)),
+            ]
+        );
+
+        // A NOTIFY carrying only SonarEnabled still updates it.
+        event.sonar_enabled = Some("1".to_string());
+        event.sonar_calibration_available = None;
+        assert_eq!(
+            decode_rendering_control(&event),
+            [PropertyChange::Trueplay(Trueplay(true))]
+        );
     }
 
     #[test]
