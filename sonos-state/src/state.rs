@@ -37,7 +37,7 @@ use parking_lot::RwLock;
 
 use sonos_api::{Service, ServiceScope};
 use sonos_discovery::Device;
-use sonos_events::{SonosEventManager, WatchRegistry};
+use sonos_events::{EnrichedEvent, SonosEventManager, WatchRegistry};
 use tracing::info;
 
 use crate::decoder::PropertyChange;
@@ -434,6 +434,11 @@ pub(crate) struct StateStore {
     /// The last value of each change counter a speaker's events carry, by the
     /// key of the property it stands for (see `Trigger::Counter`)
     counters: HashMap<(SpeakerId, &'static str), u32>,
+    /// The latest `PerCoordinator` event of each service that a group member
+    /// sent and the coordinator gate dropped. A speaker leaving a group sends
+    /// its new state just *before* the topology says it left, so that event is
+    /// held here and applied when the speaker becomes a coordinator.
+    pub(crate) held: HashMap<(SpeakerId, Service), EnrichedEvent>,
 }
 
 impl StateStore {
@@ -447,6 +452,7 @@ impl StateStore {
             speaker_to_group: HashMap::new(),
             home_theaters: HashMap::new(),
             counters: HashMap::new(),
+            held: HashMap::new(),
         }
     }
 
@@ -465,6 +471,24 @@ impl StateStore {
     /// counts as moved, whatever it is.
     pub(crate) fn forget_counter(&mut self, speaker_id: &SpeakerId, key: &'static str) {
         self.counters.remove(&(speaker_id.clone(), key));
+    }
+
+    /// Drop `speaker_id`'s copy of every value a coordinator owns, and take
+    /// the events held for it. Called when the speaker becomes or stops being
+    /// a coordinator: values from its time as the other kind no longer
+    /// describe it. Their write stamps stay, so a write observed before this
+    /// point cannot bring an old value back.
+    pub(crate) fn forget_coordinator_values(
+        &mut self,
+        speaker_id: &SpeakerId,
+    ) -> Vec<EnrichedEvent> {
+        if let Some(bag) = self.speaker_props.get_mut(speaker_id) {
+            bag.forget_coordinator_values();
+        }
+        self.held
+            .extract_if(|(id, _), _| id == speaker_id)
+            .map(|(_, event)| event)
+            .collect()
     }
 
     pub(crate) fn add_speaker(&mut self, speaker: SpeakerInfo) {
@@ -578,7 +602,7 @@ impl StateStore {
         self.speaker_props.get(speaker_id)?.get::<P>()
     }
 
-    pub(crate) fn set<P: Property>(
+    pub(crate) fn set<P: SonosProperty>(
         &mut self,
         speaker_id: &SpeakerId,
         value: P,
@@ -595,7 +619,7 @@ impl StateStore {
         self.group_props.get(group_id)?.get::<P>()
     }
 
-    pub(crate) fn set_group<P: Property>(
+    pub(crate) fn set_group<P: SonosProperty>(
         &mut self,
         group_id: &GroupId,
         value: P,
@@ -642,6 +666,9 @@ pub(crate) struct PropertyBag {
     /// existing type-erased `values` layout, and its `downcast_ref` reads, stay
     /// exactly as they were.
     stamps: HashMap<TypeId, WriteStamp>,
+    /// The `TypeId`s in `values` whose property a coordinator owns for its
+    /// group ([`reads_coordinator`]).
+    coordinator_owned: HashSet<TypeId>,
 }
 
 impl PropertyBag {
@@ -649,7 +676,13 @@ impl PropertyBag {
         Self {
             values: HashMap::new(),
             stamps: HashMap::new(),
+            coordinator_owned: HashSet::new(),
         }
+    }
+
+    fn forget_coordinator_values(&mut self) {
+        let owned = &self.coordinator_owned;
+        self.values.retain(|type_id, _| !owned.contains(type_id));
     }
 
     fn get<P: Property>(&self) -> Option<P> {
@@ -666,8 +699,11 @@ impl PropertyBag {
     /// before the equality comparison, so it can neither change the value nor
     /// advance the stamp. Without that ordering a late `fetch()` response would
     /// overwrite a newer event-derived value.
-    fn set<P: Property>(&mut self, value: P, stamp: WriteStamp) -> WriteOutcome {
+    fn set<P: SonosProperty>(&mut self, value: P, stamp: WriteStamp) -> WriteOutcome {
         let type_id = TypeId::of::<P>();
+        if reads_coordinator::<P>() {
+            self.coordinator_owned.insert(type_id);
+        }
 
         if let Some(prev) = self.stamps.get(&type_id) {
             if !stamp.supersedes(prev) {

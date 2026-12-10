@@ -2,12 +2,14 @@
 //!
 //! Some values never arrive in an event: Sonos events never carry `RelTime`, so
 //! a cached [`Position`] is as old as the last `fetch()`, and they say only that
-//! a [`SleepTimer`] changed, not how long is left. `sonos-state` knows
-//! when such a watched value has gone stale and calls the hook installed here
-//! with the speaker and the property key; the hook queues the pair for a
-//! background thread that runs that property's fetch from [`FETCHES`]. The
-//! fetch writes through the normal store path, so watchers get a `ChangeEvent`
-//! like any other update.
+//! a [`SleepTimer`] changed, not how long is left. Others are dropped and may
+//! get no event to refill them: a speaker that leaves a group forgets the
+//! values it read from its coordinator, while a watch opened as a member stays
+//! subscribed to the old coordinator. `sonos-state` knows when such a watched
+//! value has gone stale and calls the hook installed here with the speaker and
+//! the property key; the hook queues the pair for a background thread that runs
+//! that property's fetch from [`FETCHES`]. The fetch writes through the normal
+//! store path, so watchers get a `ChangeEvent` like any other update.
 
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -16,7 +18,10 @@ use std::thread;
 
 use sonos_api::SonosClient;
 use sonos_state::property::Property;
-use sonos_state::{Position, RefreshFn, SleepTimer, SpeakerId, StateManager};
+use sonos_state::{
+    CrossfadeMode, CurrentTrack, PlayMode, PlaybackState, Position, RefreshFn, SleepTimer,
+    SpeakerId, StateManager, TransportActions,
+};
 
 use crate::property::{Fetchable, PropertyHandle, SpeakerContext};
 use crate::SdkError;
@@ -27,12 +32,20 @@ type Request = (SpeakerId, &'static str);
 /// Fetches one property into the store.
 type Fetch = fn(Arc<SpeakerContext>) -> Result<(), SdkError>;
 
-/// The fetch for each property key that can be refreshed. A property joins by
-/// adding a row here and a trigger in `sonos-state`'s `REFRESH_TRIGGERS`.
+/// The fetch for each property key that `sonos-state` can ask to refresh: the
+/// rows of its `REFRESH_TRIGGERS` and every key of its `COORDINATOR_OWNED`.
 const FETCHES: &[(&str, Fetch)] = &[
     (Position::KEY, fetch_into_store::<Position>),
     (SleepTimer::KEY, fetch_into_store::<SleepTimer>),
+    (PlaybackState::KEY, fetch_into_store::<PlaybackState>),
+    (CurrentTrack::KEY, fetch_into_store::<CurrentTrack>),
+    (PlayMode::KEY, fetch_into_store::<PlayMode>),
+    (CrossfadeMode::KEY, fetch_into_store::<CrossfadeMode>),
+    (TransportActions::KEY, fetch_into_store::<TransportActions>),
 ];
+
+/// The properties events never carry, so a new watch starts from a fresh copy.
+const REFRESHED_ON_WATCH: &[&str] = &[Position::KEY, SleepTimer::KEY];
 
 fn fetch_into_store<P: Fetchable>(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
     PropertyHandle::<P>::new(context).fetch().map(drop)
@@ -45,7 +58,7 @@ fn fetch_for(key: &str) -> Option<Fetch> {
 /// Whether the property `key` is kept current by fetching it, so a new watch
 /// should start from a fresh copy.
 pub(crate) fn refreshes(key: &str) -> bool {
-    fetch_for(key).is_some()
+    REFRESHED_ON_WATCH.contains(&key)
 }
 
 /// Install the refresh hook on `state_manager`.
@@ -193,5 +206,24 @@ mod tests {
         assert!(refreshes(Position::KEY));
         assert!(refreshes(SleepTimer::KEY));
         assert!(!refreshes("no_such_property"));
+        assert!(REFRESHED_ON_WATCH
+            .iter()
+            .all(|key| fetch_for(key).is_some()));
+    }
+
+    /// A speaker that leaves a group drops every value it read from its
+    /// coordinator; each one a watch can ask for must be fetchable again.
+    #[test]
+    fn test_coordinator_owned_properties_have_a_fetch_but_no_watch_refresh() {
+        for key in [
+            PlaybackState::KEY,
+            CurrentTrack::KEY,
+            PlayMode::KEY,
+            CrossfadeMode::KEY,
+            TransportActions::KEY,
+        ] {
+            assert!(fetch_for(key).is_some(), "{key}");
+            assert!(!refreshes(key), "{key}: events carry it");
+        }
     }
 }

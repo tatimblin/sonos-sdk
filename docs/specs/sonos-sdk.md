@@ -958,9 +958,11 @@ the last manual `fetch()`. They carry only a counter for the sleep timer, never 
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
 service's events, or which moved counter, make which property stale; `Position` is stale after a
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
-`SleepTimerGeneration`). `watch()` also asks for a refresh of any property with a `FETCHES` row
-(`refresh::refreshes`), because the event that last moved it may have arrived before anyone
-watched.
+`SleepTimerGeneration`), and asks for every watched coordinator-owned property when a speaker
+becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
+`watch()` also asks for a refresh of `Position` and `SleepTimer` (`REFRESHED_ON_WATCH`,
+`refresh::refreshes`), because events never carry their value and the event that last moved it
+may have arrived before anyone watched.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
 `(speaker, key)` pair on a channel served by one `sonos-refresh` thread, spawned on the first
 request. The worker drains the queue, deduplicates by pair (one event can queue the same
@@ -968,8 +970,10 @@ coordinator twice), and runs the key's fetch from the `FETCHES` table, a normal
 `PropertyHandle<P>::fetch()` that writes through the store. A key with no row is logged and
 skipped.
 
-Another value that events omit, or only hint at (a counter that changes with it), joins with one
-row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
+`FETCHES` has a row for every key the state layer can ask for: the two above and the other
+coordinator-owned properties (`PlaybackState`, `CurrentTrack`, `PlayMode`, `CrossfadeMode`,
+`TransportActions`). Another value that events omit, or only hint at (a counter that changes with
+it), joins with one row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
 the hook nor the worker changes.
 
 #### Trade-offs

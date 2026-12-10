@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{mpsc, Arc, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use parking_lot::RwLock;
 
@@ -18,7 +19,10 @@ use crate::decoder::{decode_event, decode_topology_event, PropertyChange, Topolo
 use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
-use crate::property::{Position, Property, Scope, SleepTimer};
+use crate::property::{
+    CrossfadeMode, CurrentTrack, PlayMode, PlaybackState, Position, Property, Scope, SleepTimer,
+    TransportActions,
+};
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
     Delivery, RefreshFn, StateStore, StateWatchRegistry, WatchCounts, WriteStamp,
@@ -65,6 +69,12 @@ pub(crate) fn spawn_state_event_worker(
         tracing::info!("state event worker stopped");
     })
 }
+
+/// How long before the topology says a speaker became a coordinator an event
+/// the gate held for it may have been sent and still be applied. Live, a
+/// speaker leaving a group sent its own AVTransport NOTIFY about 0.2 s before
+/// the topology NOTIFY. Anything older is from its time as a member.
+const HELD_EVENT_WINDOW: Duration = Duration::from_secs(5);
 
 /// Escalate the panic log every N panics so a repeatedly-failing decode path is
 /// impossible to miss in a long-running log.
@@ -262,7 +272,7 @@ fn handle_event(
                 view_speaks_for(member, event.speaker_ip, &store, &deliveries)
             });
         }
-        apply_topology_changes(
+        let flipped = apply_topology_changes(
             store,
             watched,
             fanout,
@@ -270,7 +280,29 @@ fn handle_event(
             topology_changes,
             stamp,
         );
-        return Vec::new();
+        let mut stale = Vec::new();
+        for (speaker_id, held) in flipped {
+            let recent = held.iter().filter(|held| {
+                event.observed_at.duration_since(held.observed_at) <= HELD_EVENT_WINDOW
+            });
+            for held_event in recent {
+                stale.extend(handle_event(
+                    held_event,
+                    store,
+                    watched,
+                    fanout,
+                    ip_to_speaker,
+                    deliveries,
+                ));
+            }
+            stale.extend(coordinator_change_refreshes(
+                COORDINATOR_OWNED,
+                &store.read(),
+                &watched.read(),
+                &speaker_id,
+            ));
+        }
+        return stale;
     }
 
     // Look up speaker_id from IP for non-topology events
@@ -335,10 +367,14 @@ fn handle_event(
 
         if !is_coordinator {
             tracing::debug!(
-                "skipping PerCoordinator {:?} event from non-coordinator {}",
+                "holding PerCoordinator {:?} event from non-coordinator {}",
                 event.service,
                 speaker_id.as_str()
             );
+            store
+                .write()
+                .held
+                .insert((speaker_id, event.service), event.clone());
             return Vec::new();
         }
     }
@@ -496,6 +532,46 @@ fn refresh_targets(
         .collect()
 }
 
+/// The key of every property a group member reads from its coordinator
+/// ([`reads_coordinator`]). A speaker that becomes or stops being a
+/// coordinator drops its copy of all of them, so a watched one is fetched
+/// again (see [`coordinator_change_refreshes`]).
+const COORDINATOR_OWNED: &[&str] = &[
+    PlaybackState::KEY,
+    Position::KEY,
+    CurrentTrack::KEY,
+    PlayMode::KEY,
+    CrossfadeMode::KEY,
+    TransportActions::KEY,
+    SleepTimer::KEY,
+];
+
+/// The `(speaker, property key)` pairs to fetch again after `speaker_id`
+/// became or stopped being a coordinator: every key of `owned` watched on the
+/// speaker or on a member of the group it now coordinates. Such a watch now
+/// reads another speaker's copy, which may be missing or out of date, and no
+/// event may come to fill it (a member's watch stays subscribed to the speaker
+/// it was subscribed to), so the pair is fetched from the speaker's
+/// coordinator.
+fn coordinator_change_refreshes(
+    owned: &[&'static str],
+    store: &StateStore,
+    watched: &WatchCounts,
+    speaker_id: &SpeakerId,
+) -> Vec<(SpeakerId, &'static str)> {
+    let coordinator = store.resolve_coordinator(speaker_id);
+    let members = resolve_group_members(store, speaker_id);
+    owned
+        .iter()
+        .filter(|key| {
+            std::iter::once(speaker_id)
+                .chain(&members)
+                .any(|id| is_pair_watched(watched, id, key))
+        })
+        .map(|key| (coordinator.clone(), *key))
+        .collect()
+}
+
 /// Whether the topology view sent from `sender_ip` may set `member`'s own
 /// attributes (battery, ...).
 ///
@@ -527,6 +603,12 @@ fn view_speaks_for(
 /// 3. Updates GroupMembership and Battery for each speaker
 /// 4. Updates boot_seq, speaker IPs, and home theaters
 /// 5. Emits change events for watched GroupMembership and Battery properties
+/// 6. Forgets the coordinator-owned values and counters of every speaker that
+///    became or stopped being a coordinator (see
+///    [`StateStore::forget_coordinator_values`])
+///
+/// Returns each such speaker, with the events the coordinator gate held for it
+/// if it is now a coordinator, for the caller to apply.
 ///
 /// A topology event with no groups is treated as a *partial* event and ignored,
 /// not as "the household has no groups" — see the early return below.
@@ -541,7 +623,7 @@ fn apply_topology_changes(
     ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     changes: TopologyChanges,
     stamp: WriteStamp,
-) {
+) -> Vec<(SpeakerId, Vec<EnrichedEvent>)> {
     tracing::debug!(
         "applying topology changes: {} groups, {} memberships",
         changes.groups.len(),
@@ -567,12 +649,21 @@ fn apply_topology_changes(
             changes.speaker_ips.len(),
             changes.home_theaters.len()
         );
-        return;
+        return Vec::new();
     }
 
     // Apply all changes within a single write lock
-    let (speaker_writes, ip_updates) = {
+    let (speaker_writes, ip_updates, flipped) = {
         let mut store = store.write();
+        let listed: Vec<SpeakerId> = changes
+            .groups
+            .iter()
+            .flat_map(|group| group.member_ids.iter().cloned())
+            .collect();
+        let was_coordinator: Vec<bool> = listed
+            .iter()
+            .map(|id| store.resolve_coordinator(id) == *id)
+            .collect();
 
         // 1. Clear existing groups, keeping the cached properties (volume, mute)
         //    of groups that come back unchanged. A full snapshot re-lists every
@@ -593,6 +684,27 @@ fn apply_topology_changes(
         }
         for (group_id, props) in kept_props {
             store.group_props.insert(group_id, props);
+        }
+
+        // A speaker that joined a group kept the values it had as a
+        // coordinator, and one that left kept the ones from when it joined:
+        // the gate drops a member's own events, so nothing updated them in
+        // between. Reads resolve to its own copy again once it leaves.
+        let mut flipped = Vec::new();
+        for (speaker_id, was) in listed.into_iter().zip(was_coordinator) {
+            let is = store.resolve_coordinator(&speaker_id) == speaker_id;
+            if is == was {
+                continue;
+            }
+            let held = store.forget_coordinator_values(&speaker_id);
+            for row in REFRESH_TRIGGERS
+                .iter()
+                .filter(|row| (row.reads_coordinator)())
+            {
+                store.forget_counter(&speaker_id, row.key);
+            }
+            // Held events are a member's own: only a coordinator's apply.
+            flipped.push((speaker_id, if is { held } else { Vec::new() }));
         }
 
         // 3. Update GroupMembership and Battery for each speaker and track
@@ -638,7 +750,7 @@ fn apply_topology_changes(
         // 6. Store each main speaker's satellites
         store.home_theaters = changes.home_theaters.into_iter().collect();
 
-        (speaker_writes, changed_ips)
+        (speaker_writes, changed_ips, flipped)
     };
 
     // Update ip_to_speaker reverse map (outside store lock)
@@ -663,6 +775,8 @@ fn apply_topology_changes(
             fanout.send(ChangeEvent::new(speaker_id, change, stamp));
         }
     }
+
+    flipped
 }
 
 /// Resolve the non-coordinator group members for the given coordinator speaker.
@@ -2661,6 +2775,218 @@ mod tests {
             targets(&watched.read()),
             vec![],
             "a later repeat is still a repeat; the new watch fetched its own value"
+        );
+    }
+
+    // ========================================================================
+    // A speaker joining a group and leaving it again
+    // ========================================================================
+
+    use sonos_api::services::av_transport::state::AVTransportState;
+
+    const BASEMENT_IP: &str = "192.0.2.89";
+
+    /// The Roam and the Basement, standalone, with nothing watched.
+    struct Regrouping {
+        store: Arc<RwLock<StateStore>>,
+        watched: Arc<RwLock<WatchCounts>>,
+        fanout: EventFanout,
+        ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
+        roam: SpeakerId,
+        basement: SpeakerId,
+    }
+
+    impl Regrouping {
+        fn new() -> Self {
+            let store = Arc::new(RwLock::new(StateStore::new()));
+            let mut ips = HashMap::new();
+            for (id, ip) in [("RINCON_ROAM", ROAM_IP), ("RINCON_BASEMENT", BASEMENT_IP)] {
+                store.write().add_speaker(make_speaker_info(id, id, ip));
+                ips.insert(ip.parse().unwrap(), SpeakerId::new(id));
+            }
+            let regrouping = Self {
+                store,
+                watched: Arc::new(RwLock::new(WatchCounts::new())),
+                fanout: EventFanout::new(),
+                ip_to_speaker: Arc::new(RwLock::new(ips)),
+                roam: SpeakerId::new("RINCON_ROAM"),
+                basement: SpeakerId::new("RINCON_BASEMENT"),
+            };
+            regrouping.run(topology(false));
+            regrouping
+        }
+
+        fn run(&self, event: EnrichedEvent) -> Vec<(SpeakerId, &'static str)> {
+            handle_event(
+                &event,
+                &self.store,
+                &self.watched,
+                &self.fanout,
+                &self.ip_to_speaker,
+                &no_deliveries(),
+            )
+        }
+
+        fn basement_playback_state(&self) -> Option<PlaybackState> {
+            self.store
+                .read()
+                .get_resolved::<PlaybackState>(&self.basement)
+        }
+    }
+
+    /// A NOTIFY from `ip`, observed now.
+    fn notify(ip: &str, service: Service, data: EventData) -> EnrichedEvent {
+        use sonos_events::{EventSource, RegistrationId};
+
+        EnrichedEvent::observed_at(
+            RegistrationId::new(1),
+            ip.parse().unwrap(),
+            service,
+            EventSource::UPnPNotification {
+                subscription_id: "uuid:test".to_string(),
+            },
+            data,
+            std::time::Instant::now(),
+        )
+    }
+
+    /// A topology NOTIFY: the Basement in the Roam's group, or on its own.
+    fn topology(basement_joined: bool) -> EnrichedEvent {
+        use sonos_api::services::zone_group_topology::events::{
+            ZoneGroupInfo, ZoneGroupMemberInfo,
+        };
+        use sonos_api::services::zone_group_topology::state::ZoneGroupTopologyState;
+
+        let member = |uuid: &str, ip: &str| {
+            let location = format!("http://{ip}:1400/xml/device_description.xml");
+            ZoneGroupMemberInfo::new(uuid, &location, uuid)
+        };
+        let roam = member("RINCON_ROAM", ROAM_IP);
+        let basement = member("RINCON_BASEMENT", BASEMENT_IP);
+        let groups = if basement_joined {
+            vec![ZoneGroupInfo::new(
+                "RINCON_ROAM",
+                "RINCON_ROAM:1",
+                vec![roam, basement],
+            )]
+        } else {
+            vec![
+                ZoneGroupInfo::new("RINCON_ROAM", "RINCON_ROAM:1", vec![roam]),
+                ZoneGroupInfo::new("RINCON_BASEMENT", "RINCON_BASEMENT:2", vec![basement]),
+            ]
+        };
+        notify(
+            ROAM_IP,
+            Service::ZoneGroupTopology,
+            EventData::ZoneGroupTopology(ZoneGroupTopologyState::new(groups)),
+        )
+    }
+
+    /// The Basement's own AVTransport NOTIFY.
+    fn basement_avt(edit: impl FnOnce(&mut AVTransportState)) -> EnrichedEvent {
+        let mut state = AVTransportState::default();
+        edit(&mut state);
+        notify(
+            BASEMENT_IP,
+            Service::AVTransport,
+            EventData::AVTransport(state),
+        )
+    }
+
+    fn transport_state(state: &'static str) -> EnrichedEvent {
+        basement_avt(|avt| avt.transport_state = Some(state.to_string()))
+    }
+
+    /// Live (Basement and Roam, 2026-12-09): a speaker's own AVTransport
+    /// NOTIFY arrives about 0.2 s before the topology NOTIFY, both when it
+    /// joins and when it leaves. So its join NOTIFY lands in its own copy, and
+    /// its leave NOTIFY reaches the gate while it is still a member.
+    #[test]
+    fn test_a_speaker_leaving_a_group_reads_the_state_it_sent_on_leaving() {
+        let group = Regrouping::new();
+        group.run(transport_state("PAUSED_PLAYBACK"));
+        group.run(topology(true));
+
+        group.run(transport_state("STOPPED"));
+        assert_eq!(
+            group.basement_playback_state(),
+            None,
+            "a member reads the Roam's state, which nobody sent"
+        );
+        group.run(topology(false));
+
+        assert_eq!(
+            group.basement_playback_state(),
+            Some(PlaybackState::Stopped)
+        );
+    }
+
+    /// With no NOTIFY of its own on leaving, a speaker that left a group has
+    /// no value rather than the one it had when it joined.
+    #[test]
+    fn test_a_speaker_leaving_a_group_forgets_what_it_had_before() {
+        let group = Regrouping::new();
+        group.run(transport_state("PAUSED_PLAYBACK"));
+        group.run(topology(true));
+        group.run(topology(false));
+
+        assert_eq!(group.basement_playback_state(), None);
+    }
+
+    /// An event the speaker sent long before it left describes it as a
+    /// member, so it is not applied when it leaves.
+    #[test]
+    fn test_a_speaker_leaving_a_group_ignores_its_old_member_events() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        let mut old = transport_state("PAUSED_PLAYBACK");
+        old.observed_at -= HELD_EVENT_WINDOW + Duration::from_secs(1);
+        group.run(old);
+        group.run(topology(false));
+
+        assert_eq!(group.basement_playback_state(), None);
+    }
+
+    /// A member's watch stays subscribed to its old coordinator, so after it
+    /// leaves no event fills the values it dropped: every watched one is
+    /// fetched again from the speaker itself.
+    #[test]
+    fn test_a_speaker_leaving_a_group_refetches_its_watched_coordinator_values() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.basement, PlaybackState::KEY);
+        retain_direct_watch(&group.watched, &group.basement, CurrentTrack::KEY);
+
+        assert_eq!(
+            group.run(topology(false)),
+            vec![
+                (group.basement.clone(), PlaybackState::KEY),
+                (group.basement.clone(), CurrentTrack::KEY),
+            ]
+        );
+    }
+
+    /// Values events do not carry are fetched again for a watch that now reads
+    /// another speaker's copy, and the speaker's counters start afresh.
+    #[test]
+    fn test_regrouping_refetches_watched_values_events_do_not_carry() {
+        let group = Regrouping::new();
+        retain_direct_watch(&group.watched, &group.basement, SleepTimer::KEY);
+        let sleep_timer =
+            |generation| basement_avt(|avt| avt.sleep_timer_generation = Some(generation));
+        let basement = vec![(group.basement.clone(), SleepTimer::KEY)];
+        assert_eq!(group.run(sleep_timer(8)), basement);
+
+        assert_eq!(
+            group.run(topology(true)),
+            vec![(group.roam.clone(), SleepTimer::KEY)],
+            "joined: the Roam's timer"
+        );
+        assert_eq!(group.run(topology(false)), basement, "left: its own again");
+        assert_eq!(
+            group.run(sleep_timer(8)),
+            basement,
+            "the generation from before it joined is not a repeat"
         );
     }
 }
