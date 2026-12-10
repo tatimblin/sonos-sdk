@@ -701,16 +701,28 @@ impl Position {
 /// Information about the currently playing track
 ///
 /// `#[non_exhaustive]` so fields can be added without a breaking change.
-/// Outside this crate a struct literal, even with `..CurrentTrack::new()`, does
-/// not compile: start from [`CurrentTrack::new`] and set the fields you need.
+/// Outside this crate a struct literal does not compile, and neither does
+/// struct-update syntax (`CurrentTrack { title: .., ..CurrentTrack::new() }`).
+/// Start from [`CurrentTrack::new`] and chain a `with_*` setter for each field
+/// you need; each takes anything that converts into a `String`:
 ///
 /// ```
 /// # use sonos_state::CurrentTrack;
-/// let mut track = CurrentTrack::new();
-/// track.title = Some("Song".to_string());
-/// track.artist = Some("Artist".to_string());
+/// let track = CurrentTrack::new()
+///     .with_title("Song")
+///     .with_artist("Artist")
+///     .with_album("Album")
+///     .with_album_art_uri("/getaa?s=1&u=x-sonos-spotify")
+///     .with_uri(String::from("x-sonos-spotify:track"));
 /// assert_eq!(track.display(), "Artist - Song");
+/// assert_eq!(track.title.as_deref(), Some("Song"));
+/// assert_eq!(track.artist.as_deref(), Some("Artist"));
+/// assert_eq!(track.album.as_deref(), Some("Album"));
+/// assert_eq!(track.album_art_uri.as_deref(), Some("/getaa?s=1&u=x-sonos-spotify"));
+/// assert_eq!(track.uri.as_deref(), Some("x-sonos-spotify:track"));
 /// ```
+///
+/// Assigning the public fields of a `mut` binding also works.
 ///
 /// ```compile_fail
 /// use sonos_state::CurrentTrack;
@@ -755,6 +767,36 @@ impl CurrentTrack {
         }
     }
 
+    /// Set [`title`](Self::title).
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set [`artist`](Self::artist).
+    pub fn with_artist(mut self, artist: impl Into<String>) -> Self {
+        self.artist = Some(artist.into());
+        self
+    }
+
+    /// Set [`album`](Self::album).
+    pub fn with_album(mut self, album: impl Into<String>) -> Self {
+        self.album = Some(album.into());
+        self
+    }
+
+    /// Set [`album_art_uri`](Self::album_art_uri).
+    pub fn with_album_art_uri(mut self, album_art_uri: impl Into<String>) -> Self {
+        self.album_art_uri = Some(album_art_uri.into());
+        self
+    }
+
+    /// Set [`uri`](Self::uri).
+    pub fn with_uri(mut self, uri: impl Into<String>) -> Self {
+        self.uri = Some(uri.into());
+        self
+    }
+
     /// Check if the track has any meaningful content
     pub fn is_empty(&self) -> bool {
         self.title.is_none() && self.artist.is_none() && self.uri.is_none()
@@ -787,8 +829,7 @@ impl CurrentTrack {
     ///
     /// ```
     /// # use sonos_state::CurrentTrack;
-    /// let mut track = CurrentTrack::new();
-    /// track.album_art_uri = Some("/getaa?s=1&u=x-sonos-spotify".to_string());
+    /// let track = CurrentTrack::new().with_album_art_uri("/getaa?s=1&u=x-sonos-spotify");
     /// assert_eq!(
     ///     track.album_art_url("192.168.1.20".parse().unwrap()).as_deref(),
     ///     Some("http://192.168.1.20:1400/getaa?s=1&u=x-sonos-spotify"),

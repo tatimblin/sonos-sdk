@@ -1553,7 +1553,8 @@ should depend on `sonos-sdk`.
 |-----|-----------|-------|
 | `StateManager`, `ChangeEvent`, `ChangeIterator` | Internal | Shaped by SDK needs |
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
-| `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): call `CurrentTrack::new()` and assign fields, or `Position::new(position_ms, duration_ms)` |
+| `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): chain setters (`CurrentTrack::new().with_title(..).with_artist(..)`; one `with_*` per field, each `impl Into<String>`) or assign fields, and use `Position::new(position_ms, duration_ms)` |
+| `RawVariable` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `RawVariable::new(service, variable, value)`, plus `.with_channel(..)` for a channel |
 | `Scope` | Internal | `#[non_exhaustive]` since 0.15, so a household-wide scope can be added; a downstream `match` needs a wildcard arm |
 | `Balance` | Internal, re-exported by `sonos-sdk` | Two public `u8` fields, `left` and `right`; `Balance::new` clamps each to 100 |
 | `Battery`, `ChargingState` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `Battery::new(level, charging, temperature_c)` or `Battery::from_more_info`; a `match` on `ChargingState` needs a wildcard arm |
