@@ -82,6 +82,7 @@ Services that are started but have gaps across layers.
 - [x] RenderingControl: `output_fixed` from `OutputFixed` (evented; fetched and polled with the new `GetOutputFixed`). Read-only: the SDK has no `SetOutputFixed`
 - [x] AVTransport events: `transport_actions` from `CurrentTransportActions` (evented; polled with `GetCurrentTransportActions`)
 - [x] AVTransport events: `valid_play_modes` from `CurrentValidPlayModes` (event-only: no action returns it). While watched and delivered by NOTIFY, `set_play_mode` refuses a mode it leaves out instead of the Spotify Connect silent no-op
+- [x] AVTransport events: `media_source` from `AVTransportURI` and `AVTransportURIMetaData` (evented; polled with `GetMediaInfo`): what the group plays from (queue, TV, line-in, Spotify Connect...) and the source's name
 
 ### Tier 3: Reliability Under Firewall
 

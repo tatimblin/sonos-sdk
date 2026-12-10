@@ -220,6 +220,7 @@ pub struct Speaker {
     pub sleep_timer: SleepTimerHandle,        // fetched when its generation moves (§4.7)
     pub transport_actions: TransportActionsHandle, // coordinator's; replaces get_current_transport_actions()
     pub valid_play_modes: ValidPlayModesHandle, // coordinator's; event-only, no fetch()
+    pub media_source: MediaSourceHandle,      // coordinator's transport URI and source name
 
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
@@ -997,7 +998,7 @@ skipped.
 
 `FETCHES` has a row for every key the state layer can ask for: the two above and the other
 coordinator-owned properties (`PlaybackState`, `CurrentTrack`, `PlayMode`, `CrossfadeMode`,
-`TransportActions`). Another value that events omit, or only hint at (a counter that changes with
+`TransportActions`, `MediaSource`). Another value that events omit, or only hint at (a counter that changes with
 it), joins with one row in each table, whether a decoded change or any NOTIFY from its service marks it stale. Neither
 the hook nor the worker changes.
 
@@ -1100,7 +1101,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | Type | Purpose |
 |------|---------|
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
-| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
+| `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes`, `MediaSource` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
@@ -1673,7 +1674,8 @@ answers `GetRemainingSleepTimerDuration` with UPnP error 800. The dropped fields
 `RecQualityMode` is always `NOT_IMPLEMENTED`, and `CurrentSleepTimerGeneration` is the change
 counter the SDK reads from events. The rule is one API per value: a getter stays only while it
 returns something no handle has (`get_media_info()`, `get_device_capabilities()`,
-`get_running_alarm_properties()`).
+`get_running_alarm_properties()`). `speaker.media_source` now covers `get_media_info()`'s
+`current_uri` and `current_uri_meta_data`; the getter stays for `nr_tracks`.
 
 0.12 removed the `get_*` aliases deprecated since 0.2.0 (`get_speaker_by_name` → `speaker`,
 `get_speaker_by_id` → `speaker_by_id`, `get_group_by_id` → `group_by_id`, `get_group_by_name` →

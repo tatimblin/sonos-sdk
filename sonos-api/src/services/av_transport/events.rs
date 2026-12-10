@@ -84,6 +84,12 @@ struct AVTransportInstance {
 
     #[serde(rename = "CurrentValidPlayModes", default)]
     pub current_valid_play_modes: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "AVTransportURI", default)]
+    pub av_transport_uri: Option<xml_utils::ValueAttribute>,
+
+    #[serde(rename = "AVTransportURIMetaData", default)]
+    pub av_transport_uri_metadata: Option<xml_utils::ValueAttribute>,
 }
 
 impl AVTransportEvent {
@@ -265,6 +271,28 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
+    /// Get the transport URI: what the group plays from (`x-rincon-queue:` for
+    /// the queue, `x-rincon:` for a group member, `""` when nothing is loaded)
+    pub fn av_transport_uri(&self) -> Option<String> {
+        self.property
+            .last_change
+            .instance
+            .av_transport_uri
+            .as_ref()
+            .map(|v| v.val.clone())
+    }
+
+    /// Get the transport URI's DIDL-Lite metadata; its `dc:title` names the
+    /// source, such as a radio station
+    pub fn av_transport_uri_metadata(&self) -> Option<String> {
+        self.property
+            .last_change
+            .instance
+            .av_transport_uri_metadata
+            .as_ref()
+            .map(|v| v.val.clone())
+    }
+
     /// Convert parsed UPnP event to canonical state representation.
     pub fn into_state(&self) -> super::state::AVTransportState {
         super::state::AVTransportState {
@@ -286,6 +314,8 @@ impl AVTransportEvent {
             sleep_timer_generation: self.sleep_timer_generation(),
             current_transport_actions: self.current_transport_actions(),
             current_valid_play_modes: self.current_valid_play_modes(),
+            av_transport_uri: self.av_transport_uri(),
+            av_transport_uri_metadata: self.av_transport_uri_metadata(),
         }
     }
 
@@ -329,6 +359,8 @@ mod tests {
                 sleep_timer_generation: None,
                 current_transport_actions: None,
                 current_valid_play_modes: None,
+                av_transport_uri: None,
+                av_transport_uri_metadata: None,
             },
         };
 
@@ -407,6 +439,8 @@ mod tests {
                         sleep_timer_generation: None,
                         current_transport_actions: None,
                         current_valid_play_modes: None,
+                        av_transport_uri: None,
+                        av_transport_uri_metadata: None,
                     },
                 },
             },
@@ -512,5 +546,35 @@ mod tests {
 
         let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
         assert_eq!(state.current_valid_play_modes.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn test_av_transport_uri_and_metadata_parse() {
+        // From the Roam's first NOTIFY while Spotify Connect played. The
+        // metadata is DIDL-Lite escaped once more inside the attribute.
+        let xml = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+            <e:property>
+                <LastChange>&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/"&gt;
+                    &lt;InstanceID val="0"&gt;
+                        &lt;AVTransportURI val=&quot;x-sonos-vli:RINCON_C43875CA135801400:2,spotify:f72f&quot;/&gt;
+                        &lt;AVTransportURIMetaData val=&quot;&amp;lt;DIDL-Lite xmlns:dc=&amp;quot;http://purl.org/dc/elements/1.1/&amp;quot; xmlns=&amp;quot;urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/&amp;quot;&amp;gt;&amp;lt;item id=&amp;quot;spotify&amp;quot;&amp;gt;&amp;lt;dc:title&amp;gt;Spotify&amp;lt;/dc:title&amp;gt;&amp;lt;/item&amp;gt;&amp;lt;/DIDL-Lite&amp;gt;&quot;/&gt;
+                    &lt;/InstanceID&gt;
+                &lt;/Event&gt;</LastChange>
+            </e:property>
+        </e:propertyset>"#;
+
+        let state = AVTransportEvent::from_xml(xml).unwrap().into_state();
+        assert_eq!(
+            state.av_transport_uri.as_deref(),
+            Some("x-sonos-vli:RINCON_C43875CA135801400:2,spotify:f72f")
+        );
+        assert_eq!(
+            state.av_transport_uri_metadata.as_deref(),
+            Some(
+                "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+                 xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\">\
+                 <item id=\"spotify\"><dc:title>Spotify</dc:title></item></DIDL-Lite>"
+            )
+        );
     }
 }

@@ -32,6 +32,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `SleepTimer` | `sleep_timer` | AVTransport | `speaker.sleep_timer` | yes (`GetRemainingSleepTimerDuration`) | yes (fetched when `SleepTimerGeneration` moves) |
 | `TransportActions` | `transport_actions` | AVTransport | `speaker.transport_actions` | yes (`GetCurrentTransportActions`) | yes |
 | `ValidPlayModes` | `valid_play_modes` | AVTransport | `speaker.valid_play_modes` | **no** | yes |
+| `MediaSource` | `media_source` | AVTransport | `speaker.media_source` | yes (`GetMediaInfo`) | yes |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |

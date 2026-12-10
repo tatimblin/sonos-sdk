@@ -215,6 +215,21 @@ if track.source() == Some(PlaybackSource::GroupFollower) {
 }
 ```
 
+The track URI does not show queue playback. `media_source` is what the group
+plays from: the transport URI, classified the same way, and the source's name
+(a radio station, or `"Spotify"` for Spotify Connect). It is the group
+coordinator's value, so a group member reports its group's source:
+
+```rust
+let media = speaker.media_source.fetch()?;
+match media.source() {
+    Some(PlaybackSource::Queue) => println!("playing the queue"),
+    Some(PlaybackSource::Tv) => println!("playing the TV"),
+    None => println!("nothing loaded"),
+    Some(other) => println!("{other:?} {}", media.title.as_deref().unwrap_or("")),
+}
+```
+
 Watch for track changes:
 
 ```rust

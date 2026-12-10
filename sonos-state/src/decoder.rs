@@ -18,10 +18,10 @@ use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupInfo, GroupMembership,
-    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
-    OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume,
+    GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MediaSource, MusicSurroundLevel, Mute,
+    NightMode, OutputFixed, PlayMode, PlaybackState, Position, RoomName, SleepTimer,
+    SpeechEnhancement, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -105,6 +105,7 @@ pub enum PropertyChange {
     SleepTimer(SleepTimer),
     TransportActions(TransportActions),
     ValidPlayModes(ValidPlayModes),
+    MediaSource(MediaSource),
     GroupMembership(GroupMembership),
     Battery(Battery),
     RoomName(RoomName),
@@ -157,6 +158,7 @@ impl PropertyChange {
             PropertyChange::SleepTimer(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::TransportActions(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::ValidPlayModes(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::MediaSource(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::GroupMembership(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::Battery(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::RoomName(v) => store.set(speaker_id, v.clone(), stamp),
@@ -230,6 +232,7 @@ impl PropertyChange {
             PropertyChange::SleepTimer(_) => SleepTimer::KEY,
             PropertyChange::TransportActions(_) => TransportActions::KEY,
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::KEY,
+            PropertyChange::MediaSource(_) => MediaSource::KEY,
             PropertyChange::GroupMembership(_) => GroupMembership::KEY,
             PropertyChange::Battery(_) => Battery::KEY,
             PropertyChange::RoomName(_) => RoomName::KEY,
@@ -268,6 +271,7 @@ impl PropertyChange {
             PropertyChange::SleepTimer(_) => SleepTimer::SCOPE,
             PropertyChange::TransportActions(_) => TransportActions::SCOPE,
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::SCOPE,
+            PropertyChange::MediaSource(_) => MediaSource::SCOPE,
             PropertyChange::GroupMembership(_) => GroupMembership::SCOPE,
             PropertyChange::Battery(_) => Battery::SCOPE,
             PropertyChange::RoomName(_) => RoomName::SCOPE,
@@ -306,6 +310,7 @@ impl PropertyChange {
             PropertyChange::SleepTimer(_) => SleepTimer::SERVICE,
             PropertyChange::TransportActions(_) => TransportActions::SERVICE,
             PropertyChange::ValidPlayModes(_) => ValidPlayModes::SERVICE,
+            PropertyChange::MediaSource(_) => MediaSource::SERVICE,
             PropertyChange::GroupMembership(_) => GroupMembership::SERVICE,
             PropertyChange::Battery(_) => Battery::SERVICE,
             PropertyChange::RoomName(_) => RoomName::SERVICE,
@@ -541,6 +546,15 @@ fn decode_av_transport(event: &AVTransportState) -> Vec<PropertyChange> {
     if let Some(modes) = &event.current_valid_play_modes {
         changes.push(PropertyChange::ValidPlayModes(ValidPlayModes::from_upnp(
             modes,
+        )));
+    }
+
+    // MediaSource: the URI and its metadata arrive together, only when the
+    // source changed. An empty URI is a value: nothing is loaded.
+    if let Some(uri) = &event.av_transport_uri {
+        let metadata = event.av_transport_uri_metadata.as_deref().unwrap_or("");
+        changes.push(PropertyChange::MediaSource(MediaSource::from_upnp(
+            uri, metadata,
         )));
     }
 
@@ -859,7 +873,7 @@ fn character_reference_len(tail: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::property::ChargingState;
+    use crate::property::{ChargingState, PlaybackSource};
 
     #[test]
     fn test_parse_duration_ms() {
@@ -1319,6 +1333,43 @@ mod tests {
             matches!(
                 changes.as_slice(),
                 [PropertyChange::ValidPlayModes(modes)] if modes.iter().next().is_none()
+            ),
+            "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_media_source() {
+        let mut event = AVTransportState::default();
+        event.av_transport_uri = Some("x-sonos-vli:RINCON_C43875CA135801400:2,spotify:f72f".into());
+        event.av_transport_uri_metadata = Some(
+            "<DIDL-Lite><item id=\"spotify\"><dc:title>Spotify</dc:title></item></DIDL-Lite>"
+                .into(),
+        );
+
+        let changes = decode_av_transport(&event);
+        assert!(
+            matches!(
+                changes.as_slice(),
+                [PropertyChange::MediaSource(source)]
+                    if source.source() == Some(PlaybackSource::VirtualLineIn)
+                        && source.title.as_deref() == Some("Spotify")
+            ),
+            "got {changes:?}"
+        );
+    }
+
+    #[test]
+    fn test_decode_av_transport_empty_media_source() {
+        // A speaker leaving a group sends AVTransportURI="" and no metadata.
+        let mut event = AVTransportState::default();
+        event.av_transport_uri = Some(String::new());
+
+        let changes = decode_av_transport(&event);
+        assert!(
+            matches!(
+                changes.as_slice(),
+                [PropertyChange::MediaSource(source)] if source.is_empty() && source.title.is_none()
             ),
             "got {changes:?}"
         );

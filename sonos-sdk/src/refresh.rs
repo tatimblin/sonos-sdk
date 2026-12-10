@@ -20,8 +20,8 @@ use std::thread;
 use sonos_api::SonosClient;
 use sonos_state::property::Property;
 use sonos_state::{
-    CrossfadeMode, CurrentTrack, PlayMode, PlaybackState, Position, RefreshFn, SleepTimer,
-    SpeakerId, StateManager, TransportActions,
+    CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position, RefreshFn,
+    SleepTimer, SpeakerId, StateManager, TransportActions,
 };
 
 use crate::property::{Fetchable, PropertyHandle, SpeakerContext};
@@ -43,6 +43,7 @@ const FETCHES: &[(&str, Fetch)] = &[
     (PlayMode::KEY, fetch_into_store::<PlayMode>),
     (CrossfadeMode::KEY, fetch_into_store::<CrossfadeMode>),
     (TransportActions::KEY, fetch_into_store::<TransportActions>),
+    (MediaSource::KEY, fetch_into_store::<MediaSource>),
 ];
 
 /// The properties events never carry, so a new watch starts from a fresh copy.
@@ -222,6 +223,7 @@ mod tests {
             PlayMode::KEY,
             CrossfadeMode::KEY,
             TransportActions::KEY,
+            MediaSource::KEY,
         ] {
             assert!(fetch_for(key).is_some(), "{key}");
             assert!(!refreshes(key), "{key}: events carry it");

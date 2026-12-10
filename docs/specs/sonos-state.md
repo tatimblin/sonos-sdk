@@ -411,11 +411,16 @@ so `remaining_ms` stays the last fetched snapshot until something reads or sets 
 `ValidPlayModes` does the same for `CurrentValidPlayModes` (`SHUFFLE`, `REPEAT`, `REPEATONE`,
 `CROSSFADE`; empty on Spotify Connect), and `allows(PlayMode)` says whether a mode's shuffle and
 repeat are both allowed (`Normal` always is). No action returns it, so it is event-only; it is
-coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fetch. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
+coordinator-owned but not in `COORDINATOR_OWNED`, because there is nothing to fetch.
+`MediaSource` is the transport URI (`AVTransportURI`, `""` when nothing is loaded) with the
+`dc:title` of its metadata (`AVTransportURIMetaData`); both arrive in the same NOTIFY when the
+source changes, and the decoder emits it only for an event carrying the URI. A group member
+reports `x-rincon:{coordinator}` for itself, so it is coordinator-owned like `TransportActions`. `Topology` is not a property: it is the plain data type `initialize()` takes and unpacks
 into the speaker and group maps, so nothing stores it whole. `GroupInfo` is a plain data type
 carried inside it. `PlaybackSource` is likewise a plain enum: `PlaybackSource::from_uri` classifies a
-URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track) and
-`CurrentTrack::source()` applies it to the track URI. Constructors clamp: `Volume::new` caps at 100 (:119), `Bass`/`Treble::new` clamp to
+URI by scheme (group follower, queue, TV, line-in, AirPlay/Connect, stream, track);
+`CurrentTrack::source()` applies it to the track URI and `MediaSource::source()` to the
+transport URI. Constructors clamp: `Volume::new` caps at 100 (:119), `Bass`/`Treble::new` clamp to
 ±10 (:173, :200), `GroupVolume::new` caps at 100 (:258).
 
 ---
@@ -591,7 +596,7 @@ left; now it reads `""`. Older held events describe it as a member and are not a
 
 Last, for each flipped speaker it asks for a fetch of every coordinator-owned property
 (`COORDINATOR_OWNED`: `PlaybackState`, `Position`, `CurrentTrack`, `PlayMode`,
-`CrossfadeMode`, `TransportActions`, `SleepTimer`) that is watched on the speaker or on a member
+`CrossfadeMode`, `TransportActions`, `SleepTimer`, `MediaSource`) that is watched on the speaker or on a member
 of the group it now coordinates (`coordinator_change_refreshes`), from the speaker's
 coordinator: the watch now reads another speaker's copy, which may be missing or out of date,
 and an event may not come to fill it soon. The moved watch's new subscription (see below)
