@@ -433,7 +433,16 @@ so `remaining_ms` stays the last fetched snapshot until something reads or sets 
 member's own copy) and `0:00:00` (nothing loaded). It rides on `CurrentTrack`, not `Position`:
 events never carry `RelTime`, so an event `Position` would pair the old track's playhead with
 the new track's length until the refresh worker's fetch; the decoder emits `Position` only when
-`RelTime` is present (polls).
+`RelTime` is present (polls). `CurrentTrack.uri` is `None` for an empty `CurrentTrackURI`
+(nothing loaded), as the fetch reads it.
+
+A poll and a NOTIFY of the same AVTransport state decode to the same `PropertyChange`s, apart
+from the event-only `AlarmRunning`, `SnoozeRunning`, `ValidPlayModes` and `NextTrack` (no
+action returns them, so a poll leaves the evented value standing) and the poll-only
+`Position`. `decoder::av_transport_parity` checks this against three live captures
+(`src/fixtures/av_transport/`): Spotify Connect playing, Spotify Connect paused (whose title is
+a single space, read as no title) and nothing loaded. A new AVTransport property must be listed
+there as shared, event-only or poll-only.
 `TransportStatus` is `Ok`, `ErrorOccurred`, or `Other(String)` for any other value of
 `TransportStatus` (events) and `CurrentTransportStatus` (`GetTransportInfo`); it is
 coordinator-owned like `PlaybackState` and in `COORDINATOR_OWNED`.

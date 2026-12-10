@@ -46,10 +46,9 @@ pub struct AVTransportState {
     /// Current transport status (OK, ERROR_OCCURRED, etc.)
     pub transport_status: Option<String>,
 
-    /// Current playback speed
-    pub speed: Option<String>,
-
-    /// Current track URI
+    /// Current track URI (`CurrentTrackURI`). A poll reads it from
+    /// `GetPositionInfo` as a NOTIFY would give it: see
+    /// [`GetPositionInfoResponse::current_track_uri`].
     pub current_track_uri: Option<String>,
 
     /// Track duration
@@ -58,20 +57,15 @@ pub struct AVTransportState {
     /// Current track metadata (DIDL-Lite XML)
     pub track_metadata: Option<String>,
 
-    /// Relative time position in current track
+    /// Playhead in the current track (`GetPositionInfo`'s `RelTime`). NOTIFYs
+    /// never carry it, so only a poll fills it.
     pub rel_time: Option<String>,
 
-    /// Absolute time position
-    pub abs_time: Option<String>,
-
     /// The current track's 1-based number in the transport's media, `0` when
-    /// there is none (`CurrentTrack`, `GetPositionInfo`'s `Track`). It is the
-    /// queue position while the group plays the queue.
+    /// there is none (`CurrentTrack`, `GetPositionInfo`'s `Track`; see
+    /// [`GetPositionInfoResponse::current_track_number`]). It is the queue
+    /// position while the group plays the queue.
     pub rel_count: Option<u32>,
-
-    /// Absolute track number.
-    /// UPnP returns i32 (-1 means "not implemented"); negative values map to None.
-    pub abs_count: Option<u32>,
 
     /// Current play mode (NORMAL, REPEAT_ALL, REPEAT_ONE, SHUFFLE, etc.)
     pub play_mode: Option<String>,
@@ -179,8 +173,13 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<AVTransportState> {
     ))
 }
 
-/// The state the poll's responses describe; only `transport` is required.
-fn from_responses(
+/// The state [`poll`]'s responses describe, as a NOTIFY of the same state
+/// would give it; only `transport` is required.
+///
+/// Values no action returns (`next_track_*`, `current_valid_play_modes`,
+/// `alarm_running`, `snooze_running`) stay `None`, and `rel_time` is filled
+/// only here, since no NOTIFY carries it.
+pub fn from_responses(
     transport: GetTransportInfoResponse,
     position: Option<GetPositionInfoResponse>,
     settings: Option<GetTransportSettingsResponse>,
@@ -192,18 +191,15 @@ fn from_responses(
     AVTransportState {
         transport_state: Some(transport.current_transport_state),
         transport_status: Some(transport.current_transport_status),
-        speed: Some(transport.current_speed),
-        current_track_uri: position.as_ref().map(|p| p.track_uri.clone()),
+        current_track_uri: position.as_ref().map(|p| p.current_track_uri()),
         track_duration: position.as_ref().map(|p| p.track_duration.clone()),
         track_metadata: position.as_ref().map(|p| p.track_meta_data.clone()),
         rel_time: position.as_ref().map(|p| p.rel_time.clone()),
-        abs_time: position.as_ref().map(|p| p.abs_time.clone()),
         // `Track`, as events send `CurrentTrack`. `RelCount` is a different
         // value: 2147483647 on every speaker here.
-        rel_count: position.as_ref().map(|p| p.track),
-        abs_count: position
+        rel_count: position
             .as_ref()
-            .and_then(|p| u32::try_from(p.abs_count).ok()),
+            .map(|p| p.current_track_number(media.as_ref().map_or(0, |m| m.nr_tracks))),
         play_mode: settings.map(|s| s.play_mode),
         crossfade_mode: crossfade.map(|c| c.crossfade_mode),
         av_transport_uri: media.as_ref().map(|m| m.current_uri.clone()),

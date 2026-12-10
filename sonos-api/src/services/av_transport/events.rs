@@ -40,9 +40,6 @@ struct AVTransportInstance {
     #[serde(rename = "TransportStatus", default)]
     pub transport_status: Option<xml_utils::ValueAttribute>,
 
-    #[serde(rename = "TransportPlaySpeed", default)]
-    pub speed: Option<xml_utils::ValueAttribute>,
-
     #[serde(rename = "CurrentTrackURI", default)]
     pub current_track_uri: Option<xml_utils::ValueAttribute>,
 
@@ -51,9 +48,6 @@ struct AVTransportInstance {
 
     #[serde(rename = "RelativeTimePosition", default)]
     pub rel_time: Option<xml_utils::ValueAttribute>,
-
-    #[serde(rename = "AbsoluteTimePosition", default)]
-    pub abs_time: Option<xml_utils::ValueAttribute>,
 
     #[serde(rename = "CurrentTrack", default)]
     pub rel_count: Option<xml_utils::ValueAttribute>,
@@ -126,16 +120,6 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
-    /// Get speed
-    pub fn speed(&self) -> Option<String> {
-        self.property
-            .last_change
-            .instance
-            .speed
-            .as_ref()
-            .map(|v| v.val.clone())
-    }
-
     /// Get current track URI
     pub fn current_track_uri(&self) -> Option<String> {
         self.property
@@ -166,16 +150,6 @@ impl AVTransportEvent {
             .map(|v| v.val.clone())
     }
 
-    /// Get absolute time
-    pub fn abs_time(&self) -> Option<String> {
-        self.property
-            .last_change
-            .instance
-            .abs_time
-            .as_ref()
-            .map(|v| v.val.clone())
-    }
-
     /// Get the current track number (`CurrentTrack`; 1-based, `0` for none)
     pub fn rel_count(&self) -> Option<u32> {
         self.property
@@ -184,11 +158,6 @@ impl AVTransportEvent {
             .rel_count
             .as_ref()
             .and_then(|v| v.val.parse().ok())
-    }
-
-    /// Get absolute count (not available)
-    pub fn abs_count(&self) -> Option<u32> {
-        None
     }
 
     /// Get play mode
@@ -321,14 +290,11 @@ impl AVTransportEvent {
         super::state::AVTransportState {
             transport_state: self.transport_state(),
             transport_status: self.transport_status(),
-            speed: self.speed(),
             current_track_uri: self.current_track_uri(),
             track_duration: self.track_duration(),
             track_metadata: self.track_metadata(),
             rel_time: self.rel_time(),
-            abs_time: self.abs_time(),
             rel_count: self.rel_count(),
-            abs_count: self.abs_count(),
             play_mode: self.play_mode(),
             crossfade_mode: self.crossfade_mode(),
             next_track_uri: self.next_track_uri(),
@@ -367,13 +333,9 @@ mod tests {
                 transport_status: Some(xml_utils::ValueAttribute {
                     val: "OK".to_string(),
                 }),
-                speed: Some(xml_utils::ValueAttribute {
-                    val: "1".to_string(),
-                }),
                 current_track_uri: None,
                 track_duration: None,
                 rel_time: None,
-                abs_time: None,
                 rel_count: None,
                 play_mode: None,
                 crossfade_mode: None,
@@ -435,9 +397,6 @@ mod tests {
                         transport_status: Some(xml_utils::ValueAttribute {
                             val: "OK".to_string(),
                         }),
-                        speed: Some(xml_utils::ValueAttribute {
-                            val: "1".to_string(),
-                        }),
                         current_track_uri: Some(xml_utils::ValueAttribute {
                             val: "x-sonos-spotify:track123".to_string(),
                         }),
@@ -447,7 +406,6 @@ mod tests {
                         rel_time: Some(xml_utils::ValueAttribute {
                             val: "0:01:30".to_string(),
                         }),
-                        abs_time: None,
                         rel_count: Some(xml_utils::ValueAttribute {
                             val: "1".to_string(),
                         }),
@@ -479,14 +437,12 @@ mod tests {
 
         assert_eq!(state.transport_state, Some("PLAYING".to_string()));
         assert_eq!(state.transport_status, Some("OK".to_string()));
-        assert_eq!(state.speed, Some("1".to_string()));
         assert_eq!(
             state.current_track_uri,
             Some("x-sonos-spotify:track123".to_string())
         );
         assert_eq!(state.track_duration, Some("0:03:45".to_string()));
         assert_eq!(state.rel_time, Some("0:01:30".to_string()));
-        assert_eq!(state.abs_time, None);
         assert_eq!(state.rel_count, Some(1));
         assert_eq!(state.play_mode, Some("NORMAL".to_string()));
         assert_eq!(state.crossfade_mode, Some("1".to_string()));

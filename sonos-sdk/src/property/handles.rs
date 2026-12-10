@@ -989,7 +989,9 @@ impl PropertyHandle<QueuePosition> {
     ///
     /// Two calls to the group coordinator: `GetPositionInfo` for the track
     /// number (`Track`) and `GetMediaInfo` for the count (`NrTracks`); no
-    /// single action returns both.
+    /// single action returns both. The number is read as a NOTIFY gives it
+    /// (`GetPositionInfoResponse::current_track_number`): Spotify Connect
+    /// answers `Track` `0` for its one track.
     #[must_use = "returns the fetched value from the device"]
     pub fn fetch(&self) -> Result<QueuePosition, SdkError> {
         let (target_id, target_ip) = self.context.state_manager.resolve_subscription_target(
@@ -1003,11 +1005,7 @@ impl PropertyHandle<QueuePosition> {
         let position = av_transport::get_position_info_operation()
             .build()
             .map_err(|e| build_error("GetPositionInfo", e))?;
-        let track = self
-            .context
-            .api_client
-            .execute_enhanced(&ip, position)?
-            .track;
+        let position = self.context.api_client.execute_enhanced(&ip, position)?;
         let media = av_transport::get_media_info_operation()
             .build()
             .map_err(|e| build_error("GetMediaInfo", e))?;
@@ -1016,7 +1014,7 @@ impl PropertyHandle<QueuePosition> {
             .api_client
             .execute_enhanced(&ip, media)?
             .nr_tracks;
-        let value = QueuePosition::new(track, total);
+        let value = QueuePosition::new(position.current_track_number(total), total);
 
         self.context.state_manager.set_property_stamped(
             &target_id,
@@ -1361,7 +1359,7 @@ impl Fetchable for CurrentTrack {
         track.artist = artist;
         track.album = album;
         track.album_art_uri = album_art_uri;
-        track.uri = Some(response.track_uri).filter(|s| !s.is_empty());
+        track.uri = Some(response.current_track_uri()).filter(|s| !s.is_empty());
         // `NOT_IMPLEMENTED` (streams, Spotify Connect) does not parse, and
         // `0:00:00` means nothing is loaded: both read as no duration.
         track.duration_ms =
@@ -3331,6 +3329,26 @@ mod tests {
         assert_eq!(duration("0:02:44"), Some(164_000));
         assert_eq!(duration("NOT_IMPLEMENTED"), None);
         assert_eq!(duration("0:00:00"), None);
+    }
+
+    #[test]
+    fn test_current_track_uri_from_response_names_the_track() {
+        // Spotify Connect: `TrackURI` names the source, the metadata the
+        // track, which is what a NOTIFY's `CurrentTrackURI` says.
+        let track = CurrentTrack::from_response(GetPositionInfoResponse {
+            track: 0,
+            track_duration: "0:26:09".to_string(),
+            track_meta_data: r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1"><res>x-sonos-spotify:spotify:episode:4FSn</res></item></DIDL-Lite>"#.to_string(),
+            track_uri: "x-sonos-vli:RINCON_001122AABB0301400:2,spotify:2931".to_string(),
+            rel_time: "0:00:00".to_string(),
+            abs_time: "NOT_IMPLEMENTED".to_string(),
+            rel_count: i32::MAX,
+            abs_count: i32::MAX,
+        });
+        assert_eq!(
+            track.uri.as_deref(),
+            Some("x-sonos-spotify:spotify:episode:4FSn")
+        );
     }
 
     #[test]

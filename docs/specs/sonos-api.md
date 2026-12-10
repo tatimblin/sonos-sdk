@@ -847,8 +847,9 @@ pub struct AVTransportEvent {
 }
 
 // Provides accessors for:
-// - transport_state(), transport_status(), speed()
-// - current_track_uri(), track_duration(), rel_time(), abs_time()
+// - transport_state(), transport_status()
+// - current_track_uri(), track_duration(), rel_time() (no NOTIFY carries RelTime; only `poll`
+//   fills it)
 // - play_mode(), crossfade_mode(), track_metadata(), next_track_uri(), queue_length()
 // - sleep_timer_generation(): 0 when no timer is set, else a counter moved on set/change
 // - current_transport_actions(): the raw comma list ("Set, Stop, Pause, Play, Next"),
@@ -864,6 +865,13 @@ pub struct AVTransportEvent {
 // - rel_count(), queue_length(): the current track's number (CurrentTrack, 0 for none) and the
 //   track count (NumberOfTracks), in every NOTIFY. `poll` reads them from GetPositionInfo's
 //   Track (not RelCount, which is 2147483647) and GetMediaInfo's NrTracks
+// - `poll` reads GetPositionInfo the way a NOTIFY reports the same state
+//   (`GetPositionInfoResponse::current_track_uri()`/`current_track_number()`): while Spotify
+//   Connect plays, TrackURI names the x-sonos-vli: source and Track is 0, where the NOTIFY
+//   names the track (the metadata's <res>) and says track 1. `state::from_responses` is that
+//   mapping on its own, public so sonos-state can test that both paths decode alike.
+//   TransportPlaySpeed, AbsoluteTimePosition and AbsCount are not modelled: NOTIFYs send
+//   NOT_IMPLEMENTED or nothing, and the actions answer 1, NOT_IMPLEMENTED and 2147483647
 // - alarm_running(), snooze_running(): r:AlarmRunning and r:SnoozeRunning as bools, in every
 //   NOTIFY. Event-only: no action returns them, so `poll` leaves them None
 ```

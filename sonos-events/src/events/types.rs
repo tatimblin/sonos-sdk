@@ -147,6 +147,10 @@ pub enum EventSource {
 ///     }
 /// }
 /// ```
+// RenderingControl's state is the largest by far. Each event is built once and
+// moved to its consumer, so boxing it would add an allocation per event to
+// save bytes that are never held in bulk.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum EventData {
