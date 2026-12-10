@@ -61,6 +61,10 @@ pub struct TopologyChanges {
     /// surrounds, subs), and those satellites with their roles in display
     /// order. Speakers without satellites are absent.
     pub home_theaters: Vec<(SpeakerId, Vec<SatelliteMember>)>,
+    /// Group members marked `Invisible="1"`: the second speaker of a stereo
+    /// pair, which the Sonos app hides behind the first. Unlike satellites
+    /// they are full members, so they also appear in `groups`.
+    pub invisible_members: Vec<SpeakerId>,
     /// Battery state of each member whose `MoreInfo` carries `BattPct`.
     /// Speakers without a battery are absent.
     pub batteries: Vec<(SpeakerId, Battery)>,
@@ -878,6 +882,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     let mut boot_seqs = Vec::new();
     let mut speaker_ips = Vec::new();
     let mut home_theaters = Vec::new();
+    let mut invisible_members = Vec::new();
     let mut batteries = Vec::new();
     let mut room_names = Vec::new();
     let mut software_versions = Vec::new();
@@ -910,6 +915,9 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
             let membership = GroupMembership::new(group_id.clone(), is_coordinator);
             memberships.push((speaker_id.clone(), membership));
             boot_seqs.push((speaker_id.clone(), member.boot_seq));
+            if member.invisible == "1" {
+                invisible_members.push(speaker_id.clone());
+            }
             if let Some(battery) = Battery::from_more_info(&member.more_info) {
                 batteries.push((speaker_id.clone(), battery));
             }
@@ -958,6 +966,7 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
         boot_seqs,
         speaker_ips,
         home_theaters,
+        invisible_members,
         batteries,
         room_names,
         software_versions,
@@ -2092,6 +2101,25 @@ mod tests {
         ]
         .map(|(id, kind)| (id.to_string(), kind));
         assert_eq!(kinds, expected);
+    }
+
+    /// A stereo pair's second speaker is a member marked `Invisible="1"`; it
+    /// is listed as invisible and stays in its group.
+    #[test]
+    fn test_decode_topology_lists_invisible_members() {
+        let left = make_member("RINCON_L", "Den");
+        let mut right = make_member("RINCON_R", "Den");
+        right.invisible = "1".to_string();
+        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_L",
+            "RINCON_L:1",
+            vec![left, right],
+        )]);
+
+        let changes = decode_topology_event(&event);
+
+        assert_eq!(changes.invisible_members, vec![SpeakerId::new("RINCON_R")]);
+        assert_eq!(changes.groups[0].member_ids.len(), 2);
     }
 
     /// Each member reports its own firmware version. A satellite gets none,

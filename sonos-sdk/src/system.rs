@@ -75,6 +75,18 @@ fn find_speaker_by_name(speakers: &HashMap<String, Speaker>, name: &str) -> Opti
         .cloned()
 }
 
+/// The devices the Sonos app hides, so the SDK gives them no [`Speaker`]
+/// handle: every home-theater satellite, and the second speaker of each
+/// stereo pair (a group member marked `Invisible="1"`). Commands for a pair
+/// go to its visible speaker, and [`Speaker::bonded_set`] lists both.
+pub(crate) fn hidden_speaker_ids(state_manager: &StateManager) -> HashSet<SpeakerId> {
+    state_manager
+        .get_satellite_ids()
+        .into_iter()
+        .chain(state_manager.get_invisible_member_ids())
+        .collect()
+}
+
 /// Main system entry point - provides DOM-like API
 ///
 /// SonosSystem is fully synchronous - no async/await required.
@@ -540,8 +552,7 @@ impl SonosSystem {
     /// is the pass that reports a name collision between two visible speakers,
     /// which the provisional pass keeps quiet because satellites cause them.
     fn rebuild_speakers_excluding_satellites(&self, devices: &[Device]) -> Result<(), SdkError> {
-        let satellite_ids: HashSet<SpeakerId> =
-            self.state_manager.get_satellite_ids().into_iter().collect();
+        let satellite_ids = hidden_speaker_ids(&self.state_manager);
 
         let rebuilt = Self::build_speakers(
             devices,
@@ -556,7 +567,7 @@ impl SonosSystem {
         if !satellite_ids.is_empty() {
             tracing::debug!(
                 satellites = satellite_ids.len(),
-                "excluded satellite speakers from the speaker map"
+                "excluded satellites and hidden stereo-pair speakers from the speaker map"
             );
         }
         Ok(())
@@ -580,8 +591,9 @@ impl SonosSystem {
 
     /// Build the name-keyed Speaker map from a list of devices.
     ///
-    /// `satellite_ids` are devices marked `Invisible="1"` in the topology
-    /// (home-theater surrounds and subs). They are skipped **before** insertion,
+    /// `satellite_ids` are the devices the Sonos app hides (see
+    /// [`hidden_speaker_ids`]): home-theater surrounds and subs, and the
+    /// second speaker of a stereo pair. They are skipped **before** insertion,
     /// not filtered afterwards, because insertion is what collides: every device
     /// in a bonded set reports the same `room_name`, so all of them produce the
     /// same map key. Filtering after the fact can only inspect whichever device
@@ -736,8 +748,7 @@ impl SonosSystem {
         // resurrect every filtered surround and re-lose its room to the name
         // collision. Any topology already fetched is reused; before the first
         // fetch the set is empty, which is the same state construction starts in.
-        let satellite_ids: HashSet<SpeakerId> =
-            self.state_manager.get_satellite_ids().into_iter().collect();
+        let satellite_ids = hidden_speaker_ids(&self.state_manager);
         let new_speakers = match Self::build_speakers(
             &devices,
             &satellite_ids,
@@ -993,6 +1004,8 @@ impl SonosSystem {
         // speaker-map filtering in `construct`.
         self.state_manager
             .set_home_theaters(topology_changes.home_theaters);
+        self.state_manager
+            .set_invisible_members(topology_changes.invisible_members);
 
         let stamp = WriteStamp::observed_at(ChangeSource::Fetch, observed);
         for (speaker_id, name) in topology_changes.room_names {
@@ -2697,5 +2710,90 @@ mod tests {
         assert!(system.group("living room").is_some());
         assert!(system.group("LIVING ROOM").is_some());
         assert!(system.group("Nonexistent").is_none());
+    }
+
+    // ========================================================================
+    // Stereo pair: the second speaker is hidden
+    // ========================================================================
+
+    /// A stereo pair (Den: RINCON_LEFT plus RINCON_RIGHT, which topology marks
+    /// `Invisible="1"`) grouped with Kitchen, as `GetZoneGroupState` reports
+    /// it. Both pair speakers answer SSDP with the room name Den.
+    const STEREO_PAIR_ZGT: &str = r#"<ZoneGroupState><ZoneGroups>
+        <ZoneGroup Coordinator="RINCON_KITCHEN" ID="RINCON_KITCHEN:7">
+            <ZoneGroupMember UUID="RINCON_KITCHEN" Location="http://203.0.113.20:1400/xml/device_description.xml" ZoneName="Kitchen"/>
+            <ZoneGroupMember UUID="RINCON_LEFT" Location="http://203.0.113.21:1400/xml/device_description.xml" ZoneName="Den" ChannelMapSet="RINCON_LEFT:LF,LF;RINCON_RIGHT:RF,RF"/>
+            <ZoneGroupMember UUID="RINCON_RIGHT" Location="http://203.0.113.22:1400/xml/device_description.xml" ZoneName="Den" Invisible="1" ChannelMapSet="RINCON_LEFT:LF,LF;RINCON_RIGHT:RF,RF"/>
+        </ZoneGroup>
+    </ZoneGroups></ZoneGroupState>"#;
+
+    fn stereo_pair_devices() -> Vec<Device> {
+        let device = |id: &str, room: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: room.to_string(),
+            room_name: room.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        vec![
+            device("RINCON_KITCHEN", "Kitchen", "203.0.113.20"),
+            device("RINCON_LEFT", "Den", "203.0.113.21"),
+            device("RINCON_RIGHT", "Den", "203.0.113.22"),
+        ]
+    }
+
+    fn stereo_pair_system(devices: Vec<Device>) -> SonosSystem {
+        let groups =
+            sonos_api::services::zone_group_topology::parse_zone_group_state_xml(STEREO_PAIR_ZGT)
+                .unwrap();
+        let polled = ZoneGroupTopologyState::new(groups);
+        SonosSystem::from_devices_offline_with_topology(devices, |system| {
+            system.apply_polled_topology(&polled, Instant::now());
+        })
+        .unwrap()
+    }
+
+    /// The pair is one speaker, its visible one, whatever order SSDP answers
+    /// in: the hidden speaker gets no handle and no disambiguated name.
+    #[test]
+    fn test_stereo_pair_is_one_speaker() {
+        for devices in all_orderings(&stereo_pair_devices()) {
+            let system = stereo_pair_system(devices);
+
+            let mut names = system.speaker_names();
+            names.sort();
+            assert_eq!(names, ["Den", "Kitchen"]);
+            assert_eq!(system.speaker("Den").unwrap().id.as_str(), "RINCON_LEFT");
+            assert!(system
+                .speaker_by_id(&SpeakerId::new("RINCON_RIGHT"))
+                .is_none());
+        }
+    }
+
+    /// The group counts the pair once, as the Sonos app does, and the pair's
+    /// bonded set still names both speakers.
+    #[test]
+    fn test_stereo_pair_is_one_group_member() {
+        let system = stereo_pair_system(stereo_pair_devices());
+
+        let group = system.group("Kitchen").unwrap();
+        let members: Vec<String> = group
+            .members()
+            .iter()
+            .map(|m| m.id.as_str().to_string())
+            .collect();
+        assert_eq!(members, ["RINCON_KITCHEN", "RINCON_LEFT"]);
+        assert_eq!(group.member_count(), 2);
+        assert!(group.speaker("Den").is_some());
+        assert_eq!(
+            group.name.get(),
+            Some(sonos_state::GroupName::new("Kitchen + 1"))
+        );
+
+        let bonded = system.speaker("Den").unwrap().bonded_set.get().unwrap();
+        assert_eq!(bonded.kind, sonos_state::BondKind::StereoPair);
+        let ids: Vec<&str> = bonded.members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["RINCON_LEFT", "RINCON_RIGHT"]);
     }
 }

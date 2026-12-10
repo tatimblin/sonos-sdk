@@ -144,6 +144,7 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [x] DeviceProperties properties: status light, button lock
 - [x] DeviceProperties properties: microphone (`mic_enabled`, read-only, event-only)
 - [x] Bonded sets: `bonded_set` (stereo pair, home theater; read-only). Read from ZoneGroupTopology, which carries the same `HTSatChanMapSet`/`ChannelMapSet` as DeviceProperties for every member at once
+- [x] Stereo pairs are one `Speaker`: the second speaker (`Invisible="1"` in ZoneGroupTopology) has no handle and is not counted in `Group::members()`, like a satellite; `bonded_set` names both
 - [x] Queue: the group's queue on `speaker.queue` (coordinator-owned, read-only), read with `Browse` of `Q:0` when the coordinator's Queue `UpdateID` moves
 - [x] ContentDirectory plumbing: `Browse` (paged) and a DIDL-Lite reader shared by every container, plus household Sonos favorites on `SonosSystem::favorites()` (read-only)
 - [x] ContentDirectory: household Sonos playlists (`SQ:`, `SavedQueuesUpdateID`) on `SonosSystem::playlists()` (read-only)

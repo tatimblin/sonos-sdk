@@ -201,3 +201,21 @@ topology, so adding or removing a sub in the Sonos app shows up on the next
 call. It is empty for a speaker with no satellites. The main speaker's
 `bonded_set` property lists the same satellites alongside the main speaker
 itself; its `ChannelRole` converts to and from `SatelliteRole`.
+
+## Stereo pairs
+
+A stereo pair is one room in the Sonos app, and one speaker in the SDK: the
+pair's visible speaker. The other speaker has no handle, is not in
+`sonos.speakers()`, and is not counted in `group.members()` or
+`group.member_count()`. Commands sent to the pair's speaker play on both.
+Its `bonded_set` property names both speakers and their channels:
+
+```rust
+let den = sonos.speaker("Den").unwrap();
+if let Some(set) = den.bonded_set.get() {
+    for member in &set.members {
+        // "RINCON_… Left", "RINCON_… Right"
+        println!("{} {}", member.id, member.role().label());
+    }
+}
+```
