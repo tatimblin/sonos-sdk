@@ -148,6 +148,7 @@ Sonos-specific property types with UPnP service metadata:
 | `Alarms` | System | AlarmClock | The household's alarms; fetched when `AlarmListVersion` moves |
 | `Favorites` | System | ContentDirectory | The household's Sonos favorites; read with `Browse` of `FV:2` when `FavoritesUpdateID` moves |
 | `Playlists` | System | ContentDirectory | The household's Sonos playlists; read with `Browse` of `SQ:` when `SavedQueuesUpdateID` moves |
+| `SoftwareUpdate` | System | ZoneGroupTopology | The firmware update offered to the household (`AvailableSoftwareUpdate`, event-only) |
 
 Speaker-scoped properties are stored against a `SpeakerId`; group-scoped ones resolve
 speaker → group first and are stored against a `GroupId`. System-scoped ones are stored once

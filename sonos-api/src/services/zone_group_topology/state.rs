@@ -26,11 +26,22 @@ use crate::SonosClient;
 pub struct ZoneGroupTopologyState {
     /// Complete zone group topology data
     pub zone_groups: Vec<ZoneGroupInfo>,
+    /// The `AvailableSoftwareUpdate` variable: the newest firmware the
+    /// household can install, as raw `UpdateItem` XML
+    /// (`<UpdateItem Type="Software" Version="98.1-83231" .../>`), or `""`
+    /// when there is none. Every speaker reports the same value.
+    ///
+    /// `None` when this state does not say: a NOTIFY that carries other
+    /// variables only, or a [`poll`], since no read-only action returns it.
+    pub available_software_update: Option<String>,
 }
 
 impl ZoneGroupTopologyState {
     pub fn new(zone_groups: Vec<ZoneGroupInfo>) -> Self {
-        Self { zone_groups }
+        Self {
+            zone_groups,
+            available_software_update: None,
+        }
     }
 }
 
@@ -42,5 +53,5 @@ pub fn poll(client: &SonosClient, ip: &str) -> crate::Result<ZoneGroupTopologySt
 
     let zone_groups = super::events::parse_zone_group_state_xml(&response.zone_group_state)?;
 
-    Ok(ZoneGroupTopologyState { zone_groups })
+    Ok(ZoneGroupTopologyState::new(zone_groups))
 }

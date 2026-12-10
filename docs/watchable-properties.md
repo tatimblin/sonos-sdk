@@ -58,6 +58,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `Alarms` | `alarms` | AlarmClock | `system.alarms()` | yes (`ListAlarms`) | yes (fetched when `AlarmListVersion` moves) |
 | `Favorites` | `favorites` | ContentDirectory | `system.favorites()` | yes (`Browse` of `FV:2`, paged) | yes (read when `FavoritesUpdateID` moves) |
 | `Playlists` | `playlists` | ContentDirectory | `system.playlists()` | yes (`Browse` of `SQ:`, paged) | yes (read when `SavedQueuesUpdateID` moves) |
+| `SoftwareUpdate` | `software_update` | ZoneGroupTopology | `system.software_update()` | **no** | yes |
 | `Topology` | `topology` | ZoneGroupTopology | `SonosSystem` | — | **no** |
 
 These rows are the exceptions worth knowing:
@@ -134,6 +135,14 @@ These rows are the exceptions worth knowing:
   action reports `FavoritesUpdateID` or `SavedQueuesUpdateID`; the poll reads the speaker's
   own version of `FV:2` and `SQ:` instead, and a watched list is read again when its
   version moves.
+- **`SoftwareUpdate` belongs to the household too, and is event-only.** It is the
+  firmware update Sonos offers (`AvailableSoftwareUpdate`, the same on every speaker), on
+  `system.software_update()`. The one action that returns it, `CheckForUpdate`, asks Sonos
+  to check, so the SDK never calls it: there is no `fetch()`, the poll does not carry it,
+  and `get()` is `None` until a ZoneGroupTopology NOTIFY arrives. Any speaker's topology
+  NOTIFY fills it, and a change is told on every speaker it is watched through.
+  `SoftwareUpdate::is_newer_than(&speaker.software_version)` says whether a speaker is
+  behind; the item does not say which models it applies to.
 - **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
   member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
   fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`

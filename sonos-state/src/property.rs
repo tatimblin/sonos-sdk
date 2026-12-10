@@ -2062,6 +2062,143 @@ impl std::fmt::Display for SoftwareVersion {
     }
 }
 
+/// The newest firmware the household can install
+///
+/// Read from ZoneGroupTopology's `AvailableSoftwareUpdate` variable. It
+/// belongs to the household: every speaker reports the same update, so it is
+/// stored once ([`Scope::System`]). Whether a speaker needs it depends on the
+/// version it runs: see [`SoftwareUpdate::is_newer_than`].
+///
+/// It is only evented. The one action that returns it, `CheckForUpdate`,
+/// asks Sonos to check for updates, so nothing reads it on demand; a value
+/// arrives with any speaker's ZoneGroupTopology NOTIFY.
+///
+/// ```
+/// # use sonos_state::{SoftwareUpdate, SoftwareVersion};
+/// let update = SoftwareUpdate::from_upnp(
+///     r#"<UpdateItem Type="Software" Version="98.1-83231" UpdateURL="http://update.example/fw"/>"#,
+/// );
+/// assert_eq!(update.available.as_ref().unwrap().version, "98.1-83231");
+/// assert!(update.is_newer_than(&SoftwareVersion::new("92.0-71170")));
+/// assert!(!SoftwareUpdate::none().is_newer_than(&SoftwareVersion::new("92.0-71170")));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SoftwareUpdate {
+    /// The update Sonos offers, `None` when it offers none
+    pub available: Option<UpdateItem>,
+}
+
+/// A firmware update Sonos offers, from the `UpdateItem` element
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UpdateItem {
+    /// The firmware version, in [`SoftwareVersion`]'s format (`"98.1-83231"`)
+    pub version: String,
+    /// What is updated: the `Type` attribute, `"Software"` for firmware
+    pub kind: String,
+    /// Where the firmware is downloaded from, if Sonos says
+    pub url: Option<String>,
+}
+
+impl UpdateItem {
+    /// An update to `version` of kind `"Software"`, with no URL
+    pub fn new(version: impl Into<String>) -> Self {
+        Self {
+            version: version.into(),
+            kind: "Software".to_string(),
+            url: None,
+        }
+    }
+}
+
+impl Property for SoftwareUpdate {
+    const KEY: &'static str = "software_update";
+}
+
+impl SonosProperty for SoftwareUpdate {
+    const SCOPE: Scope = Scope::System;
+    const SERVICE: Service = Service::ZoneGroupTopology;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::SoftwareUpdate(self.clone()))
+    }
+}
+
+/// `AvailableSoftwareUpdate`'s `<UpdateItem .../>`
+#[derive(Deserialize)]
+struct UpdateItemXml {
+    #[serde(rename = "@Type", default)]
+    kind: String,
+    #[serde(rename = "@Version", default)]
+    version: String,
+    #[serde(rename = "@UpdateURL")]
+    url: Option<String>,
+}
+
+impl SoftwareUpdate {
+    /// No update offered
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// `item` is offered
+    pub fn new(item: UpdateItem) -> Self {
+        Self {
+            available: Some(item),
+        }
+    }
+
+    /// Parse the `AvailableSoftwareUpdate` variable: an `UpdateItem` element,
+    /// or `""` for no update. An item without a `Version`, or a value the
+    /// parser cannot read, reads as no update, with a warning.
+    pub fn from_upnp(xml: &str) -> Self {
+        if xml.trim().is_empty() {
+            return Self::none();
+        }
+        match quick_xml::de::from_str::<UpdateItemXml>(xml) {
+            Ok(item) if !item.version.is_empty() => Self::new(UpdateItem {
+                version: item.version,
+                kind: item.kind,
+                url: item.url.filter(|url| !url.is_empty()),
+            }),
+            Ok(_) => {
+                tracing::warn!(%xml, "available software update has no version; reading it as none");
+                Self::none()
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "could not read the available software update; reading it as none");
+                Self::none()
+            }
+        }
+    }
+
+    /// Whether an update is offered whose version is newer than `current`
+    ///
+    /// Versions compare by their numbers (`98.1-83231` > `92.0-71170`). If
+    /// either is not all numbers, any different version counts as newer.
+    pub fn is_newer_than(&self, current: &SoftwareVersion) -> bool {
+        let Some(item) = &self.available else {
+            return false;
+        };
+        match (
+            version_numbers(&item.version),
+            version_numbers(current.as_str()),
+        ) {
+            (Some(offered), Some(running)) => offered > running,
+            _ => item.version != current.as_str(),
+        }
+    }
+}
+
+/// `"98.1-83231"` as `[98, 1, 83231]`; `None` if any part is not a number.
+fn version_numbers(version: &str) -> Option<Vec<u64>> {
+    version
+        .split(['.', '-'])
+        .map(|part| part.parse().ok())
+        .collect()
+}
+
 /// What kind of bonded set a speaker belongs to
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -4013,6 +4150,58 @@ mod tests {
     #[test]
     fn alarms_read_an_unreadable_list_as_empty() {
         assert!(Alarms::from_list_xml("<Alarms><Alarm").is_empty());
+    }
+
+    #[test]
+    fn software_update_reads_the_update_item() {
+        // Every speaker's AvailableSoftwareUpdate, 2026-12-09 (shortened).
+        let update = SoftwareUpdate::from_upnp(
+            r#"<UpdateItem xmlns="urn:schemas-rinconnetworks-com:update-1-0" Type="Software" Version="98.1-83231" UpdateURL="http://update-firmware.sonos.com/firmware/98.1-83231" DownloadSize="0" Swgen="2"/>"#,
+        );
+        assert_eq!(
+            update.available,
+            Some(UpdateItem {
+                version: "98.1-83231".to_string(),
+                kind: "Software".to_string(),
+                url: Some("http://update-firmware.sonos.com/firmware/98.1-83231".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn software_update_reads_empty_and_unreadable_values_as_none() {
+        assert_eq!(SoftwareUpdate::from_upnp(""), SoftwareUpdate::none());
+        assert_eq!(
+            SoftwareUpdate::from_upnp("<UpdateItem"),
+            SoftwareUpdate::none()
+        );
+        assert_eq!(
+            SoftwareUpdate::from_upnp(r#"<UpdateItem Type="Software"/>"#),
+            SoftwareUpdate::none()
+        );
+    }
+
+    #[test]
+    fn software_update_is_newer_only_than_older_versions() {
+        let update = SoftwareUpdate::new(UpdateItem::new("98.1-83231"));
+        // The household's two versions on 2026-12-09.
+        assert!(update.is_newer_than(&SoftwareVersion::new("92.0-71170")));
+        assert!(update.is_newer_than(&SoftwareVersion::new("86.2-70230")));
+        assert!(!update.is_newer_than(&SoftwareVersion::new("98.1-83231")));
+        // By number, not by text: 100 > 98.
+        assert!(!update.is_newer_than(&SoftwareVersion::new("100.0-1")));
+        // Not numbers: any other version counts.
+        assert!(update.is_newer_than(&SoftwareVersion::new("unknown")));
+    }
+
+    #[test]
+    fn software_update_is_household_wide() {
+        assert_eq!(SoftwareUpdate::KEY, "software_update");
+        assert_eq!(<SoftwareUpdate as SonosProperty>::SCOPE, Scope::System);
+        assert_eq!(
+            <SoftwareUpdate as SonosProperty>::SERVICE,
+            Service::ZoneGroupTopology
+        );
     }
 
     #[test]

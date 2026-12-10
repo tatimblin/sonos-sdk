@@ -18,7 +18,8 @@ use sonos_state::{
 };
 
 use crate::property::{
-    AlarmsHandle, FavoritesHandle, PlaylistsHandle, PropertyHandle, SpeakerContext,
+    AlarmsHandle, FavoritesHandle, PlaylistsHandle, PropertyHandle, SoftwareUpdateHandle,
+    SpeakerContext,
 };
 use crate::speaker::find_by_room_name;
 use crate::{cache, Group, SdkError, Speaker};
@@ -861,6 +862,39 @@ impl SonosSystem {
         self.household_context().map(PropertyHandle::new)
     }
 
+    /// The firmware update Sonos offers the household
+    ///
+    /// Every speaker reports the same update, so, like [`Self::alarms`], the
+    /// handle subscribes through the speaker with the lowest id and `get()`
+    /// returns the household's one copy. `None` when the system has no
+    /// speakers.
+    ///
+    /// Event-only: no read-only action returns it (`CheckForUpdate` asks
+    /// Sonos to check, so the SDK never calls it), so the handle has no
+    /// `fetch()`. `get()` is `None` until a ZoneGroupTopology NOTIFY arrives:
+    /// the first one after `watch()`, or one from any other watch that
+    /// subscribes to the topology. Compare it with a speaker's
+    /// `software_version` to see whether that speaker is behind. Read-only:
+    /// the SDK never starts an update.
+    ///
+    /// ```rust,ignore
+    /// let update = system.software_update().expect("a speaker").watch()?;
+    /// for event in system.iter() {
+    ///     if let PropertyChange::SoftwareUpdate(update) = &event.change {
+    ///         for speaker in system.speakers() {
+    ///             if let Some(version) = speaker.software_version.get() {
+    ///                 if update.is_newer_than(&version) {
+    ///                     println!("{} can update to {:?}", speaker.name, update.available);
+    ///                 }
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn software_update(&self) -> Option<SoftwareUpdateHandle> {
+        self.household_context().map(PropertyHandle::new)
+    }
+
     /// The speaker a household-wide property reads and subscribes through:
     /// the one with the lowest id, so every handle picks the same one and
     /// repeated watches share one subscription.
@@ -1306,6 +1340,25 @@ mod tests {
             .state_manager()
             .set_property(&SpeakerId::new("RINCON_222"), list.clone());
         assert_eq!(playlists.get(), Some(list));
+    }
+
+    #[test]
+    fn test_software_update_reads_through_the_lowest_id_speaker() {
+        use sonos_state::{SoftwareUpdate, UpdateItem};
+
+        let system = create_test_system(vec![
+            device("RINCON_222", "Office", "192.0.2.22"),
+            device("RINCON_111", "Kitchen", "192.0.2.11"),
+        ])
+        .unwrap();
+        let update = system.software_update().unwrap();
+        assert_eq!(update.speaker_id(), &SpeakerId::new("RINCON_111"));
+
+        let offered = SoftwareUpdate::new(UpdateItem::new("98.1-83231"));
+        system
+            .state_manager()
+            .set_property(&SpeakerId::new("RINCON_222"), offered.clone());
+        assert_eq!(update.get(), Some(offered));
     }
 
     #[test]

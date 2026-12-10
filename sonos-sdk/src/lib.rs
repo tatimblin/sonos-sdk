@@ -97,6 +97,8 @@
 //!   read again whenever one is added, changed or removed
 //! - `playlists()` - Every Sonos playlist (title, URI, artwork), read again
 //!   whenever one is saved, edited or deleted
+//! - `software_update()` - The firmware update Sonos offers the household
+//!   (read-only, event-only)
 //!
 //! ## Architecture
 //!
@@ -126,7 +128,7 @@ pub use system::SonosSystem;
 // Re-export the generic PropertyHandle, SpeakerContext, and watch types
 pub use property::{
     AlarmsHandle, DiagnosticsHandle, FavoritesHandle, PlaylistsHandle, PropertyHandle, Settable,
-    SpeakerContext, WatchHandle, WatchMode,
+    SoftwareUpdateHandle, SpeakerContext, WatchHandle, WatchMode,
 };
 
 // Re-export group property handle types
@@ -164,10 +166,10 @@ pub use sonos_state::{
     LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,
     PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
-    SatelliteRole, SleepTimer, SnoozeRunning, SoftwareVersion, SpeakerId, SpeechEnhanceEnabled,
-    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
-    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume, Weekday,
-    WriteOutcome, WriteStamp,
+    SatelliteRole, SleepTimer, SnoozeRunning, SoftwareUpdate, SoftwareVersion, SpeakerId,
+    SpeechEnhanceEnabled, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
+    SurroundLevel, SurroundMode, TransportActions, TransportStatus, Treble, UpdateItem,
+    ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

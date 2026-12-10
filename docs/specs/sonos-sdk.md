@@ -194,8 +194,11 @@ It derives nothing — it is not `Clone`, not `Debug`, not `Default`. `new()` re
 reached through a method on the system, not a field, because the system's speaker set can
 change. `alarms()` returns `Option<AlarmsHandle>`, a `PropertyHandle<Alarms>` built on the
 speaker with the lowest id (`None` with no speakers); `favorites()` returns
-`Option<FavoritesHandle>` and `playlists()` `Option<PlaylistsHandle>` on the same speaker
-(the private `household_context()`). Every
+`Option<FavoritesHandle>`, `playlists()` `Option<PlaylistsHandle>` and `software_update()`
+`Option<SoftwareUpdateHandle>` on the same speaker (the private `household_context()`).
+`SoftwareUpdate` is event-only: `CheckForUpdate`, the one action that returns it, asks Sonos
+to check for updates, so its handle has no `fetch()` and `get()` is `None` until a
+ZoneGroupTopology NOTIFY arrives. Every
 speaker serves the same household copy, and sonos-state stores it once (`Scope::System`), so `get()` is the same whichever speaker
 the handle picked; picking the same one each call keeps repeated `watch()`es on one
 subscription. Read-only for now.
@@ -1232,6 +1235,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `LineInConnected`, `LineInLevel` | A line-in speaker's cable and input level (AudioIn) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `Favorites`, `Favorite`, `FavoriteKind` | The household's Sonos favorites (`SonosSystem::favorites()`): title, what plays, artwork, service. `PropertyHandle<Favorites>::fetch` pages `Browse` of `FV:2`, so it is not `Fetchable` |
+| `SoftwareUpdate`, `UpdateItem` | The firmware update Sonos offers the household (`SonosSystem::software_update()`): version, kind, URL; `is_newer_than(&SoftwareVersion)`. Event-only |
 | `Playlists`, `Playlist` | The household's Sonos playlists (`SonosSystem::playlists()`): id (`SQ:N`), title, URI, artwork; no track count. `PropertyHandle<Playlists>::fetch` pages `Browse` of `SQ:`, so it is not `Fetchable` |
 | `Queue`, `QueueItem` | The group's queue (`speaker.queue`), every track in play order with its position, title, artist, album, art, URI and duration. Coordinator-owned. `PropertyHandle<Queue>::fetch` pages `Browse` of `Q:0` on the coordinator, so it is not `Fetchable` |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
