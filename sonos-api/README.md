@@ -49,7 +49,7 @@ service-specific and belongs here.
 
 ## Supported Services
 
-`Service` has nine variants, each with its own module under `sonos_api::services`:
+`Service` has ten variants, each with its own module under `sonos_api::services`:
 
 | `Service` variant | Module | Scope | Covers |
 |-------------------|--------|-------|--------|
@@ -62,6 +62,7 @@ service-specific and belongs here.
 | `AlarmClock` | `alarm_clock` | Per-network | The household's alarm list; events for its version |
 | `HTControl` | `ht_control` | Per-speaker | IR repeater mode; events for the optical input and IR repeater. Home-theater speakers only |
 | `ContentDirectory` | `content_directory` | Per-network | `Browse` (paged by `browse_children`) and a DIDL-Lite reader for the queue, favorites and playlists; events for their versions. Not on satellites |
+| `AudioIn` | `audio_in` | Per-speaker | Line-in level; events for the line-in cable and level. Line-in speakers only |
 
 Each module also exposes `subscribe()` and `subscribe_with_timeout()` helpers for UPnP eventing,
 plus event types and parsers under its `events` submodule.

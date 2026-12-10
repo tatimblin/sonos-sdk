@@ -23,6 +23,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | None [12] |
 | HTControl | Partial [13] | Done | Partial [14] | Done | Done [15] | Partial [14] | None [16] |
 | ContentDirectory | Partial [17] | Done | Partial [18] | Partial [19] | Partial [20] | Done | None [21] |
+| AudioIn | Partial [22] | Done | Partial [23] | Done | Done [24] | Partial [23] | None [25] |
 
 **Footnotes:**
 
@@ -47,6 +48,10 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 19. `Favorites` (system-scoped, like `Alarms`): events never carry the list; a moved `FavoritesUpdateID` counter reads it again with `Browse` of `FV:2` (`Trigger::Counter`). The queue (`Q:0`) and Sonos playlists (`SQ:`) are not modelled yet; the other variables reach consumers only as diagnostics
 20. `SonosSystem::favorites()`, a handle on the speaker with the lowest id, like `alarms()`
 21. Read-only: no adding, renaming or removing favorites
+22. `Service::AudioIn` (per-speaker), `AudioInEvent`/`AudioInState` (`LineInConnected`, `LeftLineInLevel`, `RightLineInLevel`) and one operation, `GetLineInLevel`. `GetAudioInputAttributes`, `SetAudioInputAttributes`, `SetLineInLevel`, `SelectAudio` and `Start`/`StopTransmissionToGroup` are not added. Only speakers with a line-in jack serve AudioIn; others answer SUBSCRIBE with 503 and actions with HTTP 500
+23. Polls `GetLineInLevel`. No action returns `LineInConnected`, so `LineInConnected` has no fetch and polls as `None`
+24. `line_in_connected` (`LineInConnected`, get and watch) and `line_in_level` (`LeftLineInLevel`/`RightLineInLevel`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model has a line-in (`serves_audio_in` in `sonos-sdk/src/speaker.rs`: Connect, Connect:Amp, Amp, Port, Play:5, Five, Era 100/300). `AudioInputName` and `Icon` reach consumers only as diagnostics. `Playing` is in the service description but no speaker has been seen to send it, so it is not modelled
+25. Read-only: no `SetLineInLevel` or input-name setter yet
 
 ### Unstarted Services
 
@@ -54,7 +59,6 @@ These services are known from Sonos device descriptions but have no implementati
 
 | Service | API | Stream Events | Stream Polling | State Decoder | SDK Handles | SDK Fetch | SDK Actions |
 |---|---|---|---|---|---|---|---|
-| AudioIn | None | None | None | None | None | — | — |
 | ConnectionManager | None | None | None | None | None | — | — |
 | MusicServices | None | None | None | None | None | — | — |
 | Queue | None | None | None | None | None | — | — |
@@ -138,7 +142,9 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [ ] AlarmClock writes: create, change and delete alarms
 - [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers (read-only)
 - [ ] HTControl: IR repeater and LED feedback setters, LED feedback (not evented), remote configured
-- [ ] MusicServices, AudioIn, ConnectionManager, SystemProperties, VirtualLineIn
+- [x] AudioIn: `line_in_connected` and `line_in_level` on line-in speakers (read-only)
+- [ ] AudioIn: line-in level and input name setters, line-in playing
+- [ ] MusicServices, ConnectionManager, SystemProperties, VirtualLineIn
 
 - [x] Diagnostic stream: `Speaker::watch_diagnostics()` reports every evented variable of a
       subscribed service as `PropertyChange::Diagnostic`, so a service added later is covered

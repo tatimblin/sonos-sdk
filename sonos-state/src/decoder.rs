@@ -4,6 +4,7 @@
 //! changes that can be applied to the StateStore.
 
 use serde::Deserialize;
+use sonos_api::services::audio_in::state::AudioInState;
 use sonos_api::services::av_transport::state::AVTransportState;
 use sonos_api::services::device_properties::state::DevicePropertiesState;
 use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
@@ -21,11 +22,11 @@ use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, Speake
 use crate::property::{
     Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
     Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
-    NextTrack, NightMode, OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position,
-    QueuePosition, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume,
+    HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
+    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
+    PlayMode, PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -136,6 +137,8 @@ pub enum PropertyChange {
     OpticalConnected(OpticalConnected),
     IrRepeater(IrRepeater),
     Favorites(Favorites),
+    LineInConnected(LineInConnected),
+    LineInLevel(LineInLevel),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -204,6 +207,8 @@ impl PropertyChange {
             PropertyChange::IrRepeater(v) => store.set(speaker_id, *v, stamp),
             // System-scoped, like Alarms.
             PropertyChange::Favorites(v) => store.set(speaker_id, v.clone(), stamp),
+            PropertyChange::LineInConnected(v) => store.set(speaker_id, *v, stamp),
+            PropertyChange::LineInLevel(v) => store.set(speaker_id, *v, stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -290,6 +295,8 @@ impl PropertyChange {
             PropertyChange::OpticalConnected(_) => OpticalConnected::KEY,
             PropertyChange::IrRepeater(_) => IrRepeater::KEY,
             PropertyChange::Favorites(_) => Favorites::KEY,
+            PropertyChange::LineInConnected(_) => LineInConnected::KEY,
+            PropertyChange::LineInLevel(_) => LineInLevel::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -341,6 +348,8 @@ impl PropertyChange {
             PropertyChange::OpticalConnected(_) => OpticalConnected::SCOPE,
             PropertyChange::IrRepeater(_) => IrRepeater::SCOPE,
             PropertyChange::Favorites(_) => Favorites::SCOPE,
+            PropertyChange::LineInConnected(_) => LineInConnected::SCOPE,
+            PropertyChange::LineInLevel(_) => LineInLevel::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -392,6 +401,8 @@ impl PropertyChange {
             PropertyChange::OpticalConnected(_) => OpticalConnected::SERVICE,
             PropertyChange::IrRepeater(_) => IrRepeater::SERVICE,
             PropertyChange::Favorites(_) => Favorites::SERVICE,
+            PropertyChange::LineInConnected(_) => LineInConnected::SERVICE,
+            PropertyChange::LineInLevel(_) => LineInLevel::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -419,6 +430,7 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // No list is evented: a version moving makes a watched list stale, and
         // the event worker asks for it to be fetched.
         EventData::ContentDirectory(_) => vec![],
+        EventData::AudioIn(audio_in) => decode_audio_in(audio_in),
         // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
         // a new service here. Give it an arm above; until then its events decode to
         // nothing.
@@ -734,6 +746,25 @@ fn decode_ht_control(event: &HTControlState) -> Vec<PropertyChange> {
 
     if let Some(mode) = event.ir_repeater_state.as_deref() {
         changes.push(PropertyChange::IrRepeater(IrRepeater::from_value(mode)));
+    }
+
+    changes
+}
+
+/// Decode AudioIn event data
+///
+/// A first NOTIFY carries the cable and both levels; a level change carries
+/// both levels alone. A poll carries only the levels: no action returns
+/// `LineInConnected`. `AudioInputName` and `Icon` are left to diagnostics.
+fn decode_audio_in(event: &AudioInState) -> Vec<PropertyChange> {
+    let mut changes = vec![];
+
+    if let Some(connected) = event.line_in_connected {
+        changes.push(PropertyChange::LineInConnected(LineInConnected(connected)));
+    }
+
+    if let (Some(left), Some(right)) = (event.left_line_in_level, event.right_line_in_level) {
+        changes.push(PropertyChange::LineInLevel(LineInLevel::new(left, right)));
     }
 
     changes
@@ -1435,6 +1466,30 @@ mod tests {
             decode_ht_control(&polled)[..],
             [PropertyChange::IrRepeater(IrRepeater::Off)]
         ));
+    }
+
+    #[test]
+    fn test_decode_audio_in_notify_and_poll() {
+        let mut notified = AudioInState::default();
+        notified.line_in_connected = Some(true);
+        notified.left_line_in_level = Some(2);
+        notified.right_line_in_level = Some(3);
+        assert_eq!(
+            decode_audio_in(&notified),
+            [
+                PropertyChange::LineInConnected(LineInConnected(true)),
+                PropertyChange::LineInLevel(LineInLevel::new(2, 3)),
+            ]
+        );
+
+        // A poll has no LineInConnected.
+        let mut polled = AudioInState::default();
+        polled.left_line_in_level = Some(1);
+        polled.right_line_in_level = Some(1);
+        assert_eq!(
+            decode_audio_in(&polled),
+            [PropertyChange::LineInLevel(LineInLevel::new(1, 1))]
+        );
     }
 
     #[test]

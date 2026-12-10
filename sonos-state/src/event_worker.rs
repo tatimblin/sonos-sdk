@@ -3140,6 +3140,44 @@ mod tests {
         );
     }
 
+    /// A level change arrives without `LineInConnected`; the cable's value
+    /// stays and only the level emits.
+    #[test]
+    fn audio_in_events_emit_each_new_value() {
+        use crate::property::{LineInConnected, LineInLevel};
+        use sonos_api::services::audio_in::state::AudioInState;
+
+        let (store, watched, fanout, iter, ip_to_speaker, id, ip) = one_speaker_worker_fixture();
+        retain_direct_watch(&watched, &id, LineInConnected::KEY);
+        retain_direct_watch(&watched, &id, LineInLevel::KEY);
+        let notify = |connected: Option<bool>, left, right| {
+            let mut event = volume_event(ip, 0, std::time::Instant::now());
+            event.service = Service::AudioIn;
+            let mut state = AudioInState::default();
+            state.line_in_connected = connected;
+            state.left_line_in_level = Some(left);
+            state.right_line_in_level = Some(right);
+            event.event_data = EventData::AudioIn(state);
+            event
+        };
+        let events = vec![notify(Some(false), 1, 1), notify(None, 2, 3)];
+        run_events(events, &store, &watched, &fanout, &ip_to_speaker);
+
+        let emitted: Vec<_> = iter
+            .try_iter()
+            .filter_map(|event| match event.change {
+                PropertyChange::LineInConnected(v) => Some(format!("connected {}", v.0)),
+                PropertyChange::LineInLevel(v) => Some(format!("level {}/{}", v.left, v.right)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(emitted, ["connected false", "level 1/1", "level 2/3"]);
+        assert_eq!(
+            store.read().get::<LineInConnected>(&id),
+            Some(LineInConnected(false))
+        );
+    }
+
     #[test]
     fn test_sleep_timer_fetched_once_per_new_timer_generation() {
         let (mut store, watched, coordinator, member) = refresh_fixture();

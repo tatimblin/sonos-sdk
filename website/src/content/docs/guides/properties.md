@@ -37,6 +37,8 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `mic_enabled` | `MicEnabled(bool)` | `.is_enabled() -> bool` — read-only, events only, no `fetch()`, see below |
 | `optical_connected` | `Option` of `OpticalConnected(bool)` | `.is_connected() -> bool` — soundbars and the Amp only, read-only, events only, no `fetch()`, see below |
 | `ir_repeater` | `Option` of `IrRepeater` | `On`, `Off`, `Disabled` — soundbars and the Amp only, read-only, see below |
+| `line_in_connected` | `Option` of `LineInConnected(bool)` | `.is_connected() -> bool` — line-in speakers only, read-only, events only, no `fetch()`, see below |
+| `line_in_level` | `Option` of `LineInLevel` | `.left`, `.right` (`i32`) — line-in speakers only, read-only, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
@@ -134,6 +136,29 @@ if let Some(ir) = &speaker.ir_repeater {
     println!("IR repeater: {:?}", ir.fetch()?);
 }
 ```
+
+`line_in_connected` and `line_in_level` come from the AudioIn service, which only
+speakers with a line-in jack have: Connect, Connect:Amp, Amp, Port, Play:5, Five,
+and the Era 100 and 300 (through the line-in adapter). On any other speaker the
+fields are `None`. `line_in_connected` says whether a cable is plugged in, not
+whether the line-in is playing (that is `PlaybackSource::LineIn`). No action
+returns it, so `watch()` it and the first event fills it. `line_in_level` is the
+input gain the Sonos app sets as the line-in source level.
+
+```rust
+if let Some(cable) = &speaker.line_in_connected {
+    let _watch = cable.watch()?;
+    // ...after the first event:
+    println!("line-in cable: {:?}", cable.get().map(|c| c.is_connected()));
+}
+if let Some(level) = &speaker.line_in_level {
+    let level = level.fetch()?;
+    println!("line-in level: {} / {}", level.left, level.right);
+}
+```
+
+The input's name and icon (`AudioInputName`, `Icon`) are not typed; they show up
+in [`watch_diagnostics()`](#diagnostics-every-variable-a-speaker-sends) while an AudioIn watch is open.
 
 ## Group properties
 

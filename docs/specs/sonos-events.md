@@ -373,6 +373,7 @@ pub enum EventData {
     AlarmClock(AlarmClockState),
     HTControl(HTControlState),
     ContentDirectory(ContentDirectoryState),
+    AudioIn(AudioInState),
 }
 ```
 
@@ -1213,6 +1214,10 @@ No action returns `FavoritesUpdateID` or `SavedQueuesUpdateID`, so they poll as 
 (speakers in one household answered 3 and 4 with `FavoritesUpdateID` at 4), but it moves on
 every favorites edit, so sonos-state falls back to it and a watched favorites list keeps
 refreshing under polling.
+
+`AudioIn` polls with one `GetLineInLevel` request. No action returns `LineInConnected`, so it
+polls as `None`. Only speakers with a line-in jack serve AudioIn; the others fail the same way
+as for HTControl, and sonos-sdk gives them no AudioIn handle.
 
 One `match` rather than a trait object per service because the service set is the
 `Service` enum. It is `#[non_exhaustive]`, so a missing arm is not a compile error: it falls

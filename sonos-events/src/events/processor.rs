@@ -12,7 +12,7 @@ pub(crate) fn convert_api_event_data(
     api_event_data: Box<dyn std::any::Any + Send + Sync>,
 ) -> Result<EventData, String> {
     use sonos_api::services::{
-        alarm_clock::AlarmClockEvent, av_transport::AVTransportEvent,
+        alarm_clock::AlarmClockEvent, audio_in::AudioInEvent, av_transport::AVTransportEvent,
         content_directory::ContentDirectoryEvent, device_properties::DevicePropertiesEvent,
         group_management::GroupManagementEvent,
         group_rendering_control::GroupRenderingControlEvent, ht_control::HTControlEvent,
@@ -73,6 +73,12 @@ pub(crate) fn convert_api_event_data(
         sonos_api::Service::ContentDirectory => EventData::ContentDirectory(
             api_event_data
                 .downcast::<ContentDirectoryEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
+        sonos_api::Service::AudioIn => EventData::AudioIn(
+            api_event_data
+                .downcast::<AudioInEvent>()
                 .map_err(mismatch)?
                 .into_state(),
         ),
@@ -155,5 +161,22 @@ mod tests {
             state.favorites_update_id.as_deref(),
             Some("RINCON_5CAAFDAE58BD01400,6")
         );
+    }
+
+    #[test]
+    fn audio_in_notify_becomes_its_state() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><LineInConnected Instance="0">1</LineInConnected></e:property><e:property><LeftLineInLevel>2</LeftLineInLevel></e:property><e:property><RightLineInLevel>3</RightLineInLevel></e:property></e:propertyset>"#;
+        let parsed = EventProcessor::new()
+            .process_upnp_event(Service::AudioIn, body)
+            .unwrap();
+
+        let data = convert_api_event_data(Service::AudioIn, parsed).unwrap();
+
+        let EventData::AudioIn(state) = data else {
+            panic!("expected AudioIn, got {data:?}");
+        };
+        assert_eq!(state.line_in_connected, Some(true));
+        assert_eq!(state.left_line_in_level, Some(2));
+        assert_eq!(state.right_line_in_level, Some(3));
     }
 }

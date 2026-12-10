@@ -2217,6 +2217,74 @@ impl IrRepeater {
     }
 }
 
+// ============================================================================
+// AudioIn (speakers with a line-in jack only)
+// ============================================================================
+
+/// Whether a cable is plugged into the speaker's analog line-in jack
+/// (`LineInConnected`)
+///
+/// Only speakers with a line-in jack serve AudioIn. Event-only: no action
+/// returns it, so only an AudioIn NOTIFY fills it. It says a cable is there,
+/// not that the line-in is playing: that is
+/// [`PlaybackSource::LineIn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineInConnected(pub bool);
+
+impl Property for LineInConnected {
+    const KEY: &'static str = "line_in_connected";
+}
+
+impl SonosProperty for LineInConnected {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AudioIn;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::LineInConnected(*self))
+    }
+}
+
+impl LineInConnected {
+    pub fn new(connected: bool) -> Self {
+        Self(connected)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.0
+    }
+}
+
+/// The input level of the line-in, per channel (`LeftLineInLevel`,
+/// `RightLineInLevel`)
+///
+/// The gain Sonos applies to the analog source, which the app sets with its
+/// "Line-In Source Level" choice. Every speaker seen reports 1 on both sides by
+/// default. Both values always arrive in the same NOTIFY.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineInLevel {
+    pub left: i32,
+    pub right: i32,
+}
+
+impl Property for LineInLevel {
+    const KEY: &'static str = "line_in_level";
+}
+
+impl SonosProperty for LineInLevel {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AudioIn;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::LineInLevel(*self))
+    }
+}
+
+impl LineInLevel {
+    pub fn new(left: i32, right: i32) -> Self {
+        Self { left, right }
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.

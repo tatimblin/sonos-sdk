@@ -250,6 +250,10 @@ pub struct Speaker {
     pub optical_connected: Option<OpticalConnectedHandle>, // TOSLinkConnected; event-only
     pub ir_repeater: Option<IrRepeaterHandle>,              // IRRepeaterState; read-only
 
+    // AudioIn: Some only on a speaker with a line-in (serves_audio_in)
+    pub line_in_connected: Option<LineInConnectedHandle>, // LineInConnected; event-only
+    pub line_in_level: Option<LineInLevelHandle>,         // Left/RightLineInLevel; read-only
+
     context: Arc<SpeakerContext>,
 }
 ```
@@ -354,6 +358,11 @@ actions with HTTP 500, and the event layer would retry that subscription and pol
 `Speaker::new` therefore creates them only when `serves_ht_control(model_name)` says the model
 is a soundbar (Playbar, Playbase, Beam, Arc, Ray) or the Amp. An unknown model gets `None`:
 a missing handle costs less than a subscription the speaker refuses.
+
+The AudioIn handles, `line_in_connected` and `line_in_level`, are `Option`s for the same
+reason. `serves_audio_in(model_name)` gives them to the Connect, Connect:Amp, Amp, Port,
+Play:5, Five and Era 100/300, the models with a line-in jack (or, on the Era, a line-in
+adapter). `LineInConnected` has no `fetch()`: no action returns it.
 
 `Speaker::set_play_mode` checks `valid_play_modes` first, but only when the value can be
 trusted: it is watched and `StateManager::is_notified(coordinator_ip, AVTransport)` says the
@@ -1185,6 +1194,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |
 | `MicEnabled` | Whether the microphone is on (read-only, event-only) |
 | `OpticalConnected`, `IrRepeater` | A home-theater speaker's optical input and IR repeater mode (HTControl) |
+| `LineInConnected`, `LineInLevel` | A line-in speaker's cable and input level (AudioIn) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
 | `Favorites`, `Favorite`, `FavoriteKind` | The household's Sonos favorites (`SonosSystem::favorites()`): title, what plays, artwork, service. `PropertyHandle<Favorites>::fetch` pages `Browse` of `FV:2`, so it is not `Fetchable` |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
