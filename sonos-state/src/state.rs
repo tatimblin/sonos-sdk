@@ -676,6 +676,12 @@ impl StateStore {
         bag.set(value, stamp)
     }
 
+    /// `group_id`'s stored value of the group-scoped property `key`, as a
+    /// change. `None` when there is no value.
+    pub(crate) fn group_change(&self, group_id: &GroupId, key: &str) -> Option<PropertyChange> {
+        self.group_props.get(group_id)?.change(key)
+    }
+
     pub(crate) fn get_group<P: Property>(&self, group_id: &GroupId) -> Option<P> {
         self.group_props.get(group_id)?.get::<P>()
     }
@@ -727,10 +733,18 @@ pub(crate) struct PropertyBag {
     /// existing type-erased `values` layout, and its `downcast_ref` reads, stay
     /// exactly as they were.
     stamps: HashMap<TypeId, WriteStamp>,
-    /// Every property ever stored here that a coordinator owns for its group
-    /// ([`reads_coordinator`]), by key: its `TypeId` in `values`, and how to
-    /// turn its stored value into a `PropertyChange`.
-    coordinator_owned: HashMap<&'static str, (TypeId, ToChange)>,
+    /// Every property ever stored here, by key.
+    keyed: HashMap<&'static str, Keyed>,
+}
+
+/// How a [`PropertyBag`] reads one property back by key.
+struct Keyed {
+    /// Where its value is in `values`.
+    type_id: TypeId,
+    /// How to turn its stored value into a `PropertyChange`.
+    to_change: ToChange,
+    /// Whether a coordinator owns it for its group ([`reads_coordinator`]).
+    coordinator_owned: bool,
 }
 
 /// Turns a stored value, type-erased, back into the `PropertyChange` it is.
@@ -745,20 +759,26 @@ impl PropertyBag {
         Self {
             values: HashMap::new(),
             stamps: HashMap::new(),
-            coordinator_owned: HashMap::new(),
+            keyed: HashMap::new(),
         }
     }
 
     fn forget_coordinator_values(&mut self) {
-        for (type_id, _) in self.coordinator_owned.values() {
-            self.values.remove(type_id);
+        for keyed in self.keyed.values().filter(|keyed| keyed.coordinator_owned) {
+            self.values.remove(&keyed.type_id);
         }
+    }
+
+    /// The stored value of the property `key`, if any.
+    fn change(&self, key: &str) -> Option<PropertyChange> {
+        let keyed = self.keyed.get(key)?;
+        (keyed.to_change)(self.values.get(&keyed.type_id)?.as_ref())
     }
 
     /// The stored value of the coordinator-owned property `key`, if any.
     fn coordinator_owned_change(&self, key: &str) -> Option<PropertyChange> {
-        let (type_id, to_change) = self.coordinator_owned.get(key)?;
-        to_change(self.values.get(type_id)?.as_ref())
+        let keyed = self.keyed.get(key)?;
+        keyed.coordinator_owned.then(|| self.change(key))?
     }
 
     fn get<P: Property>(&self) -> Option<P> {
@@ -777,10 +797,11 @@ impl PropertyBag {
     /// overwrite a newer event-derived value.
     fn set<P: SonosProperty>(&mut self, value: P, stamp: WriteStamp) -> WriteOutcome {
         let type_id = TypeId::of::<P>();
-        if reads_coordinator::<P>() {
-            self.coordinator_owned
-                .insert(P::KEY, (type_id, to_change::<P>));
-        }
+        self.keyed.entry(P::KEY).or_insert_with(|| Keyed {
+            type_id,
+            to_change: to_change::<P>,
+            coordinator_owned: reads_coordinator::<P>(),
+        });
 
         if let Some(prev) = self.stamps.get(&type_id) {
             if !stamp.supersedes(prev) {
@@ -1391,7 +1412,9 @@ impl StateManager {
                 store.add_group(group);
             }
         }
-        self.coordinator_watches.retarget(&self.store);
+        // Adding a group keeps the values it had, so a group watch that
+        // moves here has nothing new to be told.
+        let _newly_told = self.coordinator_watches.retarget(&self.store);
     }
 
     /// Get number of groups
