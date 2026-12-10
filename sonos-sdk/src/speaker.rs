@@ -78,9 +78,10 @@ use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
     CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, LoudnessHandle,
     MusicSurroundLevelHandle, MuteHandle, NightModeHandle, PlayModeHandle, PlaybackStateHandle,
-    PositionHandle, PropertyHandle, SleepTimerHandle, SpeakerContext, SpeechEnhancementHandle,
-    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    PositionHandle, PropertyHandle, RoomNameHandle, SleepTimerHandle, SpeakerContext,
+    SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
+    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
+    ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -119,11 +120,35 @@ pub struct Satellite {
     pub ip: Option<IpAddr>,
 }
 
+/// The one speaker whose room name, as the store last saw it, is `name`
+/// (ignoring ASCII case). `None` when no speaker or several match.
+///
+/// Lookups try this before the discovery name, so they follow a rename: the
+/// startup topology read seeds the store, and topology events and fetches
+/// keep it current.
+pub(crate) fn find_by_room_name<'a>(
+    speakers: impl IntoIterator<Item = &'a Speaker>,
+    name: &str,
+) -> Option<&'a Speaker> {
+    let mut named = speakers.into_iter().filter(|speaker| {
+        speaker
+            .room_name
+            .get()
+            .is_some_and(|room| room.as_str().eq_ignore_ascii_case(name))
+    });
+    match (named.next(), named.next()) {
+        (Some(speaker), None) => Some(speaker),
+        _ => None,
+    }
+}
+
 #[derive(Clone)]
 pub struct Speaker {
     /// Unique speaker identifier
     pub id: SpeakerId,
-    /// Friendly name of the speaker
+    /// Name the speaker had when it was discovered, and its key in
+    /// [`crate::SonosSystem::speaker`]. It never changes; [`Self::room_name`]
+    /// follows a rename.
     pub name: String,
     /// IP address of the speaker
     pub ip: IpAddr,
@@ -210,6 +235,9 @@ pub struct Speaker {
     /// (Roam, Move) ever has a value; on any other speaker `get()` stays
     /// `None` and `fetch()` returns `Ok(None)`.
     pub battery: BatteryHandle,
+    /// Room name as the Sonos app shows it now. Unlike [`Self::name`], a
+    /// watch follows a rename.
+    pub room_name: RoomNameHandle,
 
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
@@ -264,6 +292,7 @@ impl Speaker {
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
+            room_name: PropertyHandle::new(Arc::clone(&context)),
             // Internal
             context,
         }

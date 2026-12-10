@@ -159,7 +159,7 @@ re-exports, so the module layout is free to change without breaking callers.
 `Fetchable` and `GroupFetchable` are deliberately **not** re-exported at the crate root: they
 are the extension points for adding a property to this crate, not part of a consumer's
 vocabulary. They are reachable as `sonos_sdk::property::Fetchable`. `FetchableWithContext` is
-crate-private: its implementors, `GroupMembership` and `Battery`, each get a concrete
+crate-private: its implementors, `GroupMembership`, `Battery` and `RoomName`, each get a concrete
 `fetch()`, so no caller outside the crate can use the trait.
 
 ### 2.3 Key Types
@@ -198,7 +198,7 @@ own lifetime for reads — but the event infrastructure lives and dies with the 
 #[derive(Clone)]
 pub struct Speaker {
     pub id: SpeakerId,
-    pub name: String,             // display name, prefers room_name
+    pub name: String,             // name at discovery (prefers room_name); never changes
     pub ip: IpAddr,
     pub model_name: String,
 
@@ -223,6 +223,7 @@ pub struct Speaker {
     // ZoneGroupTopology
     pub group_membership: GroupMembershipHandle,
     pub battery: BatteryHandle,               // Roam/Move only; fetch() -> Result<Option<Battery>>
+    pub room_name: RoomNameHandle,            // ZoneName; follows a rename, unlike `name`
 
     context: Arc<SpeakerContext>,
 }
@@ -290,10 +291,10 @@ implementation of each verb regardless of property.
 | `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
 | `fetch(&self) -> Result<P, SdkError>` | One SOAP round trip — requires `P: Fetchable` |
 
-`GroupMembership` and `Battery` get a concrete `fetch()` rather than a generic one, because
-Rust forbids two generic impl blocks defining the same method and those properties are
-`FetchableWithContext` rather than `Fetchable`. Both read `GetZoneGroupState` and pick this
-speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
+`GroupMembership`, `Battery` and `RoomName` get a concrete `fetch()` rather than a generic
+one, because Rust forbids two generic impl blocks defining the same method and those
+properties are `FetchableWithContext` rather than `Fetchable`. All three read
+`GetZoneGroupState` and pick this speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
 is a speaker with no battery.
 
 `Balance` gets a concrete `fetch()` and `set()` too: it spans two SOAP calls, `GetVolume` or
@@ -468,7 +469,9 @@ construct(devices, offline = false, seed = noop)      src/system.rs
 
 3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
    the known speaker IPs until one answers, applies the IP updates it reports, and calls
-   `StateManager::initialize(topology)`. Doing this *before* any subscription exists means group
+   `StateManager::initialize(topology)`. It also stores each member's `RoomName`, stamped as a
+   fetch, so `speaker(name)` follows a rename from the first lookup even when the discovery
+   cache is stale. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
@@ -1098,6 +1101,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Volume`, `GroupVolume`, `GroupMute`, `GroupVolumeChangeable` | Volume and mute values |
 | `PlaybackState`, `CurrentTrack`, `PlaybackSource`, `PlayMode`, `CrossfadeMode`, `SleepTimer`, `TransportActions`, `ValidPlayModes` | Transport state, track metadata, where the audio comes from, play mode, crossfade, sleep timer, allowed transport actions and play modes |
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
+| `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
@@ -1291,7 +1295,8 @@ A bare `cargo test -p sonos-sdk` fails to compile `tests/property_tests.rs`.
 
 **What is covered**:
 - [x] Name-keyed registry behaviour: satellite exclusion, duplicate room-name disambiguation,
-      case-insensitive lookup
+      case-insensitive lookup, lookup by the live room name after a rename, including the name seeded by the
+      startup topology read
 - [x] Group navigation: `coordinator()`, `members()`, `speaker()`, `is_coordinator()`,
       `member_count()`, `is_standalone()`
 - [x] Validation and guard clauses that return before any network call —

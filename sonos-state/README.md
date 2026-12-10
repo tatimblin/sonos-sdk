@@ -123,6 +123,7 @@ Sonos-specific property types with UPnP service metadata:
 | `ValidPlayModes` | Speaker | AVTransport | Play modes the current source allows (event-only) |
 | `GroupMembership` | Speaker | ZoneGroupTopology | Group ID and coordinator flag |
 | `Battery` | Speaker | ZoneGroupTopology | Level, charging state and temperature (Roam, Move only) |
+| `RoomName` | Speaker | ZoneGroupTopology | Room name (`ZoneName`), following a rename |
 | `GroupVolume` (u16) | Group | GroupRenderingControl | Group master volume |
 | `GroupMute` (bool) | Group | GroupRenderingControl | Group mute state |
 | `GroupVolumeChangeable` (bool) | Group | GroupRenderingControl | Whether group volume is settable |

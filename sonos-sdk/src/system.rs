@@ -5,15 +5,19 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use sonos_api::services::zone_group_topology::ZoneGroupTopologyState;
 use sonos_api::SonosClient;
 use sonos_discovery::{self, Device};
 
 #[cfg(feature = "test-support")]
 use sonos_state::GroupInfo;
-use sonos_state::{EventInitFn, GroupId, SpeakerId, StateManager, Topology};
+use sonos_state::{
+    ChangeSource, EventInitFn, GroupId, SpeakerId, StateManager, Topology, WriteStamp,
+};
 
+use crate::speaker::find_by_room_name;
 use crate::{cache, Group, SdkError, Speaker};
 
 /// How `build_speakers` reports two devices that share a name.
@@ -57,12 +61,13 @@ fn save_cache(devices: &[Device]) {
 /// Tries an exact O(1) HashMap lookup first, then falls back to
 /// case-insensitive iteration (O(n), typically n < 50).
 fn find_speaker_by_name(speakers: &HashMap<String, Speaker>, name: &str) -> Option<Speaker> {
-    if let Some(speaker) = speakers.get(name) {
-        return Some(speaker.clone());
-    }
-    speakers
-        .values()
-        .find(|s| s.name.eq_ignore_ascii_case(name))
+    find_by_room_name(speakers.values(), name)
+        .or_else(|| speakers.get(name))
+        .or_else(|| {
+            speakers
+                .values()
+                .find(|s| s.name.eq_ignore_ascii_case(name))
+        })
         .cloned()
 }
 
@@ -655,8 +660,15 @@ impl SonosSystem {
 
     /// Get speaker by name (sync)
     ///
-    /// If the speaker isn't in the current map, triggers an SSDP
-    /// rediscovery (rate-limited to once per 30s) before returning `None`.
+    /// Matches the speaker's current room name when the store has one (see
+    /// [`Speaker::room_name`]). The topology read at startup supplies it, and
+    /// a topology event or fetch updates it, so a lookup follows a rename even
+    /// when the discovery cache is stale. Otherwise it matches the name the
+    /// speaker was discovered under, which still finds a renamed speaker by
+    /// its old name until the next rediscovery.
+    ///
+    /// If neither matches, triggers an SSDP rediscovery (rate-limited to once
+    /// per 30s) before returning `None`.
     ///
     /// # Example
     ///
@@ -825,6 +837,36 @@ impl SonosSystem {
     // Topology Fetch
     // ========================================================================
 
+    /// Apply a topology `ensure_topology` polled at `observed`: speaker IPs,
+    /// groups, home theaters and each member's room name.
+    ///
+    /// The room names are stored as a fetch, so [`Self::speaker`] follows a
+    /// rename from the first lookup, without waiting for a watch, and any
+    /// later NOTIFY outranks them.
+    fn apply_polled_topology(&self, topology_state: &ZoneGroupTopologyState, observed: Instant) {
+        let topology_changes = sonos_state::decode_topology_event(topology_state);
+
+        // Apply IP updates from topology before initializing groups
+        for (speaker_id, new_ip) in &topology_changes.speaker_ips {
+            self.state_manager.update_speaker_ip(speaker_id, *new_ip);
+        }
+
+        // Build topology with existing speaker data and freshly fetched groups
+        let topology = Topology::new(self.state_manager.speaker_infos(), topology_changes.groups);
+        self.state_manager.initialize(topology);
+
+        // Store each main speaker's satellites; their IDs drive the
+        // speaker-map filtering in `construct`.
+        self.state_manager
+            .set_home_theaters(topology_changes.home_theaters);
+
+        let stamp = WriteStamp::observed_at(ChangeSource::Fetch, observed);
+        for (speaker_id, name) in topology_changes.room_names {
+            self.state_manager
+                .set_property_stamped(&speaker_id, name, stamp);
+        }
+    }
+
     /// Ensure group topology has been fetched.
     ///
     /// Tries all known speaker IPs sequentially until one responds with topology.
@@ -847,6 +889,7 @@ impl SonosSystem {
         };
 
         for speaker_ip in &speaker_ips {
+            let observed = Instant::now();
             let topology_state = match sonos_api::services::zone_group_topology::state::poll(
                 &self.api_client,
                 speaker_ip,
@@ -858,22 +901,7 @@ impl SonosSystem {
                 }
             };
 
-            let topology_changes = sonos_state::decode_topology_event(&topology_state);
-
-            // Apply IP updates from topology before initializing groups
-            for (speaker_id, new_ip) in &topology_changes.speaker_ips {
-                self.state_manager.update_speaker_ip(speaker_id, *new_ip);
-            }
-
-            // Build topology with existing speaker data and freshly fetched groups
-            let topology =
-                Topology::new(self.state_manager.speaker_infos(), topology_changes.groups);
-            self.state_manager.initialize(topology);
-
-            // Store each main speaker's satellites; their IDs drive the
-            // speaker-map filtering below.
-            self.state_manager
-                .set_home_theaters(topology_changes.home_theaters);
+            self.apply_polled_topology(&topology_state, observed);
 
             tracing::debug!(
                 ip = %speaker_ip,
@@ -1604,6 +1632,105 @@ mod tests {
         assert!(system
             .speaker("192.168.1.100 - Sonos One - RINCON_111")
             .is_none());
+    }
+
+    /// Kitchen and Den swap names in the Sonos app. Once the store has the
+    /// new room names, each name finds the speaker that has it now; a name
+    /// nobody took over still finds its old speaker.
+    #[test]
+    fn test_speaker_lookup_follows_a_rename() {
+        let device = |id: &str, room: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: room.to_string(),
+            room_name: room.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let system = create_test_system(vec![
+            device("RINCON_111", "Kitchen", "192.168.1.100"),
+            device("RINCON_222", "Den", "192.168.1.101"),
+        ])
+        .unwrap();
+        let id = |name: &str| system.speaker(name).map(|s| s.id.as_str().to_string());
+
+        let rename = |speaker: &str, name: &str| {
+            system
+                .state_manager()
+                .set_property(&SpeakerId::new(speaker), sonos_state::RoomName::new(name));
+        };
+        rename("RINCON_111", "Den");
+        rename("RINCON_222", "Kitchen");
+
+        assert_eq!(id("kitchen").as_deref(), Some("RINCON_222"));
+        assert_eq!(id("Den").as_deref(), Some("RINCON_111"));
+
+        rename("RINCON_222", "Office");
+        assert_eq!(id("Office").as_deref(), Some("RINCON_222"));
+        assert_eq!(id("Kitchen").as_deref(), Some("RINCON_111"));
+    }
+
+    /// The discovery cache still says "Kitchen", but the topology polled at
+    /// startup says the speaker is now "Den": the first lookup by the new
+    /// name finds it, with no watch or fetch.
+    #[test]
+    fn test_startup_topology_seeds_the_room_name() {
+        use sonos_api::services::zone_group_topology::{ZoneGroupInfo, ZoneGroupMemberInfo};
+
+        let cached = Device {
+            id: "RINCON_111".to_string(),
+            name: "Kitchen".to_string(),
+            room_name: "Kitchen".to_string(),
+            ip_address: "192.168.1.100".to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let polled = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+            "RINCON_111",
+            "RINCON_111:1",
+            vec![ZoneGroupMemberInfo::new(
+                "RINCON_111",
+                "http://192.168.1.100:1400/xml/device_description.xml",
+                "Den",
+            )],
+        )]);
+        let system = SonosSystem::from_devices_offline_with_topology(vec![cached], |system| {
+            system.apply_polled_topology(&polled, Instant::now());
+        })
+        .unwrap();
+
+        assert_eq!(system.speaker("Den").unwrap().id.as_str(), "RINCON_111");
+    }
+
+    /// Two visible speakers reporting one room name (see `build_speakers`)
+    /// match no live-name lookup, so the plain key keeps finding the first.
+    #[test]
+    fn test_shared_room_name_falls_back_to_the_key() {
+        let device = |id: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: "Basement".to_string(),
+            room_name: "Basement".to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let system = create_test_system(vec![
+            device("RINCON_111", "192.168.1.100"),
+            device("RINCON_222", "192.168.1.101"),
+        ])
+        .unwrap();
+        let speakers = system.speakers();
+        for speaker in &speakers {
+            system
+                .state_manager()
+                .set_property(&speaker.id, sonos_state::RoomName::new("Basement"));
+        }
+
+        assert!(find_by_room_name(&speakers, "Basement").is_none());
+        assert_eq!(
+            system.speaker("Basement").unwrap().id.as_str(),
+            "RINCON_111"
+        );
     }
 
     // ========================================================================

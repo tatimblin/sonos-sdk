@@ -25,10 +25,12 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `valid_play_modes` | `ValidPlayModes` | `.can_shuffle()`, `.can_repeat()`, `.can_repeat_one()`, `.can_crossfade()`, `.allows(PlayMode)` — events only, no `fetch()` |
 | `group_membership` | `GroupMembership` | `.group_id`, `.is_coordinator` |
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
+| `room_name` | `RoomName` | `.as_str() -> &str` — follows a rename, see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
-`Display` (except `PlayMode`, `TransportActions` and `ValidPlayModes`, which display as their UPnP strings), so format them
+`Display` (except `PlayMode`, `TransportActions` and `ValidPlayModes`, which display as their UPnP
+strings, and `RoomName`, which displays as the name), so format them
 with `{:?}` or unwrap them with the accessor above.
 
 The device reports only that a sleep timer was set, changed or cancelled, not
@@ -47,6 +49,13 @@ if let Some(battery) = speaker.battery.fetch()? {
     println!("{}% {:?}", battery.level, battery.charging);
 }
 ```
+
+`speaker.name` is the name the speaker had when it was discovered, and it never
+changes. `room_name` is the name the Sonos app shows now: a watch follows a
+rename. `system.speaker(name)` and `group.speaker(name)` match the current room
+name, which the SDK reads when the system starts and keeps current through a
+`room_name` watch or fetch or any other topology watch, and otherwise the
+discovery name.
 
 ## Group properties
 
