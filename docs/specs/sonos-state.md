@@ -232,7 +232,8 @@ speaker), checked under the `deliveries` write lock. `StateWatchRegistry::unregi
 releases those holds first and then removes the pair, so a later subscription starts as events, and
 an event already queued or routed when the subscription ended cannot put the pair back (it would
 otherwise keep a speaker's own topology view counting as live after it stopped). `is_polling(ip, service)` reads the mode; the
-SDK's `WatchHandle::mode()` is its consumer. The topology flow (3.2) reads presence alone: an
+SDK's `WatchHandle::mode()` is its consumer. `is_notified(ip, service)` is its opposite for a
+live pair (latest update by NOTIFY); `Speaker::set_play_mode` trusts `ValidPlayModes` only then. The topology flow (3.2) reads presence alone: an
 `(ip, ZoneGroupTopology)` entry means that speaker's own topology view is arriving.
 
 **Invariants**:
@@ -1575,7 +1576,7 @@ construction by `start_events()`, normally through the SDK's `EventInitFn` on th
 
 | Cargo feature | Default | Effect |
 |---------------|---------|--------|
-| `test-support` | off | Adds `StateManager::record_test_delivery(ip, service, polled)`, which records a polled or NOTIFY update for `(ip, service)` through the same `record_delivery` the event worker uses, without applying values. Offline tests use it to drive `is_polling` (and so the SDK's `WatchHandle::mode()`), since no speaker can make the stream fall back to polling. `sonos-sdk`'s `test-support` enables it |
+| `test-support` | off | Adds `StateManager::record_test_delivery(ip, service, polled)`, which records a polled or NOTIFY update for `(ip, service)` through the same `record_delivery` the event worker uses, without applying values. Offline tests use it to drive `is_polling` and `is_notified` (and so the SDK's `WatchHandle::mode()` and play-mode check), since no speaker can make the stream fall back to polling. `sonos-sdk`'s `test-support` enables it |
 
 ### 12.2 Environment Variables
 

@@ -1230,6 +1230,18 @@ impl StateManager {
         self.deliveries.read().get(&(ip, service)) == Some(&Delivery::Poll)
     }
 
+    /// Whether the `(ip, service)` subscription is live and its most recent
+    /// update arrived as a UPnP NOTIFY.
+    ///
+    /// `false` before the subscription's first update, while it polls, and
+    /// after it is torn down. A Sonos speaker's first NOTIFY carries every
+    /// evented variable, so while this is `true` the values that service
+    /// delivers came from the current subscription, not an earlier one or a
+    /// poll that does not carry them.
+    pub fn is_notified(&self, ip: IpAddr, service: Service) -> bool {
+        self.deliveries.read().get(&(ip, service)) == Some(&Delivery::Notify)
+    }
+
     /// Record an update for `(ip, service)` from polling (`polled`) or from a
     /// NOTIFY, exactly as the event worker records one, without applying any
     /// values. For tests: offline, no speaker can make the stream fall back to

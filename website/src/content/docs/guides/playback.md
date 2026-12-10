@@ -149,8 +149,10 @@ Not every source takes every play mode. The queue allows shuffle, repeat,
 repeat one and crossfade; Spotify Connect allows none, and a speaker playing it
 accepts `set_play_mode` and changes nothing. `valid_play_modes` says which are
 allowed. No request returns it, so it has no `fetch()`: watch it, and the
-speaker's first event fills it. While it is watched, `set_play_mode` returns an
-error for a mode the source does not allow instead of sending it:
+speaker's first event fills it. While it is watched and its events arrive,
+`set_play_mode` returns an error for a mode the source does not allow instead
+of sending it. If events have fallen back to polling, which does not report
+play modes, the mode is sent as before:
 
 ```rust
 let modes = speaker.valid_play_modes.watch()?;

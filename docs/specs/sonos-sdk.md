@@ -305,10 +305,14 @@ the first RenderingControl NOTIFY after `watch()` carries it.
 `GroupVolumeChangeable` and `ValidPlayModes` have no `fetch()` at all (explained at
 `src/property/handles.rs`): no action returns them, so the value only ever arrives on an event.
 
-`Speaker::set_play_mode` checks `valid_play_modes` first, but only while it is watched: an
-unwatched value may be stale. A mode the known value leaves out fails with
-`SdkError::InvalidOperation` and nothing is sent; with no watched value the mode is sent as
-before. This turns the Spotify Connect case (empty list; the speaker accepts `SetPlayMode` and
+`Speaker::set_play_mode` checks `valid_play_modes` first, but only when the value can be
+trusted: it is watched and `StateManager::is_notified(coordinator_ip, AVTransport)` says the
+coordinator's AVTransport subscription is live and its latest update came by NOTIFY. A poll does
+not carry `CurrentValidPlayModes`, a value from an earlier subscription stays in the store until
+the next first NOTIFY, and after a regroup a member reads a new coordinator's copy its own
+subscription does not refresh; in each case the value may be stale, and since the check fails
+closed it would refuse a mode the source now allows. A mode a trusted value leaves out fails with
+`SdkError::InvalidOperation` and nothing is sent; otherwise the mode is sent as before. This turns the Spotify Connect case (empty list; the speaker accepts `SetPlayMode` and
 changes nothing) into an error. `set_crossfade_mode` has no such check: there the speaker
 itself answers UPnP error 712.
 

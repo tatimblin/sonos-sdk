@@ -45,8 +45,8 @@ Four rows are the exceptions worth knowing:
   and `watch()` work; its value arrives only from an event. Polling leaves it `None`.
 - **`ValidPlayModes` has no `fetch()` either.** `CurrentValidPlayModes` is in AVTransport
   `LastChange` but no action returns it, so the first NOTIFY after `watch()` carries it and
-  polling leaves it `None`. It is the coordinator's value. While it is watched and known,
-  `Speaker::set_play_mode` refuses a mode it leaves out (on Spotify Connect the list is
+  polling leaves it `None`. It is the coordinator's value. While it is watched and the
+  coordinator's AVTransport events arrive by NOTIFY, `Speaker::set_play_mode` refuses a mode it leaves out (on Spotify Connect the list is
   empty and the speaker would otherwise accept `SetPlayMode` and change nothing).
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set

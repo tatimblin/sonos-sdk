@@ -73,7 +73,7 @@ Events:
 - `event_manager()` returns it once started, for `acquire_watch()`
 - `WatchGuard` is re-exported from `sonos-events`
 - `record_test_delivery(...)` (feature `test-support`) records a NOTIFY or polled
-  delivery, for testing `is_polling()`
+  delivery, for testing `is_polling()` and `is_notified()`
 
 ### ChangeIterator
 
