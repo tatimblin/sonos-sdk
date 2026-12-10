@@ -195,7 +195,7 @@ pub struct StateManager {
     _worker: Mutex<Option<JoinHandle<()>>>,                       // std::sync::Mutex
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
     refresh: Arc<OnceLock<RefreshFn>>,                            // sonos-sdk installs it
-    polled: Arc<RwLock<PolledSubscriptions>>,                    // HashSet<(IpAddr, Service)>
+    deliveries: Arc<RwLock<Deliveries>>,                         // HashMap<(IpAddr, Service), Delivery>
     event_init: OnceLock<EventInitFn>,
 }
 ```
@@ -220,14 +220,19 @@ reference to `StateManager`. Every `iter()` registers a **new subscriber with it
 (4.1b), so concurrent iterators each receive every event rather than competing over one
 receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManager>`.
 
-**Why `polled`**: `sonos-events` falls back to polling a subscription whose NOTIFYs cannot
+**Why `deliveries`**: `sonos-events` falls back to polling a subscription whose NOTIFYs cannot
 arrive (no first NOTIFY within 15 s, a failed SUBSCRIBE, or a device that already missed a
 first NOTIFY), and returns to events when one arrives, without telling anyone. The event worker records each
-event's `EventSource` against its `(ip, service)` — inserted for `PollingDetection`, removed for
-`UPnPNotification` — before any filtering, since a polled update nobody watches is still
-evidence of the fallback. `StateWatchRegistry::unregister_watches_for_service` removes the pair
-on teardown, so a later subscription starts as events. `is_polling(ip, service)` reads it; the
-SDK's `WatchHandle::mode()` is its consumer.
+event's `EventSource` against its `(ip, service)` — `Delivery::Poll` for `PollingDetection`,
+`Delivery::Notify` for `UPnPNotification` — before any filtering, since a polled update nobody watches is still
+evidence of the fallback. It records only while the subscription is live
+(`is_subscription_live`: a `WatchGuard` still holds one of the service's properties on that
+speaker), checked under the `deliveries` write lock. `StateWatchRegistry::unregister_watches_for_service`
+releases those holds first and then removes the pair, so a later subscription starts as events, and
+an event already queued or routed when the subscription ended cannot put the pair back (it would
+otherwise keep a speaker's own topology view counting as live after it stopped). `is_polling(ip, service)` reads the mode; the
+SDK's `WatchHandle::mode()` is its consumer. The topology flow (3.2) reads presence alone: an
+`(ip, ZoneGroupTopology)` entry means that speaker's own topology view is arriving.
 
 **Invariants**:
 - Every speaker in `store.speakers` has a matching `ip_to_speaker` entry, maintained on
@@ -244,7 +249,7 @@ struct StateWatchRegistry {
     watched: Arc<RwLock<WatchCounts>>,
     ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
-    polled: Arc<RwLock<PolledSubscriptions>>,
+    deliveries: Arc<RwLock<Deliveries>>,
 }
 ```
 
@@ -507,6 +512,21 @@ describes every speaker at once rather than the one that sent it.
 `Battery` (parsed from the member's `MoreInfo`, present only when it has `BattPct`),
 current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), and each
 main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`).
+
+Before applying, `handle_event` drops the per-member attributes (`Battery`; later the zone
+name and software version) that this view gives for any *other* speaker whose own
+ZoneGroupTopology subscription is live and has delivered (`view_speaks_for`, via
+`TopologyChanges::retain_member_values`).
+
+**Why a member's own view wins**: every speaker's subscription delivers that speaker's own view
+of the whole household, and the SDK holds one per speaker with a ZoneGroupTopology property
+watched (`GroupMembership`, `Battery`), because the service is not per-coordinator. The views
+disagree: for 26 minutes a Roam's own view gave its battery as 99% while every other speaker's
+gave 100%. Applying every view to every speaker made the value depend on which NOTIFY came
+last. The member's own view is the authority on its own attributes, so it wins when the SDK has
+it; otherwise any view is used. Structure (groups, coordinators, memberships) is not filtered
+and stays last-wins. A field added to `TopologyChanges` for a per-member attribute must be
+filtered in `retain_member_values`.
 
 `apply_topology_changes()` (`src/event_worker.rs:272`) then, under one write lock:
 `clear_groups()`, re-add every group, `set` each `GroupMembership` and `Battery` while

@@ -54,6 +54,18 @@ pub struct TopologyChanges {
     pub batteries: Vec<(SpeakerId, Battery)>,
 }
 
+impl TopologyChanges {
+    /// Keep the per-member attributes (battery, ...) only of the members
+    /// `keep` accepts. Structure (groups, memberships, boot_seqs, IPs, home
+    /// theaters) is untouched.
+    ///
+    /// A field holding one value per member, read from that member's own
+    /// attributes, must be filtered here too.
+    pub(crate) fn retain_member_values(&mut self, keep: impl Fn(&SpeakerId) -> bool) {
+        self.batteries.retain(|(id, _)| keep(id));
+    }
+}
+
 /// A single property change
 ///
 /// `#[non_exhaustive]` because this enum is public API (re-exported from
