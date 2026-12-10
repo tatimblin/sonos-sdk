@@ -704,8 +704,8 @@ mod tests {
     /// are correct.
     ///
     /// Never called: every call here would open a real TCP connection and wait
-    /// out the SOAP client's 5s connect timeout, yet the assertion is purely about
-    /// types. Type-checking a never-called function still fails the build if a
+    /// out the SOAP client's 1.5 s connect timeout, yet the assertion is purely
+    /// about types. Type-checking a never-called function still fails the build if a
     /// signature changes, at zero runtime cost. Actual behavior is covered by
     /// `test_group_set_volume_rejects_over_100`.
     #[allow(dead_code)]

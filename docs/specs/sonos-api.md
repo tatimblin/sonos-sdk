@@ -736,7 +736,7 @@ so a command touching several such speakers took tens of seconds.
 
 | Outcome of a request | Memo |
 |----------------------|------|
-| Connect timed out (`ureq::Timeout::Connect`), or `HostUnreachable`/`NetworkUnreachable` | Host recorded with the time |
+| Connect timed out (`ureq::Timeout::Connect`), or `HostUnreachable`/`NetworkUnreachable`/`NetworkDown` | Host recorded with the time |
 | Any response, whatever its status (including a SOAP fault) | Host cleared |
 | Refused connection, slow reply (receive timeout), other errors | Unchanged: the host answered, or the failure says nothing about reachability |
 
@@ -745,7 +745,11 @@ For `DEAD_HOST_TTL` (30 s) after a host is recorded, `call`, `subscribe`, `renew
 network I/O; that is `ApiError::NetworkError` to callers, so `SdkError::is_network_error()`
 still holds. The first request after 30 s goes to the network again, so a long-lived process
 (`sonos-events`' retrying SUBSCRIBEs and polls) recovers on its own; requests in between fail
-fast instead of each waiting 1.5 s. The memo is per process, in memory only, and never
+fast instead of each waiting 1.5 s. Those fast failures still advance a caller's retry
+backoff: `sonos-events`' SUBSCRIBE backoff (2 s doubling) can reach 32-64 s inside the window,
+so a speaker that wakes may be resubscribed up to one backoff step after the 30 s ends. Two
+requests racing to a host not yet recorded can each pay one connect timeout before the first
+records it. The memo is per process, in memory only, and never
 persisted. The clock is a `fn() -> Instant` field, `Instant::now` in production, so tests drive
 the 30 s window without sleeping.
 

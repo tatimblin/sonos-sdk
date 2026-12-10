@@ -242,7 +242,8 @@ impl SonosSystem {
     ///
     /// Exists because the two network paths in the normal constructor
     /// (topology SOAP poll, rediscovery SSDP) dominate test wall time: each
-    /// unreachable speaker IP costs a 5s connect + 10s read timeout, and a
+    /// unreachable speaker IP costs the SOAP client's 1.5 s connect timeout
+    /// (once per 30 s per IP, thanks to its unreachable-host memo), and a
     /// single lookup miss costs a 3s SSDP sweep. Tests that only exercise
     /// in-memory bookkeeping should pay none of that.
     ///
@@ -1875,8 +1876,8 @@ mod tests {
     /// Compile-time assertion that `create_group`'s signature is correct.
     ///
     /// Never called: `create_group` forwards to `Group::add_speaker`, which
-    /// would open a real TCP connection and wait out the SOAP client's 5s connect
-    /// timeout, yet the assertion is purely about types. Type-checking a
+    /// would open a real TCP connection and wait out the SOAP client's 1.5 s
+    /// connect timeout, yet the assertion is purely about types. Type-checking a
     /// never-called function still fails the build if the signature changes, at
     /// zero runtime cost.
     #[allow(dead_code)]
@@ -1893,10 +1894,10 @@ mod tests {
     /// Guards the whole point of `from_devices_offline`: no network I/O.
     ///
     /// The device IP is in RFC 5737 TEST-NET-3, which is guaranteed
-    /// unroutable. If construction ever polls it again, the SOAP client's 5s
-    /// connect timeout blows the bound; a lookup miss re-enabling SSDP costs
-    /// 3s more. A wall-clock bound is the only way to assert absence of I/O
-    /// without a mock transport.
+    /// unroutable. If construction ever polls it again, the SOAP client's 1.5 s
+    /// connect timeout blows the 500 ms bound (still well above it, so the
+    /// guard holds); a lookup miss re-enabling SSDP costs 3s more. A wall-clock
+    /// bound is the only way to assert absence of I/O without a mock transport.
     #[test]
     fn test_from_devices_offline_makes_no_network_calls() {
         let devices = vec![Device {

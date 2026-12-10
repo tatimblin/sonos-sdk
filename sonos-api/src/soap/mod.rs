@@ -133,7 +133,7 @@ fn is_unreachable(error: &ureq::Error) -> bool {
         ureq::Error::Timeout(ureq::Timeout::Connect) => true,
         ureq::Error::Io(e) => matches!(
             e.kind(),
-            ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable
+            ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown
         ),
         _ => false,
     }
@@ -1173,6 +1173,7 @@ mod tests {
         assert!(is_unreachable(&connect_timeout()));
         assert!(is_unreachable(&io(ErrorKind::HostUnreachable)));
         assert!(is_unreachable(&io(ErrorKind::NetworkUnreachable)));
+        assert!(is_unreachable(&io(ErrorKind::NetworkDown)));
 
         assert!(!is_unreachable(&io(ErrorKind::ConnectionRefused)));
         assert!(!is_unreachable(&io(ErrorKind::ConnectionReset)));

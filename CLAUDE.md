@@ -106,8 +106,9 @@ cargo check
   process-wide `SoapClient` over a shared `ureq` 3 agent (1.5 s connect, 10 s response,
   10 s body). A host whose connect timed out or was unreachable is remembered in memory
   for 30 s, during which every SOAP and GENA request to it fails at once with
-  `ApiError::NetworkError`; any response clears it. `call()` returns the raw response body as a `String` after rejecting SOAP
-  faults and malformed envelopes (a quick-xml scan), so callers can trust an `Ok`.
+  `ApiError::NetworkError`; any response clears it. `call()` returns the raw response
+  body as a `String` after rejecting SOAP faults and malformed envelopes (a quick-xml
+  scan), so callers can trust an `Ok`.
   GENA SUBSCRIBE/renew/UNSUBSCRIBE answered with a non-2xx status return
   `ApiError::HttpStatus(u16)`; `ApiError` is `#[non_exhaustive]`
 
