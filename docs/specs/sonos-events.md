@@ -773,7 +773,10 @@ SUBSCRIBE already in flight, a RENEW already out, or a closing registration is l
 speaker that really rebooted answers that RENEW 412 and is resubscribed as below
 (`a_restart_renews_now`); one whose BootSeq rose without forgetting the SID (BootSeq also
 counts network rejoins) renews successfully and keeps it
-(`a_restart_that_kept_the_sid_renews_and_carries_on`). This only helps while some topology
+(`a_restart_that_kept_the_sid_renews_and_carries_on`). Only `ZoneGroupMember`s are reported:
+`<Satellite>` BootSeqs are not parsed, which costs nothing, since no registration is ever opened
+on a satellite (they refuse RenderingControl SUBSCRIBE with 503, serve no AVTransport, and have
+no `Speaker` handle in sonos-sdk). This only helps while some topology
 subscription is live, which today means something watches `GroupMembership` (the sonos-cli
 speakers screen does); otherwise the 300 s grant is the bound.
 

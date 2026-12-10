@@ -1037,7 +1037,6 @@ impl StateManager {
                 ip_address: ip,
                 port: device.port,
                 model_name: device.model_name.clone(),
-                boot_seq: 0,
             };
 
             // Update ip_to_speaker mapping
@@ -1067,11 +1066,6 @@ impl StateManager {
     /// Get speaker IP by ID
     pub fn get_speaker_ip(&self, speaker_id: &SpeakerId) -> Option<IpAddr> {
         self.store.read().speaker(speaker_id).map(|s| s.ip_address)
-    }
-
-    /// Get boot_seq for a speaker (used by GroupManagement AddMember)
-    pub fn get_boot_seq(&self, speaker_id: &SpeakerId) -> Option<u32> {
-        self.store.read().speaker(speaker_id).map(|s| s.boot_seq)
     }
 
     /// Update a speaker's IP address in both the store and the reverse map.
@@ -2206,37 +2200,6 @@ mod tests {
     }
 
     // ========================================================================
-    // boot_seq Tests
-    // ========================================================================
-
-    #[test]
-    fn test_get_boot_seq_returns_none_for_unknown_speaker() {
-        let manager = StateManager::new();
-        let unknown = SpeakerId::new("RINCON_UNKNOWN");
-        assert!(manager.get_boot_seq(&unknown).is_none());
-    }
-
-    #[test]
-    fn test_boot_seq_defaults_to_zero_for_new_speaker() {
-        let manager = StateManager::new();
-
-        let devices = vec![Device {
-            id: "RINCON_123".to_string(),
-            name: "Living Room".to_string(),
-            room_name: "Living Room".to_string(),
-            ip_address: "192.168.1.100".to_string(),
-            port: 1400,
-            model_name: "Sonos One".to_string(),
-        }];
-        manager.add_devices(devices).unwrap();
-
-        let speaker_id = SpeakerId::new("RINCON_123");
-
-        // Before any topology event, boot_seq should be 0
-        assert_eq!(manager.get_boot_seq(&speaker_id), Some(0));
-    }
-
-    // ========================================================================
     // StateWatchRegistry Tests
     // ========================================================================
 
@@ -2485,7 +2448,6 @@ mod tests {
             ip_address: "192.168.1.100".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            boot_seq: 0,
         });
         store.add_group(GroupInfo::new(
             group_id,
@@ -2546,7 +2508,6 @@ mod tests {
             ip_address: "192.168.1.100".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            boot_seq: 0,
         });
         store.add_speaker(SpeakerInfo {
             id: member.clone(),
@@ -2555,7 +2516,6 @@ mod tests {
             ip_address: "192.168.1.101".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            boot_seq: 0,
         });
         store.add_group(GroupInfo::new(
             group_id,
@@ -2590,7 +2550,6 @@ mod tests {
             ip_address: "192.168.1.100".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            boot_seq: 0,
         });
         store.add_speaker(SpeakerInfo {
             id: member.clone(),
@@ -2599,7 +2558,6 @@ mod tests {
             ip_address: "192.168.1.101".parse().unwrap(),
             port: 1400,
             model_name: "Test".to_string(),
-            boot_seq: 0,
         });
         store.add_group(GroupInfo::new(
             group_id,

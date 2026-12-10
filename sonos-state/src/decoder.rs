@@ -54,8 +54,6 @@ pub struct TopologyChanges {
     pub groups: Vec<GroupInfo>,
     /// Updated speaker memberships: (speaker_id, membership)
     pub memberships: Vec<(SpeakerId, GroupMembership)>,
-    /// Boot sequence numbers per speaker (for GroupManagement AddMember)
-    pub boot_seqs: Vec<(SpeakerId, u32)>,
     /// Current IPs extracted from topology location URLs
     pub speaker_ips: Vec<(SpeakerId, IpAddr)>,
     /// Each main speaker with bonded satellites (members marked Invisible="1":
@@ -90,8 +88,7 @@ pub struct TopologyChanges {
 impl TopologyChanges {
     /// Keep the per-member attributes (battery, room name, software version,
     /// ...) only of the members
-    /// `keep` accepts. Structure (groups, memberships, boot_seqs, IPs, home
-    /// theaters) is untouched.
+    /// `keep` accepts. Structure (groups, memberships, IPs, home theaters) is untouched.
     ///
     /// A field holding one value per member, read from that member's own
     /// attributes, must be filtered here too.
@@ -911,7 +908,6 @@ fn decode_audio_in(event: &AudioInState) -> Vec<PropertyChange> {
 pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges {
     let mut groups = Vec::new();
     let mut memberships = Vec::new();
-    let mut boot_seqs = Vec::new();
     let mut speaker_ips = Vec::new();
     let mut home_theaters = Vec::new();
     let mut invisible_members = Vec::new();
@@ -940,13 +936,12 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
             GroupInfo::new(group_id.clone(), coordinator_id.clone(), member_ids.clone());
         groups.push(group_info);
 
-        // Create GroupMembership and extract boot_seq for each member
+        // Create GroupMembership for each member
         for member in &zone_group.members {
             let speaker_id = SpeakerId::new(&member.uuid);
             let is_coordinator = speaker_id == coordinator_id;
             let membership = GroupMembership::new(group_id.clone(), is_coordinator);
             memberships.push((speaker_id.clone(), membership));
-            boot_seqs.push((speaker_id.clone(), member.boot_seq));
             if member.invisible == "1" {
                 invisible_members.push(speaker_id.clone());
             }
@@ -995,7 +990,6 @@ pub fn decode_topology_event(event: &ZoneGroupTopologyState) -> TopologyChanges 
     TopologyChanges {
         groups,
         memberships,
-        boot_seqs,
         speaker_ips,
         home_theaters,
         invisible_members,
@@ -1579,7 +1573,6 @@ mod tests {
             "Living Room",
         );
         main.software_version = "56.0".to_string();
-        main.boot_seq = 42;
         main.satellites = vec![satellite];
         let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
             "RINCON_MAIN",
@@ -1631,7 +1624,6 @@ mod tests {
             "Basement",
         );
         member.software_version = "86.2-70230".to_string();
-        member.boot_seq = 1;
         member.satellites = satellites
             .iter()
             .map(|(uuid, map)| {
@@ -2259,21 +2251,12 @@ mod tests {
 
     /// Helper to create a ZoneGroupMemberInfo for testing
     fn make_member(uuid: &str, zone_name: &str) -> ZoneGroupMemberInfo {
-        make_member_with_boot_seq(uuid, zone_name, 0)
-    }
-
-    fn make_member_with_boot_seq(
-        uuid: &str,
-        zone_name: &str,
-        boot_seq: u32,
-    ) -> ZoneGroupMemberInfo {
         let mut member = ZoneGroupMemberInfo::new(
             uuid,
             "http://192.168.1.100:1400/xml/device_description.xml",
             zone_name,
         );
         member.software_version = "79.1-56030".to_string();
-        member.boot_seq = boot_seq;
         member
     }
 
@@ -2596,51 +2579,6 @@ mod tests {
 
         assert!(result.groups.is_empty());
         assert!(result.memberships.is_empty());
-    }
-
-    #[test]
-    fn test_decode_topology_extracts_boot_seq_values() {
-        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
-            "RINCON_111111111111".to_string(),
-            "RINCON_111111111111:0".to_string(),
-            vec![
-                make_member_with_boot_seq("RINCON_111111111111", "Living Room", 42),
-                make_member_with_boot_seq("RINCON_222222222222", "Kitchen", 17),
-            ],
-        )]);
-
-        let result = decode_topology_event(&event);
-
-        assert_eq!(result.boot_seqs.len(), 2);
-
-        let boot_seq_111 = result
-            .boot_seqs
-            .iter()
-            .find(|(id, _)| id.as_str() == "RINCON_111111111111")
-            .map(|(_, bs)| *bs);
-        assert_eq!(boot_seq_111, Some(42));
-
-        let boot_seq_222 = result
-            .boot_seqs
-            .iter()
-            .find(|(id, _)| id.as_str() == "RINCON_222222222222")
-            .map(|(_, bs)| *bs);
-        assert_eq!(boot_seq_222, Some(17));
-    }
-
-    #[test]
-    fn test_decode_topology_boot_seq_defaults_to_zero() {
-        // make_member() uses boot_seq: 0
-        let event = ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
-            "RINCON_111111111111".to_string(),
-            "RINCON_111111111111:0".to_string(),
-            vec![make_member("RINCON_111111111111", "Living Room")],
-        )]);
-
-        let result = decode_topology_event(&event);
-
-        assert_eq!(result.boot_seqs.len(), 1);
-        assert_eq!(result.boot_seqs[0].1, 0);
     }
 
     #[test]
