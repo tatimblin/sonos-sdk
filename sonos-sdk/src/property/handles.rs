@@ -15,7 +15,9 @@ use std::time::Instant;
 
 use sonos_api::operation::{ComposableOperation, UPnPOperation};
 use sonos_api::{Service, ServiceScope, SonosClient};
-use sonos_state::{property::SonosProperty, ChangeSource, SpeakerId, StateManager, WriteStamp};
+use sonos_state::{
+    property::SonosProperty, ChangeSource, Property, SpeakerId, StateManager, WriteStamp,
+};
 use sonos_state::{CoordinatorWatch, WatchGuard};
 
 use crate::SdkError;
@@ -54,6 +56,33 @@ impl SpeakerContext {
         self.state_manager
             .get_speaker_ip(&self.speaker_id)
             .unwrap_or(self.speaker_ip)
+    }
+
+    /// Refuse a Master volume write while the line-out is known to be fixed:
+    /// the speaker ignores volume changes then.
+    ///
+    /// The [`OutputFixed`] value is trusted only while it is watched and this
+    /// speaker's RenderingControl subscription is live with its latest update
+    /// by NOTIFY: every NOTIFY carries it. A poll does not always (its
+    /// `GetOutputFixed` call is optional, and some satellites refuse it), so
+    /// while polling the stored value may be left from an earlier
+    /// subscription. Then, as when it is unwatched or not yet known, the
+    /// write is sent as is.
+    pub(crate) fn check_volume_writable(&self) -> Result<(), SdkError> {
+        let state = &self.state_manager;
+        if !state.is_watched(&self.speaker_id, OutputFixed::KEY)
+            || !state.is_notified(self.current_ip(), Service::RenderingControl)
+        {
+            return Ok(());
+        }
+        if state.get_property::<OutputFixed>(&self.speaker_id) == Some(OutputFixed(true)) {
+            return Err(SdkError::InvalidOperation(
+                "volume cannot be changed while the line-out is fixed (output_fixed): \
+                 the speaker ignores volume changes; set the volume on the amplifier it feeds"
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -815,6 +844,11 @@ impl<P: Settable> PropertyHandle<P> {
     ///
     /// The cache is left untouched when validation or the call fails.
     ///
+    /// Writing [`Volume`] fails with [`SdkError::InvalidOperation`], and sends
+    /// nothing, while the speaker's `output_fixed` is watched and its live
+    /// RenderingControl subscription reports the line-out fixed. Unwatched or
+    /// not yet known, the volume is sent as is.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
@@ -822,6 +856,9 @@ impl<P: Settable> PropertyHandle<P> {
     /// assert_eq!(speaker.bass.get(), Some(Bass::new(3)));
     /// ```
     pub fn set(&self, value: P) -> Result<(), SdkError> {
+        if P::KEY == Volume::KEY {
+            self.context.check_volume_writable()?;
+        }
         let operation = value.build_set_operation()?;
         self.context
             .api_client
