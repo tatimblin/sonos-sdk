@@ -84,6 +84,8 @@
 //! On the system, for the whole household:
 //! - `alarms()` - Every alarm (time, days, room, what it plays), fetched again
 //!   whenever one is created, changed or deleted
+//! - `favorites()` - Every Sonos favorite (title, what it plays, artwork),
+//!   read again whenever one is added, changed or removed
 //!
 //! ## Architecture
 //!
@@ -112,8 +114,8 @@ pub use system::SonosSystem;
 
 // Re-export the generic PropertyHandle, SpeakerContext, and watch types
 pub use property::{
-    AlarmsHandle, DiagnosticsHandle, PropertyHandle, Settable, SpeakerContext, WatchHandle,
-    WatchMode,
+    AlarmsHandle, DiagnosticsHandle, FavoritesHandle, PropertyHandle, Settable, SpeakerContext,
+    WatchHandle, WatchMode,
 };
 
 // Re-export group property handle types
@@ -146,13 +148,13 @@ pub mod sonos_discovery {
 pub use sonos_state::{
     Alarm, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember, BondedSet,
     ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
-    CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
-    NextTrack, NightMode, OpticalConnected, OutputFixed, PlaybackSource, PlaybackState,
-    PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer,
-    SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
-    Weekday, WriteOutcome, WriteStamp,
+    CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute,
+    GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, Loudness, MediaSource,
+    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
+    PlaybackSource, PlaybackState, PropertyChange, QueuePosition, RawVariable, Recurrence,
+    RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement,
+    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
+    TransportActions, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

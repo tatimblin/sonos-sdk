@@ -20,11 +20,12 @@ use crate::diagnostic::RawVariable;
 use crate::model::{channels_for, GroupId, SatelliteMember, SatelliteRole, SpeakerId};
 use crate::property::{
     Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
-    GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel,
-    IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
-    OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position, QueuePosition, RoomName,
-    SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
+    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
+    NextTrack, NightMode, OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position,
+    QueuePosition, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    ValidPlayModes, Volume,
 };
 use crate::state::{StateStore, WriteOutcome, WriteStamp};
 use sonos_api::services::rendering_control::HomeTheaterState;
@@ -134,6 +135,7 @@ pub enum PropertyChange {
     Alarms(Alarms),
     OpticalConnected(OpticalConnected),
     IrRepeater(IrRepeater),
+    Favorites(Favorites),
     GroupVolume(GroupVolume),
     GroupMute(GroupMute),
     GroupVolumeChangeable(GroupVolumeChangeable),
@@ -200,6 +202,8 @@ impl PropertyChange {
             PropertyChange::Alarms(v) => store.set(speaker_id, v.clone(), stamp),
             PropertyChange::OpticalConnected(v) => store.set(speaker_id, *v, stamp),
             PropertyChange::IrRepeater(v) => store.set(speaker_id, *v, stamp),
+            // System-scoped, like Alarms.
+            PropertyChange::Favorites(v) => store.set(speaker_id, v.clone(), stamp),
             // Group-scoped properties: resolve speaker→group, store in group_props
             PropertyChange::GroupVolume(v) => {
                 match store.speaker_to_group.get(speaker_id).cloned() {
@@ -285,6 +289,7 @@ impl PropertyChange {
             PropertyChange::Alarms(_) => Alarms::KEY,
             PropertyChange::OpticalConnected(_) => OpticalConnected::KEY,
             PropertyChange::IrRepeater(_) => IrRepeater::KEY,
+            PropertyChange::Favorites(_) => Favorites::KEY,
             PropertyChange::GroupVolume(_) => GroupVolume::KEY,
             PropertyChange::GroupMute(_) => GroupMute::KEY,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::KEY,
@@ -335,6 +340,7 @@ impl PropertyChange {
             PropertyChange::Alarms(_) => Alarms::SCOPE,
             PropertyChange::OpticalConnected(_) => OpticalConnected::SCOPE,
             PropertyChange::IrRepeater(_) => IrRepeater::SCOPE,
+            PropertyChange::Favorites(_) => Favorites::SCOPE,
             PropertyChange::GroupVolume(_) => GroupVolume::SCOPE,
             PropertyChange::GroupMute(_) => GroupMute::SCOPE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SCOPE,
@@ -385,6 +391,7 @@ impl PropertyChange {
             PropertyChange::Alarms(_) => Alarms::SERVICE,
             PropertyChange::OpticalConnected(_) => OpticalConnected::SERVICE,
             PropertyChange::IrRepeater(_) => IrRepeater::SERVICE,
+            PropertyChange::Favorites(_) => Favorites::SERVICE,
             PropertyChange::GroupVolume(_) => GroupVolume::SERVICE,
             PropertyChange::GroupMute(_) => GroupMute::SERVICE,
             PropertyChange::GroupVolumeChangeable(_) => GroupVolumeChangeable::SERVICE,
@@ -409,6 +416,9 @@ pub(crate) fn decode_event(event: &EnrichedEvent) -> Vec<PropertyChange> {
         // list stale, and the event worker asks for it to be fetched.
         EventData::AlarmClock(_) => vec![],
         EventData::HTControl(ht) => decode_ht_control(ht),
+        // No list is evented: a version moving makes a watched list stale, and
+        // the event worker asks for it to be fetched.
+        EventData::ContentDirectory(_) => vec![],
         // New-service wildcard: `EventData` is #[non_exhaustive], so rustc does not flag
         // a new service here. Give it an arm above; until then its events decode to
         // nothing.

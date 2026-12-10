@@ -239,13 +239,14 @@ other speaker.
 | `optical_connected` | `OpticalConnected` (bool) | An optical (TOSLINK) cable is plugged in. Read-only and event-only (no `fetch()`). A TV on HDMI leaves it `false` |
 | `ir_repeater` | `IrRepeater` | IR repeater mode: `On`, `Off` or `Disabled`. Read-only |
 
-### Household Properties (AlarmClock)
+### Household Properties (AlarmClock, ContentDirectory)
 
 These belong to the whole household and hang off `SonosSystem`:
 
 | Property | Type | Description |
 |----------|------|-------------|
 | `alarms()` | `Alarms` | Every alarm: `.iter()` over `Alarm { id, start_time, duration, recurrence, enabled, room, program_uri, volume, .. }`. Refetched whenever an alarm is created, changed or deleted. Read-only |
+| `favorites()` | `Favorites` | Every Sonos favorite: `.iter()` over `Favorite { id, title, uri, metadata, album_art_uri, description, kind }`. Read again whenever a favorite is added, changed or removed. Read-only |
 
 ### Group Properties (GroupRenderingControl)
 

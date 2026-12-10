@@ -138,9 +138,12 @@ Sonos-specific property types with UPnP service metadata:
 | `GroupVolume` (u16) | Group | GroupRenderingControl | Group master volume |
 | `GroupMute` (bool) | Group | GroupRenderingControl | Group mute state |
 | `GroupVolumeChangeable` (bool) | Group | GroupRenderingControl | Whether group volume is settable |
+| `Alarms` | System | AlarmClock | The household's alarms; fetched when `AlarmListVersion` moves |
+| `Favorites` | System | ContentDirectory | The household's Sonos favorites; read with `Browse` of `FV:2` when `FavoritesUpdateID` moves |
 
 Speaker-scoped properties are stored against a `SpeakerId`; group-scoped ones resolve
-speaker → group first and are stored against a `GroupId`.
+speaker → group first and are stored against a `GroupId`. System-scoped ones are stored once
+for the household, whichever speaker reported them.
 
 ### Property Traits
 

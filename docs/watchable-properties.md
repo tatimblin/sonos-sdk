@@ -49,6 +49,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
 | `Alarms` | `alarms` | AlarmClock | `system.alarms()` | yes (`ListAlarms`) | yes (fetched when `AlarmListVersion` moves) |
+| `Favorites` | `favorites` | ContentDirectory | `system.favorites()` | yes (`Browse` of `FV:2`, paged) | yes (read when `FavoritesUpdateID` moves) |
 | `Topology` | `topology` | ZoneGroupTopology | `SonosSystem` | — | **no** |
 
 These rows are the exceptions worth knowing:
@@ -94,11 +95,15 @@ These rows are the exceptions worth knowing:
   each DeviceProperties event from that speaker, and once when the watch starts. A NOTIFY
   that only bumps the household's `SettingsReplicationState` is dropped first and fetches
   nothing. Under polling, the poll reads both values itself.
-- **`Alarms` belongs to the household.** It is the only system-scoped property: every speaker
-  reports the same list, so it hangs off `SonosSystem::alarms()` (a handle on the speaker with
-  the lowest id) and the store keeps one copy. AlarmClock events never carry the list, only
-  `AlarmListVersion`, whose counter every create, change or delete moves; the SDK then
-  fetches `ListAlarms`. A new watch fetches it too. Read-only for now.
+- **`Alarms` and `Favorites` belong to the household.** They are the system-scoped
+  properties: every speaker reports the same list, so each hangs off `SonosSystem`
+  (`alarms()`, `favorites()`, handles on the speaker with the lowest id) and the store keeps
+  one copy. Events never carry either list. AlarmClock sends `AlarmListVersion`, whose
+  counter every create, change or delete moves, and the SDK then fetches `ListAlarms`;
+  ContentDirectory sends `FavoritesUpdateID`, and the SDK then reads `FV:2` with `Browse`,
+  100 favorites at a time. A new watch fetches each too. Both are read-only for now. Under
+  polling no action reports `FavoritesUpdateID`; the poll reads the speaker's own version of
+  `FV:2` instead, and a watched `Favorites` is read again when that moves.
 - **`Battery` exists only on a battery speaker** (Roam, Move). It is parsed from the
   member's `MoreInfo` topology attribute and keyed on `BattPct`, because a Connect:Amp
   fills the same attribute with `TargetRoomName:<room>`. On any other speaker `get()`

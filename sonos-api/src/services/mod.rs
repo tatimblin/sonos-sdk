@@ -22,6 +22,7 @@
 
 pub mod alarm_clock;
 pub mod av_transport;
+pub mod content_directory;
 pub mod device_properties;
 pub(crate) mod events;
 pub mod group_management;

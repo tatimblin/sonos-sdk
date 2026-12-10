@@ -17,7 +17,7 @@ use sonos_state::{
     ChangeSource, EventInitFn, GroupId, SpeakerId, StateManager, Topology, WriteStamp,
 };
 
-use crate::property::{AlarmsHandle, PropertyHandle, SpeakerContext};
+use crate::property::{AlarmsHandle, FavoritesHandle, PropertyHandle, SpeakerContext};
 use crate::speaker::find_by_room_name;
 use crate::{cache, Group, SdkError, Speaker};
 
@@ -804,16 +804,49 @@ impl SonosSystem {
     /// }
     /// ```
     pub fn alarms(&self) -> Option<AlarmsHandle> {
+        self.household_context().map(PropertyHandle::new)
+    }
+
+    /// The household's Sonos favorites
+    ///
+    /// Favorites belong to the household, like [`Self::alarms`]: the handle
+    /// reads and subscribes through the speaker with the lowest id, and
+    /// `get()` returns the household's one copy. `None` when the system has no
+    /// speakers.
+    ///
+    /// Events never carry the list, only that it changed. A watch reads it
+    /// (`Browse` of `FV:2`) when it starts and again each time a favorite is
+    /// added, changed or removed, on any speaker or in the Sonos app.
+    /// Read-only: the handle has no `set()`.
+    ///
+    /// ```rust,ignore
+    /// let favorites = system.favorites().expect("a speaker").watch()?;
+    /// for event in system.iter() {
+    ///     if let PropertyChange::Favorites(favorites) = &event.change {
+    ///         for favorite in favorites.iter() {
+    ///             println!("{} ({:?})", favorite.title, favorite.description);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn favorites(&self) -> Option<FavoritesHandle> {
+        self.household_context().map(PropertyHandle::new)
+    }
+
+    /// The speaker a household-wide property reads and subscribes through:
+    /// the one with the lowest id, so every handle picks the same one and
+    /// repeated watches share one subscription.
+    fn household_context(&self) -> Option<Arc<SpeakerContext>> {
         let speakers = self.speakers.read().ok()?;
         let speaker = speakers
             .values()
             .min_by(|a, b| a.id.as_str().cmp(b.id.as_str()))?;
-        Some(PropertyHandle::new(SpeakerContext::new(
+        Some(SpeakerContext::new(
             speaker.id.clone(),
             speaker.ip,
             Arc::clone(&self.state_manager),
             self.api_client.clone(),
-        )))
+        ))
     }
 
     /// Get the state manager for advanced usage
@@ -1187,6 +1220,25 @@ mod tests {
             .state_manager()
             .set_property(&SpeakerId::new("RINCON_333"), list.clone());
         assert_eq!(alarms.get(), Some(list));
+    }
+
+    #[test]
+    fn test_favorites_read_through_the_lowest_id_speaker() {
+        use sonos_state::{Favorite, Favorites};
+
+        let system = create_test_system(vec![
+            device("RINCON_222", "Office", "192.0.2.22"),
+            device("RINCON_111", "Kitchen", "192.0.2.11"),
+        ])
+        .unwrap();
+        let favorites = system.favorites().unwrap();
+        assert_eq!(favorites.speaker_id(), &SpeakerId::new("RINCON_111"));
+
+        let list = Favorites::new(vec![Favorite::new("FV:2/1", "Jazz 24")]);
+        system
+            .state_manager()
+            .set_property(&SpeakerId::new("RINCON_222"), list.clone());
+        assert_eq!(favorites.get(), Some(list));
     }
 
     #[test]

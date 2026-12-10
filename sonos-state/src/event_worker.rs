@@ -21,8 +21,9 @@ use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
-    Alarms, ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState,
-    Position, Property, QueuePosition, Scope, SleepTimer, StatusLight, TransportActions,
+    Alarms, ButtonLock, CrossfadeMode, CurrentTrack, Favorites, MediaSource, PlayMode,
+    PlaybackState, Position, Property, QueuePosition, Scope, SleepTimer, StatusLight,
+    TransportActions,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -505,6 +506,11 @@ const REFRESH_TRIGGERS: &[RefreshTrigger] = &[
         when: Trigger::Counter(alarm_list_version),
         reads_coordinator: reads_coordinator::<Alarms>,
     },
+    RefreshTrigger {
+        key: Favorites::KEY,
+        when: Trigger::Counter(favorites_version),
+        reads_coordinator: reads_coordinator::<Favorites>,
+    },
 ];
 
 /// Sonos events never carry `RelTime`, so a cached `Position` only changes when
@@ -542,6 +548,25 @@ fn alarm_list_version(data: &EventData) -> Option<u32> {
             .parse()
             .ok(),
         _ => None,
+    }
+}
+
+/// Events carry only `FavoritesUpdateID`, `<speaker that made the last
+/// edit>,<counter>`, never the list. The counter is household-wide and rises
+/// on every favorite added, changed or removed; `0`
+/// (`RINCON_FFFFFFFFFFFF99999,0`) means the list was never edited.
+///
+/// A poll cannot read `FavoritesUpdateID`. It reports the speaker's own
+/// version of the `FV:2` container instead, which also moves on every edit,
+/// so the counter falls back to that. The two numbers differ, so switching
+/// between NOTIFYs and polls fetches the list once more than needed.
+fn favorites_version(data: &EventData) -> Option<u32> {
+    let EventData::ContentDirectory(state) = data else {
+        return None;
+    };
+    match state.favorites_update_id.as_deref() {
+        Some(id) => id.rsplit(',').next()?.trim().parse().ok(),
+        None => state.container_update_id(Favorites::CONTAINER),
     }
 }
 
@@ -3183,6 +3208,96 @@ mod tests {
             targets(Some("RINCON_B01400:")),
             vec![],
             "no counter to read"
+        );
+    }
+
+    /// A ContentDirectory event carrying `version` as its `FavoritesUpdateID`.
+    fn content_directory_data(version: Option<&str>) -> EventData {
+        use sonos_api::services::content_directory::state::ContentDirectoryState;
+
+        let mut state = ContentDirectoryState::default();
+        state.favorites_update_id = version.map(str::to_string);
+        EventData::ContentDirectory(state)
+    }
+
+    #[test]
+    fn test_favorites_fetched_when_the_favorites_version_moves() {
+        let (mut store, watched, speaker, _) = refresh_fixture();
+        retain_direct_watch(&watched, &speaker, Favorites::KEY);
+        let mut targets = |version| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &speaker,
+                Service::ContentDirectory,
+                &content_directory_data(version),
+                &[],
+            )
+        };
+        let fetch = vec![(speaker.clone(), Favorites::KEY)];
+
+        assert_eq!(
+            targets(Some("RINCON_000E583FEE3401400,4")),
+            fetch,
+            "the first version seen"
+        );
+        assert_eq!(
+            targets(Some("RINCON_000E583FEE3401400,4")),
+            vec![],
+            "a repeat"
+        );
+        assert_eq!(targets(None), vec![], "an event without the version");
+        assert_eq!(
+            targets(Some("RINCON_5CAAFDAE58BD01400,5")),
+            fetch,
+            "an edit from another speaker"
+        );
+        assert_eq!(
+            targets(Some("RINCON_FFFFFFFFFFFF99999,0")),
+            vec![],
+            "never edited"
+        );
+    }
+
+    /// A ContentDirectory poll: no `FavoritesUpdateID`, the `FV:2` container's
+    /// version in `ContainerUpdateIDs`.
+    fn content_directory_poll(fv_version: u32) -> EventData {
+        use sonos_api::services::content_directory::state::ContentDirectoryState;
+
+        let mut state = ContentDirectoryState::default();
+        state.system_update_id = Some(37);
+        state.container_update_ids = Some(format!("FV:2,{fv_version}"));
+        EventData::ContentDirectory(state)
+    }
+
+    #[test]
+    fn test_favorites_fetched_under_polling_when_the_container_version_moves() {
+        let (mut store, watched, speaker, _) = refresh_fixture();
+        retain_direct_watch(&watched, &speaker, Favorites::KEY);
+        let mut targets = |data: EventData| {
+            refresh_targets(
+                REFRESH_TRIGGERS,
+                &mut store,
+                &watched.read(),
+                &speaker,
+                Service::ContentDirectory,
+                &data,
+                &[],
+            )
+        };
+        let fetch = vec![(speaker.clone(), Favorites::KEY)];
+
+        assert_eq!(targets(content_directory_poll(3)), fetch, "the first poll");
+        assert_eq!(
+            targets(content_directory_poll(3)),
+            vec![],
+            "nothing changed"
+        );
+        assert_eq!(
+            targets(content_directory_poll(4)),
+            fetch,
+            "a favorite edited"
         );
     }
 

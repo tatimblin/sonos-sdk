@@ -8,8 +8,9 @@
 //! `tokio::task::spawn_blocking` to avoid starving the async runtime.
 
 use sonos_api::services::{
-    alarm_clock, av_transport, device_properties, group_management::state::GroupManagementState,
-    group_rendering_control, ht_control, rendering_control, zone_group_topology,
+    alarm_clock, av_transport, content_directory, device_properties,
+    group_management::state::GroupManagementState, group_rendering_control, ht_control,
+    rendering_control, zone_group_topology,
 };
 use std::net::IpAddr;
 
@@ -91,6 +92,11 @@ async fn poll_sonos(
         // polls as `None`.
         Service::HTControl => {
             |client, ip| ht_control::state::poll(client, ip).map(EventData::HTControl)
+        }
+        // One request (GetSystemUpdateID). No action returns FavoritesUpdateID or
+        // the other household versions, so they poll as `None`.
+        Service::ContentDirectory => {
+            |client, ip| content_directory::state::poll(client, ip).map(EventData::ContentDirectory)
         }
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an arm above; until then no request goes out, and

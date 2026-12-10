@@ -827,3 +827,31 @@ fn test_ht_control() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(notified, Some(fetched), "event and fetch disagree");
     Ok(())
 }
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_favorites() -> Result<(), Box<dyn std::error::Error>> {
+    let system = require_real_speakers()?;
+    let handle = system.favorites().ok_or("no speakers")?;
+
+    // Read-only: the watch reads FV:2 when it starts, and the subscription's
+    // first NOTIFY (a nonzero FavoritesUpdateID) asks for it again.
+    let iter = system.iter();
+    let _watch = handle.watch()?;
+    let mut emitted = false;
+    for event in iter.timeout_iter(Duration::from_secs(5)) {
+        if let PropertyChange::Favorites(favorites) = &event.change {
+            emitted = true;
+            for favorite in favorites.iter() {
+                println!(
+                    "  {} {:?} ({:?}, {:?}) uri {:?}",
+                    favorite.id, favorite.title, favorite.description, favorite.kind, favorite.uri
+                );
+            }
+        }
+    }
+    let fetched = handle.fetch()?;
+    assert!(emitted, "the watch never reported the favorites");
+    assert_eq!(handle.get(), Some(fetched), "watch and fetch disagree");
+    Ok(())
+}

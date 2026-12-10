@@ -13,7 +13,8 @@ pub(crate) fn convert_api_event_data(
 ) -> Result<EventData, String> {
     use sonos_api::services::{
         alarm_clock::AlarmClockEvent, av_transport::AVTransportEvent,
-        device_properties::DevicePropertiesEvent, group_management::GroupManagementEvent,
+        content_directory::ContentDirectoryEvent, device_properties::DevicePropertiesEvent,
+        group_management::GroupManagementEvent,
         group_rendering_control::GroupRenderingControlEvent, ht_control::HTControlEvent,
         rendering_control::RenderingControlEvent, zone_group_topology::ZoneGroupTopologyEvent,
     };
@@ -66,6 +67,12 @@ pub(crate) fn convert_api_event_data(
         sonos_api::Service::HTControl => EventData::HTControl(
             api_event_data
                 .downcast::<HTControlEvent>()
+                .map_err(mismatch)?
+                .into_state(),
+        ),
+        sonos_api::Service::ContentDirectory => EventData::ContentDirectory(
+            api_event_data
+                .downcast::<ContentDirectoryEvent>()
                 .map_err(mismatch)?
                 .into_state(),
         ),
@@ -130,5 +137,23 @@ mod tests {
         };
         assert_eq!(state.toslink_connected, Some(true));
         assert_eq!(state.ir_repeater_state.as_deref(), Some("Off"));
+    }
+
+    #[test]
+    fn content_directory_notify_becomes_its_state() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><FavoritesUpdateID>RINCON_5CAAFDAE58BD01400,6</FavoritesUpdateID></e:property></e:propertyset>"#;
+        let parsed = EventProcessor::new()
+            .process_upnp_event(Service::ContentDirectory, body)
+            .unwrap();
+
+        let data = convert_api_event_data(Service::ContentDirectory, parsed).unwrap();
+
+        let EventData::ContentDirectory(state) = data else {
+            panic!("expected ContentDirectory, got {data:?}");
+        };
+        assert_eq!(
+            state.favorites_update_id.as_deref(),
+            Some("RINCON_5CAAFDAE58BD01400,6")
+        );
     }
 }
