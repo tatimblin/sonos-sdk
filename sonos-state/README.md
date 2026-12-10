@@ -63,6 +63,7 @@ Topology:
 - `speaker_infos()`, `speaker_info(&SpeakerId)`, `get_speaker_ip(&SpeakerId)`
 - `groups()`, `get_group(&GroupId)`, `get_group_for_speaker(&SpeakerId)`
 - `set_home_theaters(...)`, `satellites(&SpeakerId)` and `get_satellite_ids()` for bonded surrounds and subs
+- `set_invisible_members(...)` and `get_invisible_member_ids()` for the hidden second speaker of each stereo pair
 
 Event iteration:
 - `iter() -> ChangeIterator`

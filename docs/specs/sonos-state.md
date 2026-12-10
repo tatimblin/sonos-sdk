@@ -285,6 +285,7 @@ pub(crate) struct StateStore {
     pub(crate) group_props: HashMap<GroupId, PropertyBag>,
     pub(crate) speaker_to_group: HashMap<SpeakerId, GroupId>,
     pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
+    pub(crate) invisible_members: HashSet<SpeakerId>,
     counters: HashMap<(SpeakerId, &'static str), u32>,
 }
 ```
@@ -292,7 +293,9 @@ pub(crate) struct StateStore {
 **Purpose**: plain in-memory cache. No channels, no reactivity — reactivity is the manager's
 fan-out. The type and everything on it are crate-private; nothing here is public API. The set
 of satellite IDs is not stored separately: `get_satellite_ids()` derives it from
-`home_theaters`, so the two cannot disagree.
+`home_theaters`, so the two cannot disagree. `invisible_members` holds the group members
+topology marks `Invisible="1"` (a stereo pair's second speaker); `get_invisible_member_ids()`
+reads it and `set_invisible_members()` and each applied topology event replace it.
 
 **Key method — `get_resolved<P>()` (`src/state.rs:448`)**: if `P::SERVICE.scope()` is
 `PerCoordinator` *and* `P::SCOPE == Scope::Speaker`, the read is redirected to the
@@ -638,7 +641,9 @@ both are empty; satellites are skipped),
 each group's `GroupName` keyed by its coordinator (`GroupName::from_zone_group`: the
 coordinator's `ZoneName`, plus `+ N` for the other members not marked `Invisible`),
 current IPs parsed out of each `location` URL (`extract_ip_from_location`, `:422`), each
-main speaker's satellites — members marked `Invisible="1"` — with their roles (`:391`), and
+main speaker's satellites (its `<Satellite>` elements marked `Invisible="1"`) with their roles
+(`:391`), `invisible_members`: the `ZoneGroupMember`s marked `Invisible="1"`, the second
+speaker of a stereo pair (those stay in their group's `member_ids`; sonos-sdk hides them), and
 the household's `SoftwareUpdate` (`SoftwareUpdate::from_upnp` of `AvailableSoftwareUpdate`)
 when the event carries that variable.
 
@@ -1932,7 +1937,8 @@ it moves in lockstep with `sonos-sdk` and every other crate in the SDK.
 | WriteStamp | `{observed_at, source}` recording when a value was observed, used to reject out-of-order writes |
 | ChangeSource | Provenance of a value: `Event` (device NOTIFY), `LocalAction` (post-action write), `Fetch` (SOAP read) |
 | Coordinator | The speaker owning playback state for its group |
-| Satellite | A speaker marked `Invisible="1"` in topology (surround, sub) |
+| Satellite | A `<Satellite>` in topology, bonded to a main speaker (surround, sub) |
+| Invisible member | A `ZoneGroupMember` marked `Invisible="1"`: the second speaker of a stereo pair |
 | Event worker | The `std::thread` draining the receiver from `SonosEventManager::new()` |
 | Partial topology event | A `ZoneGroupTopology` NOTIFY that carries no `ZoneGroupState`, so it decodes to zero groups and is ignored rather than applied (3.2) |
 

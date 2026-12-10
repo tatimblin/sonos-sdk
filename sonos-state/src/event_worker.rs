@@ -977,8 +977,9 @@ fn apply_topology_changes(
             }
         }
 
-        // 6. Store each main speaker's satellites
+        // 6. Store each main speaker's satellites, and the invisible members
         store.home_theaters = changes.home_theaters.into_iter().collect();
+        store.invisible_members = changes.invisible_members.into_iter().collect();
 
         (speaker_writes, changed_ips, regrouped, moved)
     };
@@ -1358,6 +1359,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -1388,7 +1390,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_topology_changes_replaces_home_theaters() {
+    fn test_apply_topology_changes_replaces_home_theaters_and_invisible_members() {
         use crate::model::{SatelliteMember, SatelliteRole};
 
         let store = Arc::new(RwLock::new(StateStore::new()));
@@ -1398,8 +1400,10 @@ mod tests {
         let main = SpeakerId::new("RINCON_MAIN");
         let group_id = GroupId::new("RINCON_MAIN:1");
         let sub = SatelliteMember::new(SpeakerId::new("RINCON_SUB"), SatelliteRole::Sub);
+        let right = SpeakerId::new("RINCON_RIGHT");
 
-        let snapshot = |home_theaters: Vec<(SpeakerId, Vec<SatelliteMember>)>| TopologyChanges {
+        let snapshot = |home_theaters: Vec<(SpeakerId, Vec<SatelliteMember>)>,
+                        invisible_members: Vec<SpeakerId>| TopologyChanges {
             groups: vec![GroupInfo::new(
                 group_id.clone(),
                 main.clone(),
@@ -1409,6 +1413,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters,
+            invisible_members,
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -1428,15 +1433,21 @@ mod tests {
             );
         };
 
-        apply(snapshot(vec![(main.clone(), vec![sub.clone()])]));
+        apply(snapshot(
+            vec![(main.clone(), vec![sub.clone()])],
+            vec![right.clone()],
+        ));
         assert_eq!(
             store.read().home_theaters.get(&main),
             Some(&vec![sub.clone()])
         );
+        assert!(store.read().invisible_members.contains(&right));
 
-        // The sub is removed in the Sonos app: the next snapshot drops it.
-        apply(snapshot(vec![]));
+        // The sub and the pair are removed in the Sonos app: the next
+        // snapshot drops them.
+        apply(snapshot(vec![], vec![]));
         assert!(store.read().home_theaters.is_empty());
+        assert!(store.read().invisible_members.is_empty());
     }
 
     #[test]
@@ -1479,6 +1490,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -1558,6 +1570,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -1612,6 +1625,7 @@ mod tests {
                 boot_seqs: vec![],
                 speaker_ips: vec![],
                 home_theaters: vec![],
+                invisible_members: vec![],
                 batteries: vec![(roam.clone(), battery)],
                 room_names: vec![],
                 software_versions: vec![],
@@ -2114,6 +2128,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -2180,6 +2195,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -2242,6 +2258,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -2309,6 +2326,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],
@@ -2718,6 +2736,7 @@ mod tests {
             boot_seqs: vec![],
             speaker_ips: vec![],
             home_theaters: vec![],
+            invisible_members: vec![],
             batteries: vec![],
             room_names: vec![],
             software_versions: vec![],

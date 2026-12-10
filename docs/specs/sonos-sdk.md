@@ -185,7 +185,8 @@ It derives nothing — it is not `Clone`, not `Debug`, not `Default`. `new()` re
 `Result<Self, SdkError>`.
 
 **Invariants**:
-- Every visible discovered device has an entry in `speakers`; satellites do not (§3.1)
+- Every visible discovered device has an entry in `speakers`; satellites and the hidden second
+  speaker of a stereo pair do not (§3.1)
 - The `StateManager` knows every discovered device
 - The event manager is unset until the first `watch()` triggers lazy initialisation
 - Dropping a `SonosSystem` releases its `StateManager` (§8.7)
@@ -306,8 +307,8 @@ GroupRenderingControl action resolve the coordinator through
 coordination moves to another member, so the snapshot can name a former coordinator. There is
 no stored coordinator IP to go stale. Membership is read the same way: `member_ids()` returns
 `StateStore::groups[id].member_ids` now, falling back to the members the handle was made with
-when the store does not know the group, and `members()`, `member_count()`, `is_standalone()`,
-`speaker()` and `dissolve()` go through it, so `dissolve()` also removes a speaker that joined
+when the store does not know the group, leaving out a stereo pair's hidden second speaker
+either way (§3.1). `members()`, `member_count()`, `is_standalone()`, `speaker()` and `dissolve()` go through it, so `dissolve()` also removes a speaker that joined
 after the handle was made. Before this, `member_ids` was a public field holding that snapshot.
 
 `Group::from_info` (`src/group.rs`) is `pub(crate)`: a `Group` is always derived from the
@@ -573,7 +574,9 @@ construct(devices, offline = false, seed = noop)      src/system.rs
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
-4. **Re-key** (`src/system.rs`): the speaker map is rebuilt, this time excluding satellites.
+4. **Re-key** (`src/system.rs`): the speaker map is rebuilt, this time excluding the devices
+   `hidden_speaker_ids()` names: satellites, and each group member topology marks
+   `Invisible="1"` (the second speaker of a stereo pair).
 
 5. **Refresh addresses** (`src/system.rs`): each `Speaker.ip` is re-read from the store,
    because topology may have reported a newer address than discovery did.
@@ -600,6 +603,16 @@ only be built correctly once both are known. That point is after `ensure_topolog
 why `construct()` *rebuilds* the map there instead of mutating the provisional one.
 `try_rediscover()` (`src/system.rs`) re-applies the same exclusion, since it replaces the
 map wholesale.
+
+**A stereo pair is one speaker.** Its second speaker is not a `<Satellite>` but a full
+`ZoneGroupMember` marked `Invisible="1"`, with the same `ZoneName` as the first. Sonos shows
+the pair as one room and plays it through the visible speaker, so the SDK hides the invisible
+one the same way: no `Speaker` handle (so no `"Den (RINCON_…)"` duplicate), and
+`Group::member_ids()` leaves it out, so `members()`, `member_count()` and
+`is_standalone()` count the pair once, as `GroupName` already does. Commands for the pair go to
+the visible speaker's handle; its `bonded_set` lists both speakers and their channels. There is
+no stereo pair in the test household, so this follows the Sonos app and a `GetZoneGroupState`
+fixture (`test_stereo_pair_is_one_speaker`, `test_stereo_pair_is_one_group_member`).
 
 **Two genuinely visible speakers sharing a room name** are disambiguated rather than dropped:
 the first keeps the plain room name and later ones are suffixed with their speaker ID

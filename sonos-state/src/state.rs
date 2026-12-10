@@ -433,6 +433,9 @@ pub(crate) struct StateStore {
     /// Main speaker -> its bonded satellites (Invisible="1" in topology), in
     /// display order
     pub(crate) home_theaters: HashMap<SpeakerId, Vec<SatelliteMember>>,
+    /// Group members marked Invisible="1" in topology: the second speaker of
+    /// a stereo pair
+    pub(crate) invisible_members: HashSet<SpeakerId>,
     /// The last value of each change counter a speaker's events carry, by the
     /// key of the property it stands for (see `Trigger::Counter`)
     counters: HashMap<(SpeakerId, &'static str), u32>,
@@ -454,6 +457,7 @@ impl StateStore {
             system_props: PropertyBag::new(),
             speaker_to_group: HashMap::new(),
             home_theaters: HashMap::new(),
+            invisible_members: HashSet::new(),
             counters: HashMap::new(),
             held: HashMap::new(),
         }
@@ -1072,6 +1076,24 @@ impl StateManager {
             .flatten()
             .map(|s| s.id.clone())
             .collect()
+    }
+
+    /// Get the group members topology marks `Invisible="1"`: the second
+    /// speaker of each stereo pair, which the Sonos app shows only as part of
+    /// the first.
+    pub fn get_invisible_member_ids(&self) -> Vec<SpeakerId> {
+        self.store
+            .read()
+            .invisible_members
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Store the invisible group members from topology data, replacing any
+    /// previously stored.
+    pub fn set_invisible_members(&self, ids: Vec<SpeakerId>) {
+        self.store.write().invisible_members = ids.into_iter().collect();
     }
 
     /// The satellites bonded to `speaker_id`, in display order (left surround,
@@ -2670,6 +2692,19 @@ mod tests {
         manager.set_home_theaters(vec![(main.clone(), vec![left.clone()])]);
         assert_eq!(manager.satellites(&main), vec![left]);
         assert_eq!(manager.get_satellite_ids().len(), 1);
+    }
+
+    #[test]
+    fn test_invisible_members_are_replaced_by_each_topology() {
+        let manager = StateManager::new();
+        assert!(manager.get_invisible_member_ids().is_empty());
+        let right = SpeakerId::new("RINCON_R");
+
+        manager.set_invisible_members(vec![right.clone()]);
+        assert_eq!(manager.get_invisible_member_ids(), vec![right]);
+
+        manager.set_invisible_members(vec![]);
+        assert!(manager.get_invisible_member_ids().is_empty());
     }
 
     // ========================================================================

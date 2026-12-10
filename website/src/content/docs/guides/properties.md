@@ -110,8 +110,9 @@ satellites included, with the channels Sonos gives it (`"LF,RF"`, `"LR"`);
 `Right`, `LeftSurround`, `RightSurround` or `Sub`, with a `label()`. A home
 theater's satellites are the same speakers `speaker.satellites()` lists:
 `role.satellite_role()` gives the `SatelliteRole` that list reports, and
-`ChannelRole::from(satellite.role)` goes the other way. Both speakers of a stereo
-pair carry the set; of a home theater, only the main speaker has a handle.
+`ChannelRole::from(satellite.role)` goes the other way. In both a stereo pair
+and a home theater only one speaker has a handle (the pair's visible one, the
+home theater's main speaker), and its set lists the others.
 The SDK reads it when the system starts, and a watch follows bonding and
 unbonding in the Sonos app. It is read-only: the SDK cannot bond speakers.
 

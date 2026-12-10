@@ -23,6 +23,7 @@ use crate::property::{
     GroupVolumeChangeableHandle, GroupVolumeHandle,
 };
 use crate::speaker::find_by_room_name;
+use crate::system::hidden_speaker_ids;
 use crate::SdkError;
 use crate::Speaker;
 
@@ -123,7 +124,6 @@ impl Group {
         api_client: SonosClient,
     ) -> Option<Self> {
         let coordinator_ip = state_manager.get_speaker_ip(&info.coordinator_id)?;
-
         let group_context = GroupContext::new(
             info.id.clone(),
             info.coordinator_id.clone(),
@@ -180,6 +180,9 @@ impl Group {
     /// after this handle was made is counted. Falls back to the members when
     /// the handle was made only when the store does not know the group.
     ///
+    /// The second speaker of a stereo pair is left out, as the Sonos app
+    /// does: the pair counts as one member, its visible speaker.
+    ///
     /// # Example
     ///
     /// ```rust,ignore
@@ -188,10 +191,14 @@ impl Group {
     /// }
     /// ```
     pub fn member_ids(&self) -> Vec<SpeakerId> {
+        let hidden = hidden_speaker_ids(&self.state_manager);
         self.state_manager
             .get_group(&self.id)
             .map(|group| group.member_ids)
             .unwrap_or_else(|| self.fallback_member_ids.clone())
+            .into_iter()
+            .filter(|id| !hidden.contains(id))
+            .collect()
     }
 
     /// Get all member speakers
