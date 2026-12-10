@@ -104,7 +104,7 @@ stream of `EnrichedEvent`s.
  │     │ subscribe / unsubscribe (under the pool lock: enqueue only)          │
  │     ▼                                                          │          │
  │ SonosTransport ── Command ──▶ tokio unbounded channel ◀── Nudge from      │
- │   (+ WatchRegistry::unregister_watches_for_service on unsub)   WatchGuard::drop
+ │   (+ WatchRegistry::subscription_ended on unsub)               WatchGuard::drop
  └──────────────────────────────────┬─────────────────────────────┼──────────┘
                                     ▼                             │
  ┌──────── thread "sonos-events": one current-thread Tokio runtime ┼─────────┐
@@ -251,7 +251,7 @@ The `sublease::Transport` impl, keyed `(IpAddr, Service)`:
 
 - `subscribe` sends `Command::Subscribe`.
 - `unsubscribe` sends `Command::Unsubscribe`, **then** calls
-  `WatchRegistry::unregister_watches_for_service`, and reports the send's result.
+  `WatchRegistry::subscription_ended`, and reports the send's result.
 
 Both run under the pool's lock (except the final teardown, below), so they only enqueue: an
 unbounded tokio `send`, never `ureq`, `block_on` or a bounded channel. The network call happens
@@ -265,17 +265,26 @@ UNSUBSCRIBE.
 ```rust
 pub trait WatchRegistry: Send + Sync + 'static {
     fn register_watch(&self, speaker_id: &SpeakerId, key: &'static str, service: Service);
-    fn unregister_watches_for_service(&self, ip: IpAddr, service: Service);
+    fn unregister_watch(&self, speaker_id: &SpeakerId, key: &'static str);
+    fn subscription_ended(&self, ip: IpAddr, service: Service);
 }
 ```
+
+`acquire_watch` calls `register_watch` once per guard, and each guard's `Drop` calls
+`unregister_watch` for its own `(speaker_id, key)`, at once. A pair therefore stops being
+watched when its last guard goes, even while another guard (another property of the same
+service) keeps the `(ip, service)` subscription open, or the grace period keeps it alive.
+`subscription_ended` reports the teardown itself, after every guard on the key has been
+unregistered.
 
 Implemented by `StateWatchRegistry` in `sonos-state`. It is a trait so this crate does not
 depend on `sonos-state`.
 
-**Contract**: `unregister_watches_for_service` runs inside the pool's lock, on the event
+**Contract**: `subscription_ended` runs inside the pool's lock, on the event
 worker's thread, which fires the pool's timer. The exception is the final teardown, once the
 manager and every `WatchGuard` are gone: it runs without the lock (nothing is left to race it)
-on whichever thread dropped the last of them. Implementations must be short and non-blocking,
+on whichever thread dropped the last of them. `unregister_watch` runs, outside the lock, on
+whichever thread drops a `WatchGuard`. Implementations must be short and non-blocking,
 must not re-enter the manager, must never drop a `WatchGuard` (both take the pool's lock, which
 is not reentrant), and must tolerate a pair they know nothing about. A panic is caught by
 `sublease`, reported to the error sink and costs that one teardown; a hang blocks every later
@@ -284,17 +293,20 @@ lease and teardown, and the event worker with them.
 #### `WatchGuard` (public, `src/manager.rs`)
 
 ```rust
-#[derive(Debug)]
 #[must_use = "dropping the guard immediately starts the grace period"]
 pub struct WatchGuard {
     lease: Option<Lease<SonosTransport>>,
+    pair: (SpeakerId, &'static str),
+    registry: Arc<dyn WatchRegistry>,
     clock: Arc<Clock>,
     commands: tokio_mpsc::UnboundedSender<Command>,
 }
 ```
 
-One hold on one `(ip, service)` subscription. `Drop` syncs the clock to now, drops the lease,
-and sends `Command::Nudge`. The last drop for a key arms a 50 ms teardown on the pool's timer
+One hold on one `(ip, service)` subscription and one watch of its `(speaker_id, key)` pair.
+`Debug` is written by hand, since the registry is not `Debug`. `Drop` calls
+`WatchRegistry::unregister_watch` for the pair, syncs the clock to now, drops the lease, and
+sends `Command::Nudge`. The last drop for a key arms a 50 ms teardown on the pool's timer
 that a re-acquire cancels; syncing first makes the 50 ms count from the drop rather than from
 whenever the worker last woke, and the nudge wakes the worker, which may be sleeping towards a
 later deadline or none. The guard's command sender keeps the channel open, so the worker runs

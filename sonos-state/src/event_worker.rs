@@ -1546,12 +1546,13 @@ mod tests {
             );
         }
 
-        /// The Roam's ZoneGroupTopology subscription is torn down.
+        /// The Roam's ZoneGroupTopology guard drops and its subscription is
+        /// torn down.
         fn unsubscribe_roam(&self) {
-            self.registry.unregister_watches_for_service(
-                ROAM_IP.parse().unwrap(),
-                Service::ZoneGroupTopology,
-            );
+            self.registry
+                .unregister_watch(&SpeakerId::new("RINCON_ROAM"), Battery::KEY);
+            self.registry
+                .subscription_ended(ROAM_IP.parse().unwrap(), Service::ZoneGroupTopology);
         }
 
         fn run(&self, event: EnrichedEvent) {
@@ -3124,6 +3125,7 @@ mod tests {
     // ========================================================================
 
     use sonos_api::services::av_transport::state::AVTransportState;
+    use sonos_api::services::rendering_control::state::RenderingControlState;
 
     const BASEMENT_IP: &str = "192.0.2.89";
 
@@ -3519,8 +3521,8 @@ mod tests {
         }
     }
 
-    /// Whether the `service` subscription on `ip` is torn down within a
-    /// second: the event manager's grace period is 50 ms.
+    /// Whether the `service` subscription on `ip` has lost its last guard
+    /// within a second. The event manager tears it down 50 ms later.
     fn torn_down(registry: &StateWatchRegistry, ip: &str, service: Service) -> bool {
         let ip = ip.parse().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -3706,6 +3708,50 @@ mod tests {
                 (group.roam.clone(), paused.clone()),
                 (group.basement.clone(), paused)
             ]
+        );
+    }
+
+    /// A dropped watch falls silent at once, although the mute watch keeps
+    /// the speaker's RenderingControl subscription open. It used to emit until
+    /// that subscription was torn down.
+    #[test]
+    fn test_a_dropped_watch_falls_silent_while_a_sibling_keeps_its_subscription() {
+        let group = Regrouping::new();
+        let registry = Arc::new(registry(
+            Arc::clone(&group.watched),
+            Arc::clone(&group.ip_to_speaker),
+        ));
+        let manager = sonos_events::SonosEventManager::new(Arc::clone(&registry) as _).0;
+        let ip: IpAddr = BASEMENT_IP.parse().unwrap();
+        let watch = |key| {
+            manager
+                .acquire_watch(&group.basement, key, ip, Service::RenderingControl)
+                .unwrap()
+        };
+        let volume = watch(Volume::KEY);
+        let _mute = watch(Mute::KEY);
+        let events = group.fanout.subscribe().1;
+
+        drop(volume);
+        let mut rc = RenderingControlState::default();
+        rc.master_volume = Some("30".to_string());
+        rc.master_mute = Some("1".to_string());
+        run_event_loop(
+            std::iter::once(notify(
+                BASEMENT_IP,
+                Service::RenderingControl,
+                EventData::RenderingControl(rc),
+            )),
+            &group.store,
+            &group.fanout,
+            &OnceLock::new(),
+            &registry,
+            &CoordinatorWatches::default(),
+        );
+
+        assert_eq!(
+            told(&events),
+            vec![(group.basement.clone(), PropertyChange::Mute(Mute(true)))]
         );
     }
 }
