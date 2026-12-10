@@ -29,6 +29,8 @@ pub struct DidlObject {
     pub title: Option<String>,
     /// `dc:creator`, usually the artist
     pub creator: Option<String>,
+    /// `r:albumArtist`, which Sonos sends for library tracks
+    pub album_artist: Option<String>,
     /// `upnp:album`
     pub album: Option<String>,
     /// The first `upnp:albumArtURI`. Sonos often sends a path (`/getaa?...`)
@@ -121,6 +123,8 @@ enum FieldXml {
     Title(Text),
     #[serde(rename = "creator")]
     Creator(Text),
+    #[serde(rename = "albumArtist")]
+    AlbumArtist(Text),
     #[serde(rename = "album")]
     Album(Text),
     #[serde(rename = "albumArtURI")]
@@ -172,6 +176,7 @@ impl ObjectXml {
             match field {
                 FieldXml::Title(t) => set(&mut object.title, t.text),
                 FieldXml::Creator(t) => set(&mut object.creator, t.text),
+                FieldXml::AlbumArtist(t) => set(&mut object.album_artist, t.text),
                 FieldXml::Album(t) => set(&mut object.album, t.text),
                 FieldXml::AlbumArtUri(t) => set(&mut object.album_art_uri, t.text),
                 FieldXml::Class(t) => set(&mut object.class, t.text),
@@ -283,6 +288,18 @@ mod tests {
             ids,
             [("a".into(), false), ("b".into(), true), ("c".into(), false)]
         );
+    }
+
+    #[test]
+    fn reads_the_album_artist() {
+        let xml = didl(
+            r#"<item id="Q:0/2" parentID="Q:0"><dc:title>Bags' Groove</dc:title><r:albumArtist>Miles Davis</r:albumArtist></item>"#,
+        );
+
+        let track = &DidlObject::parse_list(&xml).unwrap()[0];
+
+        assert_eq!(track.album_artist.as_deref(), Some("Miles Davis"));
+        assert_eq!(track.creator, None);
     }
 
     #[test]

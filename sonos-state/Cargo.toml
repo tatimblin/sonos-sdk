@@ -16,7 +16,7 @@ serde = { workspace = true, features = ["rc"] }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
 thiserror = { workspace = true }
-quick-xml = { workspace = true, features = ["serialize"] }
+quick-xml = { workspace = true }
 url = { workspace = true }
 
 # Workspace dependencies

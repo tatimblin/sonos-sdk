@@ -2401,7 +2401,7 @@ impl<P: GroupFetchable> GroupPropertyHandle<P> {
             if let Err(e) = self.fetch() {
                 tracing::debug!(
                     group = %self.context.group_id,
-                    coordinator = %self.context.coordinator_id,
+                    coordinator = %self.context.current_coordinator().0,
                     property = P::KEY,
                     error = %e,
                     "watch_or_fetch: initial group fetch failed"
