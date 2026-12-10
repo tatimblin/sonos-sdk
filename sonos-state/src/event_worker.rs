@@ -21,7 +21,7 @@ use crate::model::SpeakerId;
 use crate::property::{Position, Property, Scope, SleepTimer};
 use crate::state::{
     is_pair_watched, reads_coordinator, watch_generation, ChangeEvent, ChangeSource, Deliveries,
-    Delivery, RefreshFn, StateStore, WatchCounts, WriteStamp,
+    Delivery, RefreshFn, StateStore, StateWatchRegistry, WatchCounts, WriteStamp,
 };
 
 /// Spawns the state event worker thread
@@ -46,11 +46,9 @@ use crate::state::{
 pub(crate) fn spawn_state_event_worker(
     events: mpsc::Receiver<EnrichedEvent>,
     store: Arc<RwLock<StateStore>>,
-    watched: Arc<RwLock<WatchCounts>>,
     fanout: Arc<EventFanout>,
-    ip_to_speaker: Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     refresh: Arc<OnceLock<RefreshFn>>,
-    deliveries: Arc<RwLock<Deliveries>>,
+    subscriptions: Arc<StateWatchRegistry>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         tracing::debug!("state event worker started, waiting for events");
@@ -59,11 +57,9 @@ pub(crate) fn spawn_state_event_worker(
         run_event_loop(
             events.into_iter(),
             &store,
-            &watched,
             &fanout,
-            &ip_to_speaker,
             &refresh,
-            &deliveries,
+            &subscriptions,
         );
 
         tracing::info!("state event worker stopped");
@@ -88,19 +84,23 @@ const PANIC_ESCALATION_INTERVAL: u64 = 10;
 fn run_event_loop<I>(
     events: I,
     store: &Arc<RwLock<StateStore>>,
-    watched: &Arc<RwLock<WatchCounts>>,
     fanout: &EventFanout,
-    ip_to_speaker: &Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
     refresh: &OnceLock<RefreshFn>,
-    deliveries: &RwLock<Deliveries>,
+    subscriptions: &StateWatchRegistry,
 ) where
     I: Iterator<Item = EnrichedEvent>,
 {
+    let StateWatchRegistry {
+        watched,
+        ip_to_speaker,
+        deliveries,
+        ..
+    } = subscriptions;
     let mut panic_count: u64 = 0;
     let mut last_raw = LastRaw::default();
 
     for event in events {
-        record_delivery(deliveries, &event);
+        record_delivery(subscriptions, &event);
 
         // `AssertUnwindSafe` is sound here for two reasons:
         //
@@ -151,14 +151,23 @@ fn run_event_loop<I>(
 /// nothing a watcher cares about is still evidence of the fallback, and a
 /// speaker's topology view must count as its own before it is applied (see
 /// [`view_speaks_for`]).
-pub(crate) fn record_delivery(deliveries: &RwLock<Deliveries>, event: &EnrichedEvent) {
+///
+/// Only while the subscription is live. Teardown forgets the pair, but events
+/// already queued, or routed before the subscription task closes, still reach
+/// this thread; recording one would bring the pair back for good, and the
+/// speaker's own view would keep counting as live after it has stopped.
+pub(crate) fn record_delivery(subscriptions: &StateWatchRegistry, event: &EnrichedEvent) {
     let delivery = match event.event_source {
         EventSource::PollingDetection { .. } => Delivery::Poll,
         EventSource::UPnPNotification { .. } => Delivery::Notify,
     };
-    deliveries
-        .write()
-        .insert((event.speaker_ip, event.service), delivery);
+    let pair = (event.speaker_ip, event.service);
+    // Checked under the write lock: the teardown releases the holds before it
+    // removes the pair, so it either refuses this update or removes it after.
+    let mut deliveries = subscriptions.deliveries.write();
+    if subscriptions.is_live(pair.0, pair.1) {
+        deliveries.insert(pair, delivery);
+    }
 }
 
 /// The last value of each raw variable per speaker, kept only while
@@ -752,9 +761,13 @@ mod tests {
     use super::*;
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
-    use crate::property::{Battery, ChargingState, GroupInfo, GroupMembership, Property, Volume};
+    use crate::property::{
+        Battery, ChargingState, GroupInfo, GroupMembership, Mute, Property, Volume,
+    };
     use crate::state::retain_direct_watch;
+
     use sonos_api::Service;
+    use sonos_events::WatchRegistry;
 
     /// Events from this IP make `handle_event` panic, so the worker loop's
     /// `catch_unwind` guard can be tested without a permanent production hook.
@@ -1250,31 +1263,62 @@ mod tests {
     const ROAM_IP: &str = "192.0.2.88";
     const OFFICE_IP: &str = "192.0.2.41";
 
-    /// A store knowing a Roam and an Office speaker, and an empty delivery map.
-    #[allow(clippy::type_complexity)]
-    fn two_view_fixture() -> (
-        Arc<RwLock<StateStore>>,
-        Arc<RwLock<WatchCounts>>,
-        Arc<EventFanout>,
-        Arc<RwLock<std::collections::HashMap<IpAddr, SpeakerId>>>,
-        RwLock<Deliveries>,
-    ) {
-        let store = Arc::new(RwLock::new(StateStore::new()));
-        let mut ips = std::collections::HashMap::new();
-        for (id, name, ip) in [
-            ("RINCON_ROAM", "Roam", ROAM_IP),
-            ("RINCON_OFFICE", "Office", OFFICE_IP),
-        ] {
-            store.write().add_speaker(make_speaker_info(id, name, ip));
-            ips.insert(ip.parse().unwrap(), SpeakerId::new(id));
+    /// A store knowing a Roam and an Office speaker, no subscriptions, and the
+    /// watch registry the event manager would drive.
+    struct TwoViews {
+        store: Arc<RwLock<StateStore>>,
+        fanout: EventFanout,
+        registry: StateWatchRegistry,
+    }
+
+    impl TwoViews {
+        fn new() -> Self {
+            let store = Arc::new(RwLock::new(StateStore::new()));
+            let mut ips = HashMap::new();
+            for (id, name, ip) in [
+                ("RINCON_ROAM", "Roam", ROAM_IP),
+                ("RINCON_OFFICE", "Office", OFFICE_IP),
+            ] {
+                store.write().add_speaker(make_speaker_info(id, name, ip));
+                ips.insert(ip.parse().unwrap(), SpeakerId::new(id));
+            }
+            let registry = StateWatchRegistry {
+                ip_to_speaker: Arc::new(RwLock::new(ips)),
+                ..Default::default()
+            };
+            Self {
+                store,
+                fanout: EventFanout::new(),
+                registry,
+            }
         }
-        (
-            store,
-            Arc::new(RwLock::new(WatchCounts::new())),
-            Arc::new(EventFanout::new()),
-            Arc::new(RwLock::new(ips)),
-            no_deliveries(),
-        )
+
+        /// The Roam's ZoneGroupTopology subscription opens.
+        fn subscribe_roam(&self) {
+            self.registry.register_watch(
+                &SpeakerId::new("RINCON_ROAM"),
+                Battery::KEY,
+                Service::ZoneGroupTopology,
+            );
+        }
+
+        /// The Roam's ZoneGroupTopology subscription is torn down.
+        fn unsubscribe_roam(&self) {
+            self.registry.unregister_watches_for_service(
+                ROAM_IP.parse().unwrap(),
+                Service::ZoneGroupTopology,
+            );
+        }
+
+        fn run(&self, event: EnrichedEvent) {
+            run_event_loop(
+                std::iter::once(event),
+                &self.store,
+                &self.fanout,
+                &OnceLock::new(),
+                &self.registry,
+            );
+        }
     }
 
     /// The ZoneGroupTopology NOTIFY sent from `from_ip`: both speakers in group
@@ -1322,24 +1366,15 @@ mod tests {
     /// group structure.
     #[test]
     fn test_member_attributes_come_from_the_members_own_view() {
-        let (store, watched, fanout, ip_to_speaker, deliveries) = two_view_fixture();
-        let run = |event| {
-            run_event_loop(
-                std::iter::once(event),
-                &store,
-                &watched,
-                &fanout,
-                &ip_to_speaker,
-                &OnceLock::new(),
-                &deliveries,
-            );
-        };
+        let views = TwoViews::new();
+        views.subscribe_roam();
 
-        run(view(ROAM_IP, "RINCON_ROAM:1", 99));
-        run(view(OFFICE_IP, "RINCON_ROAM:2", 100));
+        views.run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+        views.run(view(OFFICE_IP, "RINCON_ROAM:2", 100));
 
-        assert_eq!(roam_battery_level(&store), Some(99));
-        let membership = store
+        assert_eq!(roam_battery_level(&views.store), Some(99));
+        let membership = views
+            .store
             .read()
             .get::<GroupMembership>(&SpeakerId::new("RINCON_ROAM"))
             .unwrap();
@@ -1350,29 +1385,45 @@ mod tests {
     /// whichever view arrives, including after its own subscription ends.
     #[test]
     fn test_member_attributes_come_from_any_view_without_its_own() {
-        let (store, watched, fanout, ip_to_speaker, deliveries) = two_view_fixture();
-        let run = |event| {
-            run_event_loop(
-                std::iter::once(event),
-                &store,
-                &watched,
-                &fanout,
-                &ip_to_speaker,
-                &OnceLock::new(),
-                &deliveries,
-            );
-        };
+        let views = TwoViews::new();
 
-        run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
-        assert_eq!(roam_battery_level(&store), Some(100));
+        views.run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
+        assert_eq!(roam_battery_level(&views.store), Some(100));
 
-        run(view(ROAM_IP, "RINCON_ROAM:1", 99));
-        // The Roam's ZoneGroupTopology subscription is torn down.
-        deliveries
-            .write()
-            .remove(&(ROAM_IP.parse().unwrap(), Service::ZoneGroupTopology));
-        run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
-        assert_eq!(roam_battery_level(&store), Some(100));
+        views.subscribe_roam();
+        views.run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+        views.unsubscribe_roam();
+        views.run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
+        assert_eq!(roam_battery_level(&views.store), Some(100));
+    }
+
+    /// A view of the Roam's own that reaches the worker after its subscription
+    /// was torn down (queued, or routed before the task closed) does not make
+    /// its own view count as live again.
+    #[test]
+    fn test_own_view_arriving_after_teardown_does_not_take_back_authority() {
+        let views = TwoViews::new();
+        views.subscribe_roam();
+        views.run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+
+        views.unsubscribe_roam();
+        views.run(view(ROAM_IP, "RINCON_ROAM:1", 99));
+        views.run(view(OFFICE_IP, "RINCON_ROAM:1", 100));
+
+        assert_eq!(roam_battery_level(&views.store), Some(100));
+    }
+
+    /// The watch bookkeeping over `watched` and `ip_to_speaker`, with no
+    /// subscription live.
+    fn registry(
+        watched: Arc<RwLock<WatchCounts>>,
+        ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
+    ) -> StateWatchRegistry {
+        StateWatchRegistry {
+            watched,
+            ip_to_speaker,
+            ..Default::default()
+        }
     }
 
     fn no_deliveries() -> RwLock<Deliveries> {
@@ -1684,30 +1735,31 @@ mod tests {
 
     /// The latest event's source is the subscription's delivery mode: a polled
     /// update marks it as polling, and the next NOTIFY clears that again. The
-    /// polled event is for an unwatched property of a speaker the worker does
-    /// not know, so it is recorded before any of the filtering that drops it.
+    /// polled event is for an unwatched property (Volume, while only Mute is
+    /// watched), so it is recorded before the filtering that drops it.
     #[test]
     fn test_event_source_records_whether_a_subscription_is_polling() {
-        let (store, watched, fanout, _iter, ip_to_speaker, _, ip) = one_speaker_worker_fixture();
-        let deliveries = RwLock::new(Deliveries::new());
+        let (store, watched, fanout, _iter, ip_to_speaker, speaker_id, ip) =
+            one_speaker_worker_fixture();
+        let subscriptions = registry(watched, ip_to_speaker);
+        let deliveries = &subscriptions.deliveries;
         let pair = (ip, Service::RenderingControl);
         let run = |event: EnrichedEvent| {
             run_event_loop(
                 std::iter::once(event),
                 &store,
-                &watched,
                 &fanout,
-                &ip_to_speaker,
                 &OnceLock::new(),
-                &deliveries,
+                &subscriptions,
             );
         };
+        // The subscription is live, for Mute only.
+        subscriptions.register_watch(&speaker_id, Mute::KEY, Service::RenderingControl);
 
         let mut by_poll = volume_event(ip, 10, std::time::Instant::now());
         by_poll.event_source = EventSource::PollingDetection {
             poll_interval: std::time::Duration::from_secs(5),
         };
-        ip_to_speaker.write().clear();
         run(by_poll);
         assert!(
             deliveries.read().get(&pair) == Some(&Delivery::Poll),
@@ -1962,11 +2014,9 @@ mod tests {
         run_event_loop(
             events.into_iter(),
             &store,
-            &watched,
             &fanout,
-            &ip_to_speaker,
             &OnceLock::new(),
-            &RwLock::new(Deliveries::new()),
+            &registry(watched, ip_to_speaker),
         );
 
         // The valid event was still processed and its notification delivered
@@ -2506,11 +2556,9 @@ mod tests {
         run_event_loop(
             events.into_iter(),
             store,
-            watched,
             fanout,
-            ip_to_speaker,
             &OnceLock::new(),
-            &RwLock::new(Deliveries::new()),
+            &registry(Arc::clone(watched), Arc::clone(ip_to_speaker)),
         );
     }
 

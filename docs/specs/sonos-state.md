@@ -225,8 +225,12 @@ arrive (no first NOTIFY within 15 s, a failed SUBSCRIBE, or a device that alread
 first NOTIFY), and returns to events when one arrives, without telling anyone. The event worker records each
 event's `EventSource` against its `(ip, service)` — `Delivery::Poll` for `PollingDetection`,
 `Delivery::Notify` for `UPnPNotification` — before any filtering, since a polled update nobody watches is still
-evidence of the fallback. `StateWatchRegistry::unregister_watches_for_service` removes the pair
-on teardown, so a later subscription starts as events. `is_polling(ip, service)` reads the mode; the
+evidence of the fallback. It records only while the subscription is live
+(`is_subscription_live`: a `WatchGuard` still holds one of the service's properties on that
+speaker), checked under the `deliveries` write lock. `StateWatchRegistry::unregister_watches_for_service`
+releases those holds first and then removes the pair, so a later subscription starts as events, and
+an event already queued or routed when the subscription ended cannot put the pair back (it would
+otherwise keep a speaker's own topology view counting as live after it stopped). `is_polling(ip, service)` reads the mode; the
 SDK's `WatchHandle::mode()` is its consumer. The topology flow (3.2) reads presence alone: an
 `(ip, ZoneGroupTopology)` entry means that speaker's own topology view is arriving.
 

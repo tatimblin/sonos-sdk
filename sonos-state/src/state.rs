@@ -80,7 +80,8 @@ pub(crate) enum Delivery {
 
 /// Each live `(ip, service)` subscription that has delivered an update, and
 /// how its latest one arrived. A pair is absent before its first update and
-/// after its teardown. [`StateManager::is_polling`] reads the mode; the event
+/// after its teardown; an update arriving after the teardown is not recorded.
+/// [`StateManager::is_polling`] reads the mode; the event
 /// worker reads presence to tell whether a speaker's own ZoneGroupTopology
 /// view is arriving.
 pub(crate) type Deliveries = HashMap<(IpAddr, Service), Delivery>;
@@ -372,6 +373,19 @@ fn release_subscription_watch(
             guard.remove(&entry_key);
         }
     }
+}
+
+/// The property keys watched so far that belong to `service`.
+fn keys_of_service(
+    key_to_service: &RwLock<HashMap<&'static str, Service>>,
+    service: Service,
+) -> Vec<&'static str> {
+    key_to_service
+        .read()
+        .iter()
+        .filter(|(_, &svc)| svc == service)
+        .map(|(&key, _)| key)
+        .collect()
 }
 
 /// Whether `(speaker_id, key)` currently has any hold on it.
@@ -728,8 +742,9 @@ pub struct StateManager {
     /// Background event processor handle (lazily spawned)
     _worker: Mutex<Option<JoinHandle<()>>>,
 
-    /// Maps property key → Service for WatchRegistry's unregister_watches_for_service.
-    /// Shared with StateWatchRegistry via Arc.
+    /// Maps property key → Service, so a subscription teardown can find its
+    /// keys and the event worker can tell whether a subscription is live.
+    /// Shared with StateWatchRegistry and the event worker via Arc.
     key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
 
     /// Refresh hook (set-once), shared with the event worker.
@@ -754,6 +769,8 @@ pub struct StateManager {
 /// Separated from StateManager because `mpsc::Sender` is `!Sync`,
 /// preventing StateManager itself from satisfying `WatchRegistry: Sync`.
 /// This struct holds only the Arc-wrapped fields needed for watch management.
+/// The event worker shares it, to read the watches and record deliveries only
+/// for live subscriptions.
 ///
 /// # Contract this must keep
 ///
@@ -772,11 +789,12 @@ pub struct StateManager {
 /// is guaranteed to register on top of the unregister rather than underneath
 /// it. Nothing here depends on the old order, but an implementor that assumed
 /// "register always precedes the matching unregister" would be wrong.
-struct StateWatchRegistry {
-    watched: Arc<RwLock<WatchCounts>>,
-    ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
-    key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
-    deliveries: Arc<RwLock<Deliveries>>,
+#[derive(Default)]
+pub(crate) struct StateWatchRegistry {
+    pub(crate) watched: Arc<RwLock<WatchCounts>>,
+    pub(crate) ip_to_speaker: Arc<RwLock<HashMap<IpAddr, SpeakerId>>>,
+    pub(crate) key_to_service: Arc<RwLock<HashMap<&'static str, Service>>>,
+    pub(crate) deliveries: Arc<RwLock<Deliveries>>,
 }
 
 impl WatchRegistry for StateWatchRegistry {
@@ -786,11 +804,42 @@ impl WatchRegistry for StateWatchRegistry {
     }
 
     fn unregister_watches_for_service(&self, ip: IpAddr, service: Service) {
+        self.release_subscription_watches(ip, service);
+
         // The subscription is gone, so whatever delivered its last update no
         // longer describes it. A later subscription to the same pair starts
         // out as events until its own updates say otherwise.
+        //
+        // Forgotten only after the holds are released: `record_delivery`
+        // checks the holds while holding this lock, so an update still in
+        // flight is either refused or recorded before this removal.
         self.deliveries.write().remove(&(ip, service));
+    }
+}
 
+impl StateWatchRegistry {
+    /// Whether the speaker at `ip` has a live `service` subscription: a
+    /// `WatchGuard` holds one of that service's properties on it.
+    ///
+    /// The teardown releases those holds, so an update still in flight when
+    /// its subscription ends finds it dead here.
+    pub(crate) fn is_live(&self, ip: IpAddr, service: Service) -> bool {
+        // One lock at a time, as the teardown takes them.
+        let Some(speaker_id) = self.ip_to_speaker.read().get(&ip).cloned() else {
+            return false;
+        };
+        let keys = keys_of_service(&self.key_to_service, service);
+        let watched = self.watched.read();
+        keys.into_iter().any(|key| {
+            watched
+                .get(&(speaker_id.clone(), key))
+                .is_some_and(|holds| holds.subscription)
+        })
+    }
+
+    /// Drop the subscription hold on each of `service`'s properties of the
+    /// speaker at `ip`.
+    fn release_subscription_watches(&self, ip: IpAddr, service: Service) {
         // 1. Resolve IP → SpeakerId. Bound to a local first so the read guard
         //    is released before this function takes any other lock.
         let resolved = self.ip_to_speaker.read().get(&ip).cloned();
@@ -809,13 +858,7 @@ impl WatchRegistry for StateWatchRegistry {
         };
 
         // 2. Find property keys belonging to this service
-        let service_keys: Vec<&'static str> = self
-            .key_to_service
-            .read()
-            .iter()
-            .filter(|(_, &svc)| svc == service)
-            .map(|(&key, _)| key)
-            .collect();
+        let service_keys = keys_of_service(&self.key_to_service, service);
 
         // 3. Drop the subscription hold on each of this service's keys.
         //
@@ -1176,7 +1219,7 @@ impl StateManager {
             EventData::GroupManagement(Default::default()),
             Instant::now(),
         );
-        crate::event_worker::record_delivery(&self.deliveries, &event);
+        crate::event_worker::record_delivery(&self.subscriptions(), &event);
     }
 
     /// Check if a property is being watched
@@ -1290,6 +1333,17 @@ impl StateManager {
         self.event_manager.get()
     }
 
+    /// The watch bookkeeping shared by the event manager's registry and the
+    /// event worker.
+    fn subscriptions(&self) -> StateWatchRegistry {
+        StateWatchRegistry {
+            watched: Arc::clone(&self.watched),
+            ip_to_speaker: Arc::clone(&self.ip_to_speaker),
+            key_to_service: Arc::clone(&self.key_to_service),
+            deliveries: Arc::clone(&self.deliveries),
+        }
+    }
+
     /// Start UPnP events for this StateManager: create its event manager (a
     /// worker thread with its own runtime and callback server) and the thread
     /// that applies events to the store.
@@ -1301,17 +1355,12 @@ impl StateManager {
             // The registry goes in at construction, so no watch can be
             // acquired before it is wired: `event_manager()` returns nothing
             // until this closure has returned.
-            let registry = Arc::new(StateWatchRegistry {
-                watched: Arc::clone(&self.watched),
-                ip_to_speaker: Arc::clone(&self.ip_to_speaker),
-                key_to_service: Arc::clone(&self.key_to_service),
-                deliveries: Arc::clone(&self.deliveries),
-            });
-            let (em, events) = SonosEventManager::new(registry);
-            created = Some(events);
+            let registry = Arc::new(self.subscriptions());
+            let (em, events) = SonosEventManager::new(Arc::clone(&registry) as _);
+            created = Some((events, registry));
             Arc::new(em)
         });
-        let Some(events) = created else {
+        let Some((events, subscriptions)) = created else {
             tracing::debug!("events already started, ignoring");
             return;
         };
@@ -1321,11 +1370,9 @@ impl StateManager {
         let worker = spawn_state_event_worker(
             events,
             Arc::clone(&self.store),
-            Arc::clone(&self.watched),
             Arc::clone(&self.fanout),
-            Arc::clone(&self.ip_to_speaker),
             Arc::clone(&self.refresh),
-            Arc::clone(&self.deliveries),
+            subscriptions,
         );
         info!("state event worker started (lazy init)");
 
