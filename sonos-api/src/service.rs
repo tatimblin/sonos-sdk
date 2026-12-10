@@ -34,6 +34,7 @@
 ///         Service::AlarmClock => "AlarmClock",
 ///         Service::HTControl => "HTControl",
 ///         Service::ContentDirectory => "ContentDirectory",
+///         Service::AudioIn => "AudioIn",
 ///     }
 /// }
 /// ```
@@ -71,6 +72,12 @@ pub enum Service {
     /// Sonos favorites and Sonos playlists, read with `Browse`. Satellites do
     /// not serve it
     ContentDirectory,
+
+    /// AudioIn service - A speaker's analog line-in input (cable connected,
+    /// input level). Only speakers with a line-in jack (Connect, Connect:Amp,
+    /// Amp, Port, Play:5, Five, Era 100/300) serve it; others refuse its
+    /// SUBSCRIBE with 503
+    AudioIn,
 }
 
 /// Contains the endpoint and service URI information for a UPnP service
@@ -113,6 +120,7 @@ impl Service {
             Service::AlarmClock => "AlarmClock",
             Service::HTControl => "HTControl",
             Service::ContentDirectory => "ContentDirectory",
+            Service::AudioIn => "AudioIn",
         }
     }
 
@@ -167,6 +175,11 @@ impl Service {
                 service_uri: "urn:schemas-upnp-org:service:ContentDirectory:1",
                 event_endpoint: "MediaServer/ContentDirectory/Event",
             },
+            Service::AudioIn => ServiceInfo {
+                endpoint: "AudioIn/Control",
+                service_uri: "urn:schemas-upnp-org:service:AudioIn:1",
+                event_endpoint: "AudioIn/Event",
+            },
         }
     }
 
@@ -186,6 +199,7 @@ impl Service {
             Service::AlarmClock => ServiceScope::PerNetwork,
             Service::HTControl => ServiceScope::PerSpeaker,
             Service::ContentDirectory => ServiceScope::PerNetwork,
+            Service::AudioIn => ServiceScope::PerSpeaker,
         }
     }
 }
@@ -211,5 +225,6 @@ mod scope_tests {
         assert_eq!(Service::AlarmClock.scope(), ServiceScope::PerNetwork);
         assert_eq!(Service::HTControl.scope(), ServiceScope::PerSpeaker);
         assert_eq!(Service::ContentDirectory.scope(), ServiceScope::PerNetwork);
+        assert_eq!(Service::AudioIn.scope(), ServiceScope::PerSpeaker);
     }
 }

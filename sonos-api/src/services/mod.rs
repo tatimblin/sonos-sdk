@@ -21,6 +21,7 @@
 //! ```
 
 pub mod alarm_clock;
+pub mod audio_in;
 pub mod av_transport;
 pub mod content_directory;
 pub mod device_properties;

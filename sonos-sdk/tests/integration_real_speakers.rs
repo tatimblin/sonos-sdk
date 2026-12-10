@@ -90,6 +90,14 @@
 //!   first NOTIFY to fill `optical_connected` and agree with the fetch
 //! - Needs a soundbar, found the same way as `test_home_theater_settings`
 //!
+//! ### test_audio_in
+//! **Purpose:** Validates the AudioIn handles, read-only
+//! - Only line-in speakers (Connect, Connect:Amp, Amp, Port, Play:5, Five,
+//!   Era 100/300) have `line_in_connected` / `line_in_level`
+//! - On every such speaker, watches both, waits for the first NOTIFY to fill
+//!   them, and checks the evented level agrees with `fetch()`
+//! - Needs at least one line-in speaker
+//!
 //! ## Error Handling
 //!
 //! Tests fail loudly when requirements aren't met:
@@ -853,5 +861,66 @@ fn test_favorites() -> Result<(), Box<dyn std::error::Error>> {
     let fetched = handle.fetch()?;
     assert!(emitted, "the watch never reported the favorites");
     assert_eq!(handle.get(), Some(fetched), "watch and fetch disagree");
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_audio_in() -> Result<(), Box<dyn std::error::Error>> {
+    let system = require_real_speakers()?;
+
+    // Only line-in speakers get AudioIn handles; the others refuse the
+    // service, so they must not be offered a watch.
+    let mut line_in = vec![];
+    for speaker in system.speakers() {
+        println!(
+            "  {} ({}): AudioIn handles {}",
+            speaker.name,
+            speaker.model_name,
+            speaker.line_in_connected.is_some()
+        );
+        assert_eq!(
+            speaker.line_in_connected.is_some(),
+            speaker.line_in_level.is_some()
+        );
+        if speaker.line_in_connected.is_some() {
+            line_in.push(speaker);
+        }
+    }
+    if line_in.is_empty() {
+        return Err("no speaker with a line-in found".into());
+    }
+
+    // Read-only: the subscription's first NOTIFY carries the cable and both
+    // levels.
+    for speaker in &line_in {
+        let (Some(connected), Some(level)) = (&speaker.line_in_connected, &speaker.line_in_level)
+        else {
+            unreachable!("filtered above");
+        };
+        let iter = system.iter();
+        let _connected = connected.watch()?;
+        let _level = level.watch()?;
+        let connected_evented = await_event(&iter, &speaker.id, "line_in_connected", |c| {
+            matches!(c, PropertyChange::LineInConnected(_))
+        });
+        let level_evented = await_event(&iter, &speaker.id, "line_in_level", |c| {
+            matches!(c, PropertyChange::LineInLevel(_))
+        });
+        let notified = level.get();
+        let fetched = level.fetch()?;
+        println!(
+            "{} • {}: line-in connected {:?}, level {notified:?} (fetched {fetched:?})",
+            speaker.name,
+            speaker.model_name,
+            connected.get()
+        );
+        assert!(
+            connected_evented,
+            "LineInConnected never arrived as an event"
+        );
+        assert!(level_evented, "the line-in level never arrived as an event");
+        assert_eq!(notified, Some(fetched), "event and fetch disagree");
+    }
     Ok(())
 }

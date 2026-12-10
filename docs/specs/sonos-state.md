@@ -437,6 +437,10 @@ because the topology's `MicEnabled` attribute says `0` for every speaker and can
 `IRRepeaterState` (`On`/`Off`/`Disabled`; anything else reads as `Disabled`), per speaker. Only
 home-theater speakers serve HTControl. `OpticalConnected` is event-only (no action returns it)
 and reports the optical input only, not an HDMI one.
+`LineInConnected` and `LineInLevel` are AudioIn's `LineInConnected` (`0`/`1`) and
+`LeftLineInLevel`/`RightLineInLevel` (one value, `{ left, right }`), per speaker. Only speakers
+with a line-in serve AudioIn. `LineInConnected` is event-only (no action returns it) and says a
+cable is plugged in, not that the line-in is playing.
 `MediaSource` is the transport URI (`AVTransportURI`, `""` when nothing is loaded) with the
 `dc:title` of its metadata (`AVTransportURIMetaData`); both arrive in the same NOTIFY when the
 source changes, and the decoder emits it only for an event carrying the URI. A group member
@@ -532,6 +536,9 @@ handle_event                       src/event_worker.rs:118
    `ContentDirectory` decodes to an empty vec too: no list is evented, and step 9 reads
    `FavoritesUpdateID` to read `Favorites` again. `Favorites::from_didl` builds the list
    from sonos-api's `DidlObject`s, which is how the queue and playlists can be built too.
+   `AudioIn` goes to `decode_audio_in`: a first NOTIFY carries the cable and both levels, a
+   level change only the levels, and `LineInLevel` decodes only when both levels are present;
+   a poll carries only the levels. `AudioInputName` and `Icon` are left to diagnostics.
    `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is
    `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to

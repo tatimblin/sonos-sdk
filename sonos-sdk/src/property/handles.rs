@@ -1064,6 +1064,7 @@ fn balance_write_order(value: Balance) -> [(&'static str, u8); 2] {
 
 use sonos_api::services::{
     alarm_clock::{self, ListAlarmsOperation, ListAlarmsResponse},
+    audio_in::{self, GetLineInLevelOperation, GetLineInLevelResponse},
     av_transport::{
         self, GetCrossfadeModeOperation, GetCrossfadeModeResponse,
         GetCurrentTransportActionsOperation, GetCurrentTransportActionsResponse,
@@ -1096,11 +1097,11 @@ use sonos_api::services::{
 use sonos_state::{
     Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
     Favorites, GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
-    NextTrack, NightMode, OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position,
-    QueuePosition, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume,
+    HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
+    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
+    PlayMode, PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1391,6 +1392,23 @@ impl Fetchable for IrRepeater {
 
     fn from_response(response: GetIRRepeaterStateResponse) -> Self {
         IrRepeater::from_value(&response.current_ir_repeater_state)
+    }
+}
+
+impl Fetchable for LineInLevel {
+    type Operation = GetLineInLevelOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        audio_in::get_line_in_level()
+            .build()
+            .map_err(|e| build_error("GetLineInLevel", e))
+    }
+
+    fn from_response(response: GetLineInLevelResponse) -> Self {
+        LineInLevel::new(
+            response.current_left_line_in_level,
+            response.current_right_line_in_level,
+        )
     }
 }
 
@@ -1696,12 +1714,13 @@ impl FetchableWithContext for BondedSet {
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
 //
-// GroupVolumeChangeable, ValidPlayModes, NextTrack, MicEnabled and
-// OpticalConnected have no fetch(): no Sonos UPnP action returns
-// GroupVolumeChangeable, CurrentValidPlayModes, NextTrackURI (GetMediaInfo's
-// NextURI is NextAVTransportURI), MicEnabled or TOSLinkConnected, so their
-// values come only from GroupRenderingControl, AVTransport, DeviceProperties
-// and HTControl events.
+// GroupVolumeChangeable, ValidPlayModes, NextTrack, MicEnabled,
+// OpticalConnected and LineInConnected have no fetch(): no Sonos UPnP action
+// returns GroupVolumeChangeable, CurrentValidPlayModes, NextTrackURI
+// (GetMediaInfo's NextURI is NextAVTransportURI), MicEnabled,
+// TOSLinkConnected or LineInConnected, so their values come only from
+// GroupRenderingControl, AVTransport, DeviceProperties, HTControl and AudioIn
+// events.
 //
 // All other properties have fetch() via Fetchable, FetchableWithContext,
 // GroupFetchable or a concrete impl.
@@ -1770,6 +1789,13 @@ pub type OpticalConnectedHandle = PropertyHandle<OpticalConnected>;
 
 /// Handle for the IR repeater mode (home-theater speakers; read-only)
 pub type IrRepeaterHandle = PropertyHandle<IrRepeater>;
+
+/// Handle for whether a cable is plugged into the line-in jack (line-in
+/// speakers; read-only, event-only, no fetch)
+pub type LineInConnectedHandle = PropertyHandle<LineInConnected>;
+
+/// Handle for the line-in input level (line-in speakers; read-only)
+pub type LineInLevelHandle = PropertyHandle<LineInLevel>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;
@@ -3002,6 +3028,7 @@ mod tests {
         assert_fetchable::<StatusLight>();
         assert_fetchable::<ButtonLock>();
         assert_fetchable::<IrRepeater>();
+        assert_fetchable::<LineInLevel>();
         assert_fetchable::<CurrentTrack>();
         assert_fetchable::<PlayMode>();
         assert_fetchable::<CrossfadeMode>();

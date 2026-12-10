@@ -80,6 +80,10 @@
 //! - `optical_connected` - Whether an optical cable is plugged in (home-theater
 //!   speakers only, read-only, event-only)
 //! - `ir_repeater` - IR repeater mode (home-theater speakers only, read-only)
+//! - `line_in_connected` - Whether a cable is plugged into the line-in jack
+//!   (line-in speakers only, read-only, event-only)
+//! - `line_in_level` - Line-in input level, left and right (line-in speakers
+//!   only, read-only)
 //!
 //! On the system, for the whole household:
 //! - `alarms()` - Every alarm (time, days, room, what it plays), fetched again
@@ -149,12 +153,13 @@ pub use sonos_state::{
     Alarm, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember, BondedSet,
     ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
     CrossfadeMode, CurrentTrack, Favorite, FavoriteKind, Favorites, GroupId, GroupMute,
-    GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, Loudness, MediaSource,
-    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
-    PlaybackSource, PlaybackState, PropertyChange, QueuePosition, RawVariable, Recurrence,
-    RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement,
-    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome, WriteStamp,
+    GroupVolume, GroupVolumeChangeable, HeightChannelLevel, IrRepeater, LineInConnected,
+    LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
+    OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, PropertyChange, QueuePosition,
+    RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion, SpeakerId,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome,
+    WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

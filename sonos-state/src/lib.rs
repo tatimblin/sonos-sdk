@@ -100,12 +100,12 @@ pub use property::{
     Alarm, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember, BondedSet,
     ButtonLock, ChannelRole, ChargingState, CrossfadeMode, CurrentTrack, Favorite, FavoriteKind,
     Favorites, GroupInfo, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
-    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
-    NextTrack, NightMode, OpticalConnected, OutputFixed, PlayMode, PlaybackSource, PlaybackState,
-    Position, Property, QueuePosition, Recurrence, RoomName, SleepTimer, SoftwareVersion,
-    SonosProperty, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, Topology, TransportActions, Treble, ValidPlayModes, Volume,
-    Weekday,
+    HeightChannelLevel, IrRepeater, LineInConnected, LineInLevel, Loudness, MediaSource,
+    MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed,
+    PlayMode, PlaybackSource, PlaybackState, Position, Property, QueuePosition, Recurrence,
+    RoomName, SleepTimer, SoftwareVersion, SonosProperty, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, Topology, TransportActions,
+    Treble, ValidPlayModes, Volume, Weekday,
 };
 
 // Model types

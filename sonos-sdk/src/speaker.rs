@@ -77,13 +77,14 @@ pub use sonos_state::PlayMode;
 use crate::property::{
     AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, BondedSetHandle, ButtonLockHandle,
     CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
-    HeightChannelLevelHandle, IrRepeaterHandle, LoudnessHandle, MediaSourceHandle,
-    MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle,
-    OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle,
-    PropertyHandle, QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle,
-    SpeakerContext, SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
-    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
-    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
+    HeightChannelLevelHandle, IrRepeaterHandle, LineInConnectedHandle, LineInLevelHandle,
+    LoudnessHandle, MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle,
+    NextTrackHandle, NightModeHandle, OpticalConnectedHandle, OutputFixedHandle, PlayModeHandle,
+    PlaybackStateHandle, PositionHandle, PropertyHandle, QueuePositionHandle, RoomNameHandle,
+    SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
+    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
+    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
+    ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -302,6 +303,19 @@ pub struct Speaker {
     /// IR repeater mode (on, off or disabled). Read-only
     pub ir_repeater: Option<IrRepeaterHandle>,
 
+    // ========================================================================
+    // AudioIn (speakers with a line-in jack only)
+    // ========================================================================
+    //
+    // `None` on a speaker without a line-in jack: those refuse the AudioIn
+    // subscription and its actions, so there is nothing to watch.
+    /// Whether a cable is plugged into the analog line-in jack. Read-only. No
+    /// action returns it, so it has no `fetch()`: `watch()` it and the
+    /// subscription's first NOTIFY fills it
+    pub line_in_connected: Option<LineInConnectedHandle>,
+    /// The line-in input level, left and right. Read-only
+    pub line_in_level: Option<LineInLevelHandle>,
+
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
 }
@@ -321,6 +335,7 @@ impl Speaker {
     ) -> Self {
         let context = SpeakerContext::new(id.clone(), ip, state_manager, api_client);
         let ht_control = serves_ht_control(&model_name);
+        let audio_in = serves_audio_in(&model_name);
 
         Self {
             id,
@@ -371,6 +386,9 @@ impl Speaker {
             // HTControl properties
             optical_connected: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
             ir_repeater: ht_control.then(|| PropertyHandle::new(Arc::clone(&context))),
+            // AudioIn properties
+            line_in_connected: audio_in.then(|| PropertyHandle::new(Arc::clone(&context))),
+            line_in_level: audio_in.then(|| PropertyHandle::new(Arc::clone(&context))),
             // Internal
             context,
         }
@@ -904,6 +922,21 @@ fn serves_ht_control(model_name: &str) -> bool {
     matches!(family, "playbar" | "playbase" | "beam" | "arc" | "ray") || model == "amp"
 }
 
+/// Whether a speaker of this model serves AudioIn: the ones with an analog
+/// line-in jack (Connect, Connect:Amp, Amp, Port, Play:5, Five) and the Era
+/// 100 and 300, which take a line-in adapter. Every other speaker answers the
+/// AudioIn SUBSCRIBE with 503 and its actions with HTTP 500, so it gets no
+/// AudioIn handles. An unknown model counts as not serving it, as for
+/// [`serves_ht_control`].
+fn serves_audio_in(model_name: &str) -> bool {
+    let model = model_name.trim().to_ascii_lowercase();
+    let model = model.strip_prefix("sonos ").unwrap_or(&model);
+    matches!(
+        model,
+        "connect" | "connect:amp" | "amp" | "port" | "play:5" | "five" | "era 100" | "era 300"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,6 +1092,51 @@ mod tests {
         ] {
             assert!(!serves_ht_control(model), "{model}");
         }
+    }
+
+    /// Model names as the device descriptions give them.
+    #[test]
+    fn test_only_line_in_speakers_serve_audio_in() {
+        for model in [
+            "Sonos Connect",
+            "Sonos Connect:Amp",
+            "Sonos Amp",
+            "Sonos Port",
+            "Sonos Play:5",
+            "Sonos Five",
+            "Sonos Era 100",
+            "Sonos Era 300",
+        ] {
+            assert!(serves_audio_in(model), "{model}");
+        }
+        for model in [
+            "Sonos Roam 2",
+            "Sonos One",
+            "Sonos Playbar",
+            "Sonos Arc",
+            "Sonos Play:1",
+            "",
+        ] {
+            assert!(!serves_audio_in(model), "{model}");
+        }
+    }
+
+    #[test]
+    fn test_audio_in_handles_only_on_a_line_in_speaker() {
+        let one = create_test_speaker();
+        assert!(one.line_in_connected.is_none());
+        assert!(one.line_in_level.is_none());
+
+        let connect_amp = Speaker::new(
+            one.id.clone(),
+            one.name.clone(),
+            one.ip,
+            "Sonos Connect:Amp".to_string(),
+            Arc::clone(&one.context.state_manager),
+            SonosClient::new(),
+        );
+        assert!(connect_amp.line_in_connected.is_some());
+        assert!(connect_amp.line_in_level.is_some());
     }
 
     #[test]

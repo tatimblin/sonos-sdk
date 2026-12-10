@@ -8,7 +8,7 @@
 //! `tokio::task::spawn_blocking` to avoid starving the async runtime.
 
 use sonos_api::services::{
-    alarm_clock, av_transport, content_directory, device_properties,
+    alarm_clock, audio_in, av_transport, content_directory, device_properties,
     group_management::state::GroupManagementState, group_rendering_control, ht_control,
     rendering_control, zone_group_topology,
 };
@@ -98,6 +98,9 @@ async fn poll_sonos(
         Service::ContentDirectory => {
             |client, ip| content_directory::state::poll(client, ip).map(EventData::ContentDirectory)
         }
+        // One request (GetLineInLevel). LineInConnected has no Get action and polls
+        // as `None`.
+        Service::AudioIn => |client, ip| audio_in::state::poll(client, ip).map(EventData::AudioIn),
         // New-service wildcard: `Service` is #[non_exhaustive], so rustc does not flag a
         // new service here. Give it an arm above; until then no request goes out, and
         // the registration task logs the error at `debug` and backs off.

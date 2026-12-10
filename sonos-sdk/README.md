@@ -239,6 +239,16 @@ other speaker.
 | `optical_connected` | `OpticalConnected` (bool) | An optical (TOSLINK) cable is plugged in. Read-only and event-only (no `fetch()`). A TV on HDMI leaves it `false` |
 | `ir_repeater` | `IrRepeater` | IR repeater mode: `On`, `Off` or `Disabled`. Read-only |
 
+### Line-in (AudioIn)
+
+Only speakers with a line-in jack (Connect, Connect:Amp, Amp, Port, Play:5, Five, Era
+100/300) serve AudioIn, so these handles are `Option`s: `None` on any other speaker.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `line_in_connected` | `LineInConnected` (bool) | A cable is plugged into the line-in jack. Read-only and event-only (no `fetch()`) |
+| `line_in_level` | `LineInLevel` | Line-in input level, `left` and `right` (`i32`). Read-only |
+
 ### Household Properties (AlarmClock, ContentDirectory)
 
 These belong to the whole household and hang off `SonosSystem`:

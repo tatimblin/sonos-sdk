@@ -45,6 +45,8 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `MicEnabled` | `mic_enabled` | DeviceProperties | `speaker.mic_enabled` | **no** | yes |
 | `OpticalConnected` | `optical_connected` | HTControl | `speaker.optical_connected` (`Option`) | **no** | yes |
 | `IrRepeater` | `ir_repeater` | HTControl | `speaker.ir_repeater` (`Option`) | yes (`GetIRRepeaterState`) | yes |
+| `LineInConnected` | `line_in_connected` | AudioIn | `speaker.line_in_connected` (`Option`) | **no** | yes |
+| `LineInLevel` | `line_in_level` | AudioIn | `speaker.line_in_level` (`Option`) | yes (`GetLineInLevel`) | yes |
 | `GroupVolume` | `group_volume` | GroupRenderingControl | `group.volume` | yes (`GetGroupVolume`) | yes |
 | `GroupMute` | `group_mute` | GroupRenderingControl | `group.mute` | yes (`GetGroupMute`) | yes |
 | `GroupVolumeChangeable` | `group_volume_changeable` | GroupRenderingControl | `group.volume_changeable` | **no** | yes |
@@ -83,6 +85,14 @@ These rows are the exceptions worth knowing:
   first HTControl NOTIFY after `watch()` fills it and polling leaves it `None`. It reports
   the optical input only; a TV on an HDMI input leaves it `false`. `IrRepeater` is evented
   and fetchable (`GetIRRepeaterState`). Both are read-only for now.
+- **`LineInConnected` and `LineInLevel` exist only on a speaker with a line-in.** AudioIn is
+  served by the Connect, Connect:Amp, Amp, Port, Play:5, Five and Era 100/300; every other
+  speaker answers its SUBSCRIBE with 503. So `speaker.line_in_connected` and
+  `speaker.line_in_level` are `Option`s, `None` on any other model. `LineInConnected` has no
+  `fetch()`: no action returns it, so the first AudioIn NOTIFY after `watch()` fills it and
+  polling leaves it `None`. It says a cable is plugged in, not that the line-in is playing.
+  `LineInLevel` is evented and fetchable (`GetLineInLevel`). Both are read-only for now; the
+  input's name and icon reach consumers only as diagnostics.
 - **`SleepTimer` is fetched on change.** AVTransport events carry `SleepTimerGeneration`,
   `0` when no timer is set and otherwise a counter the coordinator moves when a timer is set
   or changed, never the remaining time. A `0` reads as no timer at once; a new non-zero

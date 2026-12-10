@@ -24,9 +24,9 @@ impl EventProcessor {
     ///
     /// Returns the service's event type, boxed: `AVTransportEvent`,
     /// `RenderingControlEvent`, `GroupRenderingControlEvent`,
-    /// `ZoneGroupTopologyEvent`, `GroupManagementEvent` or
-    /// `DevicePropertiesEvent`, `AlarmClockEvent`, `HTControlEvent` or
-    /// `ContentDirectoryEvent`. Downcast on `service`.
+    /// `ZoneGroupTopologyEvent`, `GroupManagementEvent`,
+    /// `DevicePropertiesEvent`, `AlarmClockEvent`, `HTControlEvent`,
+    /// `ContentDirectoryEvent` or `AudioInEvent`. Downcast on `service`.
     pub fn process_upnp_event(
         &self,
         service: Service,
@@ -76,6 +76,10 @@ impl EventProcessor {
             Service::ContentDirectory => {
                 let event =
                     crate::services::content_directory::ContentDirectoryEvent::from_xml(event_xml)?;
+                Ok(Box::new(event))
+            }
+            Service::AudioIn => {
+                let event = crate::services::audio_in::AudioInEvent::from_xml(event_xml)?;
                 Ok(Box::new(event))
             }
         }
