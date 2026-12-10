@@ -883,6 +883,19 @@ impl PropertyHandle<Battery> {
     }
 }
 
+impl PropertyHandle<RoomName> {
+    /// Fetch the room name from the zone group topology + update cache (sync)
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<RoomName, SdkError> {
+        fetch_with_context(&self.context)?.ok_or_else(|| {
+            SdkError::FetchFailed(format!(
+                "Speaker {} not found in topology response",
+                self.context.speaker_id.as_str()
+            ))
+        })
+    }
+}
+
 impl PropertyHandle<Balance> {
     /// Fetch the left and right channel volumes + update cache (sync)
     ///
@@ -978,8 +991,9 @@ use sonos_api::services::{
 use sonos_state::{
     AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
     GroupMute, GroupVolume, GroupVolumeChangeable, Loudness, MusicSurroundLevel, Mute, NightMode,
-    PlayMode, PlaybackState, Position, SleepTimer, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    PlayMode, PlaybackState, Position, RoomName, SleepTimer, SpeechEnhancement, SubEnabled,
+    SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1405,6 +1419,25 @@ impl FetchableWithContext for Battery {
     }
 }
 
+impl FetchableWithContext for RoomName {
+    type Operation = GetZoneGroupStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        get_zone_group_state()
+    }
+
+    fn from_response_with_context(
+        response: GetZoneGroupStateResponse,
+        speaker_id: &SpeakerId,
+    ) -> Option<Self> {
+        parse_zone_groups(&response, speaker_id)?
+            .iter()
+            .flat_map(|group| &group.members)
+            .find(|member| member.uuid == speaker_id.as_str())
+            .map(|member| RoomName::new(&member.zone_name))
+    }
+}
+
 // ============================================================================
 // Event-only properties (no dedicated UPnP Get operation)
 // ============================================================================
@@ -1452,6 +1485,9 @@ pub type GroupMembershipHandle = PropertyHandle<GroupMembership>;
 
 /// Handle for battery state (Roam, Move; never set on other speakers)
 pub type BatteryHandle = PropertyHandle<Battery>;
+
+/// Handle for the room name, which follows a rename in the Sonos app
+pub type RoomNameHandle = PropertyHandle<RoomName>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;
@@ -2786,6 +2822,27 @@ mod tests {
         );
         assert_eq!(battery("RINCON_AMP"), None);
         assert_eq!(battery("RINCON_GONE"), None);
+    }
+
+    #[test]
+    fn test_room_name_fetch_picks_this_speakers_zone_name() {
+        let response = GetZoneGroupStateResponse {
+            zone_group_state: r#"<ZoneGroupState><ZoneGroups>
+                <ZoneGroup Coordinator="RINCON_MAIN" ID="RINCON_MAIN:1">
+                    <ZoneGroupMember UUID="RINCON_MAIN" Location="http://192.168.1.10:1400/xml/device_description.xml" ZoneName="Basement">
+                        <Satellite UUID="RINCON_SAT" Location="http://192.168.1.12:1400/xml/device_description.xml" ZoneName="Basement" Invisible="1"/>
+                    </ZoneGroupMember>
+                    <ZoneGroupMember UUID="RINCON_ROAM" Location="http://192.168.1.11:1400/xml/device_description.xml" ZoneName="Office / Roam"/>
+                </ZoneGroup>
+            </ZoneGroups></ZoneGroupState>"#
+                .to_string(),
+        };
+        let name =
+            |id: &str| RoomName::from_response_with_context(response.clone(), &SpeakerId::new(id));
+
+        assert_eq!(name("RINCON_ROAM"), Some(RoomName::new("Office / Roam")));
+        assert_eq!(name("RINCON_MAIN"), Some(RoomName::new("Basement")));
+        assert_eq!(name("RINCON_SAT"), None);
     }
 
     #[test]

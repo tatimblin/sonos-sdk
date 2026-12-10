@@ -23,6 +23,7 @@ use crate::property::{
     GroupContext, GroupMuteHandle, GroupPropertyHandle, GroupVolumeChangeableHandle,
     GroupVolumeHandle,
 };
+use crate::speaker::find_by_room_name;
 use crate::SdkError;
 use crate::Speaker;
 
@@ -188,7 +189,9 @@ impl Group {
 
     /// Get a member speaker by name
     ///
-    /// Returns `None` if no member with that name exists in this group.
+    /// Matches names the way [`crate::SonosSystem::speaker`] does: the current
+    /// room name when the store has one, else the discovery name. Returns
+    /// `None` if no member with that name exists in this group.
     ///
     /// # Example
     ///
@@ -199,9 +202,10 @@ impl Group {
     /// }
     /// ```
     pub fn speaker(&self, name: &str) -> Option<Speaker> {
-        self.members()
-            .into_iter()
-            .find(|s| s.name.eq_ignore_ascii_case(name))
+        let members = self.members();
+        find_by_room_name(&members, name)
+            .or_else(|| members.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
+            .cloned()
     }
 
     /// Check if a speaker is the coordinator of this group
@@ -477,6 +481,28 @@ mod tests {
         let member_ids: Vec<_> = members.iter().map(|m| m.id.as_str()).collect();
         assert!(member_ids.contains(&"RINCON_111"));
         assert!(member_ids.contains(&"RINCON_222"));
+    }
+
+    #[test]
+    fn test_speaker_lookup_follows_a_rename() {
+        let state_manager = create_test_state_manager_with_speakers(vec![
+            ("RINCON_111", "Living Room", "192.168.1.100"),
+            ("RINCON_222", "Kitchen", "192.168.1.101"),
+        ]);
+        state_manager.set_property(
+            &SpeakerId::new("RINCON_222"),
+            sonos_state::RoomName::new("Pantry"),
+        );
+        let group_info = GroupInfo::new(
+            GroupId::new("RINCON_111:1"),
+            SpeakerId::new("RINCON_111"),
+            vec![SpeakerId::new("RINCON_111"), SpeakerId::new("RINCON_222")],
+        );
+        let group = Group::from_info(group_info, state_manager, SonosClient::new()).unwrap();
+
+        let pantry = group.speaker("pantry").unwrap();
+        assert_eq!(pantry.id.as_str(), "RINCON_222");
+        assert_eq!(group.speaker("Kitchen").unwrap().id, pantry.id);
     }
 
     #[test]

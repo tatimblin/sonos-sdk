@@ -14,6 +14,7 @@ use sonos_discovery::{self, Device};
 use sonos_state::GroupInfo;
 use sonos_state::{EventInitFn, GroupId, SpeakerId, StateManager, Topology};
 
+use crate::speaker::find_by_room_name;
 use crate::{cache, Group, SdkError, Speaker};
 
 /// How `build_speakers` reports two devices that share a name.
@@ -57,12 +58,13 @@ fn save_cache(devices: &[Device]) {
 /// Tries an exact O(1) HashMap lookup first, then falls back to
 /// case-insensitive iteration (O(n), typically n < 50).
 fn find_speaker_by_name(speakers: &HashMap<String, Speaker>, name: &str) -> Option<Speaker> {
-    if let Some(speaker) = speakers.get(name) {
-        return Some(speaker.clone());
-    }
-    speakers
-        .values()
-        .find(|s| s.name.eq_ignore_ascii_case(name))
+    find_by_room_name(speakers.values(), name)
+        .or_else(|| speakers.get(name))
+        .or_else(|| {
+            speakers
+                .values()
+                .find(|s| s.name.eq_ignore_ascii_case(name))
+        })
         .cloned()
 }
 
@@ -655,8 +657,14 @@ impl SonosSystem {
 
     /// Get speaker by name (sync)
     ///
-    /// If the speaker isn't in the current map, triggers an SSDP
-    /// rediscovery (rate-limited to once per 30s) before returning `None`.
+    /// Matches the speaker's current room name when the store has one (see
+    /// [`Speaker::room_name`]), so a lookup follows a rename once a topology
+    /// event or fetch has delivered it. Otherwise it matches the name the
+    /// speaker was discovered under, which still finds a renamed speaker by
+    /// its old name until the next rediscovery.
+    ///
+    /// If neither matches, triggers an SSDP rediscovery (rate-limited to once
+    /// per 30s) before returning `None`.
     ///
     /// # Example
     ///
@@ -1604,6 +1612,73 @@ mod tests {
         assert!(system
             .speaker("192.168.1.100 - Sonos One - RINCON_111")
             .is_none());
+    }
+
+    /// Kitchen and Den swap names in the Sonos app. Once the store has the
+    /// new room names, each name finds the speaker that has it now; a name
+    /// nobody took over still finds its old speaker.
+    #[test]
+    fn test_speaker_lookup_follows_a_rename() {
+        let device = |id: &str, room: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: room.to_string(),
+            room_name: room.to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let system = create_test_system(vec![
+            device("RINCON_111", "Kitchen", "192.168.1.100"),
+            device("RINCON_222", "Den", "192.168.1.101"),
+        ])
+        .unwrap();
+        let id = |name: &str| system.speaker(name).map(|s| s.id.as_str().to_string());
+
+        let rename = |speaker: &str, name: &str| {
+            system
+                .state_manager()
+                .set_property(&SpeakerId::new(speaker), sonos_state::RoomName::new(name));
+        };
+        rename("RINCON_111", "Den");
+        rename("RINCON_222", "Kitchen");
+
+        assert_eq!(id("kitchen").as_deref(), Some("RINCON_222"));
+        assert_eq!(id("Den").as_deref(), Some("RINCON_111"));
+
+        rename("RINCON_222", "Office");
+        assert_eq!(id("Office").as_deref(), Some("RINCON_222"));
+        assert_eq!(id("Kitchen").as_deref(), Some("RINCON_111"));
+    }
+
+    /// Two visible speakers reporting one room name (see `build_speakers`)
+    /// match no live-name lookup, so the plain key keeps finding the first.
+    #[test]
+    fn test_shared_room_name_falls_back_to_the_key() {
+        let device = |id: &str, ip: &str| Device {
+            id: id.to_string(),
+            name: "Basement".to_string(),
+            room_name: "Basement".to_string(),
+            ip_address: ip.to_string(),
+            port: 1400,
+            model_name: "Sonos One".to_string(),
+        };
+        let system = create_test_system(vec![
+            device("RINCON_111", "192.168.1.100"),
+            device("RINCON_222", "192.168.1.101"),
+        ])
+        .unwrap();
+        let speakers = system.speakers();
+        for speaker in &speakers {
+            system
+                .state_manager()
+                .set_property(&speaker.id, sonos_state::RoomName::new("Basement"));
+        }
+
+        assert!(find_by_room_name(&speakers, "Basement").is_none());
+        assert_eq!(
+            system.speaker("Basement").unwrap().id.as_str(),
+            "RINCON_111"
+        );
     }
 
     // ========================================================================

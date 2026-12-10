@@ -612,9 +612,10 @@ fn view_speaks_for(
 /// This function:
 /// 1. Clears existing groups from the store
 /// 2. Adds new groups from the TopologyChanges
-/// 3. Updates GroupMembership and Battery for each speaker
+/// 3. Updates GroupMembership, Battery and RoomName for each speaker
 /// 4. Updates boot_seq, speaker IPs, and home theaters
-/// 5. Emits change events for watched GroupMembership and Battery properties
+/// 5. Emits change events for watched GroupMembership, Battery and RoomName
+///    properties
 /// 6. Forgets the coordinator-owned values and counters of every speaker that
 ///    became or stopped being a coordinator (see
 ///    [`StateStore::forget_coordinator_values`])
@@ -719,7 +720,7 @@ fn apply_topology_changes(
             flipped.push((speaker_id, if is { held } else { Vec::new() }));
         }
 
-        // 3. Update GroupMembership and Battery for each speaker and track
+        // 3. Update GroupMembership, Battery and RoomName for each speaker and track
         //    which ones changed. The value is kept alongside the flag because
         //    the change event carries it, and re-reading it afterwards would
         //    race a subsequent topology event. Every snapshot repeats both, so
@@ -736,6 +737,10 @@ fn apply_topology_changes(
         for (speaker_id, battery) in changes.batteries {
             let outcome = store.set(&speaker_id, battery.clone(), stamp);
             speaker_writes.push((speaker_id, outcome, PropertyChange::Battery(battery)));
+        }
+        for (speaker_id, name) in changes.room_names {
+            let outcome = store.set(&speaker_id, name.clone(), stamp);
+            speaker_writes.push((speaker_id, outcome, PropertyChange::RoomName(name)));
         }
 
         // 4. Update boot_seq for each speaker
@@ -888,7 +893,7 @@ mod tests {
     use crate::iter::ChangeIterator;
     use crate::model::GroupId;
     use crate::property::{
-        Battery, ChargingState, GroupInfo, GroupMembership, Mute, Property, Volume,
+        Battery, ChargingState, GroupInfo, GroupMembership, Mute, Property, RoomName, Volume,
     };
     use crate::state::retain_direct_watch;
 
@@ -1121,6 +1126,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1167,6 +1173,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters,
             batteries: vec![],
+            room_names: vec![],
         };
 
         let apply = |changes| {
@@ -1232,6 +1239,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1306,6 +1314,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1355,6 +1364,7 @@ mod tests {
                 speaker_ips: vec![],
                 home_theaters: vec![],
                 batteries: vec![(roam.clone(), battery)],
+                room_names: vec![],
             };
             apply_topology_changes(
                 &store,
@@ -1393,7 +1403,7 @@ mod tests {
     /// watch registry the event manager would drive.
     struct TwoViews {
         store: Arc<RwLock<StateStore>>,
-        fanout: EventFanout,
+        fanout: Arc<EventFanout>,
         registry: StateWatchRegistry,
     }
 
@@ -1414,7 +1424,7 @@ mod tests {
             };
             Self {
                 store,
-                fanout: EventFanout::new(),
+                fanout: Arc::new(EventFanout::new()),
                 registry,
             }
         }
@@ -1540,6 +1550,44 @@ mod tests {
         assert_eq!(roam_battery_level(&views.store), Some(100));
     }
 
+    /// `view` with the Roam named `name`.
+    fn view_naming_roam(from_ip: &str, name: &str) -> EnrichedEvent {
+        let mut event = view(from_ip, "RINCON_ROAM:1", 99);
+        if let EventData::ZoneGroupTopology(state) = &mut event.event_data {
+            state.zone_groups[0].members[0].zone_name = name.to_string();
+        }
+        event
+    }
+
+    /// A rename in the Sonos app reaches a room name watcher once. Another
+    /// speaker's view still showing the old name cannot rename it back.
+    #[test]
+    fn test_room_name_follows_a_rename_in_the_speakers_own_view() {
+        let views = TwoViews::new();
+        let changes = ChangeIterator::new(&views.fanout);
+        let roam = SpeakerId::new("RINCON_ROAM");
+        views
+            .registry
+            .register_watch(&roam, RoomName::KEY, Service::ZoneGroupTopology);
+
+        views.run(view_naming_roam(ROAM_IP, "Office / Roam"));
+        views.run(view_naming_roam(ROAM_IP, "Office / Roam"));
+        views.run(view_naming_roam(ROAM_IP, "Den"));
+        views.run(view_naming_roam(OFFICE_IP, "Office / Roam"));
+
+        let names: Vec<String> = std::iter::from_fn(|| changes.try_recv())
+            .filter_map(|event| match event.change {
+                PropertyChange::RoomName(name) => Some(name.0),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["Office / Roam", "Den"]);
+        assert_eq!(
+            views.store.read().get::<RoomName>(&roam),
+            Some(RoomName::new("Den"))
+        );
+    }
+
     /// The watch bookkeeping over `watched` and `ip_to_speaker`, with no
     /// subscription live.
     fn registry(
@@ -1614,6 +1662,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1675,6 +1724,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1732,6 +1782,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
@@ -1794,6 +1845,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));
         apply_topology_changes(
@@ -2198,6 +2250,7 @@ mod tests {
             speaker_ips: vec![],
             home_theaters: vec![],
             batteries: vec![],
+            room_names: vec![],
         };
 
         let ip_to_speaker = Arc::new(RwLock::new(std::collections::HashMap::new()));

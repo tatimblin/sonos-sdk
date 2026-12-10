@@ -214,6 +214,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 |----------|------|-------------|
 | `group_membership` | `GroupMembership` | Group ID and coordinator status |
 | `battery` | `Battery` | Level, charging state and temperature; Roam and Move only, `fetch()` returns `Ok(None)` elsewhere |
+| `room_name` | `RoomName` | Room name as the Sonos app shows it; follows a rename, unlike the fixed `speaker.name` |
 
 ### Group Properties (GroupRenderingControl)
 

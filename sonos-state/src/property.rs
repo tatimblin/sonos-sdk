@@ -1414,6 +1414,43 @@ impl Battery {
     }
 }
 
+/// The speaker's room name, as the Sonos app shows it
+///
+/// Read from the speaker's `ZoneName` attribute in the ZoneGroupTopology
+/// state, so it follows a rename made in the Sonos app. Satellites (surrounds,
+/// subs) carry their main speaker's room name and have no value of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomName(pub String);
+
+impl Property for RoomName {
+    const KEY: &'static str = "room_name";
+}
+
+impl SonosProperty for RoomName {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::ZoneGroupTopology;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::RoomName(self.clone()))
+    }
+}
+
+impl RoomName {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RoomName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Speaker's group membership
 ///
 /// Every speaker is always in a group - a single speaker forms a group of one.
