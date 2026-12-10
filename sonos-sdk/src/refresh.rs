@@ -20,8 +20,8 @@ use std::thread;
 use sonos_api::SonosClient;
 use sonos_state::property::Property;
 use sonos_state::{
-    CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position, RefreshFn,
-    SleepTimer, SpeakerId, StateManager, TransportActions,
+    ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position,
+    RefreshFn, SleepTimer, SpeakerId, StateManager, StatusLight, TransportActions,
 };
 
 use crate::property::{Fetchable, PropertyHandle, SpeakerContext};
@@ -44,10 +44,17 @@ const FETCHES: &[(&str, Fetch)] = &[
     (CrossfadeMode::KEY, fetch_into_store::<CrossfadeMode>),
     (TransportActions::KEY, fetch_into_store::<TransportActions>),
     (MediaSource::KEY, fetch_into_store::<MediaSource>),
+    (StatusLight::KEY, fetch_into_store::<StatusLight>),
+    (ButtonLock::KEY, fetch_into_store::<ButtonLock>),
 ];
 
 /// The properties events never carry, so a new watch starts from a fresh copy.
-const REFRESHED_ON_WATCH: &[&str] = &[Position::KEY, SleepTimer::KEY];
+const REFRESHED_ON_WATCH: &[&str] = &[
+    Position::KEY,
+    SleepTimer::KEY,
+    StatusLight::KEY,
+    ButtonLock::KEY,
+];
 
 fn fetch_into_store<P: Fetchable>(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
     PropertyHandle::<P>::new(context).fetch().map(drop)
@@ -207,6 +214,8 @@ mod tests {
     fn test_refreshed_properties_have_a_fetch() {
         assert!(refreshes(Position::KEY));
         assert!(refreshes(SleepTimer::KEY));
+        assert!(refreshes(StatusLight::KEY));
+        assert!(refreshes(ButtonLock::KEY));
         assert!(!refreshes("no_such_property"));
         assert!(REFRESHED_ON_WATCH
             .iter()

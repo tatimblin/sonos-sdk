@@ -21,8 +21,8 @@ use crate::diagnostic::{raw_variables, RawVariable};
 use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
-    CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position, Property, Scope,
-    SleepTimer, TransportActions,
+    ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState, Position,
+    Property, Scope, SleepTimer, StatusLight, TransportActions,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -448,10 +448,6 @@ enum Trigger {
     /// Any event from this service, whether or not it decodes to a change. A
     /// DeviceProperties NOTIFY can name no changed variable (status light,
     /// button lock), so the event itself is the signal.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first row is D2's status light and button lock")
-    )]
     Notify(Service),
     /// A counter the event carries that moved since the last one this speaker
     /// sent. The device bumps it whenever the value changes without saying what
@@ -484,6 +480,19 @@ const REFRESH_TRIGGERS: &[RefreshTrigger] = &[
         key: SleepTimer::KEY,
         when: Trigger::Counter(sleep_timer_generation),
         reads_coordinator: reads_coordinator::<SleepTimer>,
+    },
+    // Neither is evented. Changing one sends a DeviceProperties NOTIFY in
+    // which nothing changed; ReplicationFilter has already dropped the ones
+    // that only bump the household's settings counters.
+    RefreshTrigger {
+        key: StatusLight::KEY,
+        when: Trigger::Notify(Service::DeviceProperties),
+        reads_coordinator: reads_coordinator::<StatusLight>,
+    },
+    RefreshTrigger {
+        key: ButtonLock::KEY,
+        when: Trigger::Notify(Service::DeviceProperties),
+        reads_coordinator: reads_coordinator::<ButtonLock>,
     },
 ];
 
@@ -2757,22 +2766,16 @@ mod tests {
         );
     }
 
-    /// A row refreshing the per-speaker `Volume` on any RenderingControl
-    /// event: the shape of a DeviceProperties fetch-on-notify row, built from
-    /// existing types.
-    const VOLUME_ON_NOTIFY: RefreshTrigger = RefreshTrigger {
-        key: Volume::KEY,
-        when: Trigger::Notify(Service::RenderingControl),
-        reads_coordinator: reads_coordinator::<Volume>,
-    };
-
+    /// A status-light or button-lock change sends a DeviceProperties NOTIFY in
+    /// which nothing changed: the event alone fetches each watched one.
     #[test]
-    fn test_notify_trigger_fires_on_an_event_with_no_changes() {
+    fn test_light_and_lock_refreshed_on_any_device_properties_event() {
         let (mut store, watched, coordinator, _) = refresh_fixture();
-        retain_direct_watch(&watched, &coordinator, Volume::KEY);
+        retain_direct_watch(&watched, &coordinator, StatusLight::KEY);
+        retain_direct_watch(&watched, &coordinator, ButtonLock::KEY);
         let mut targets = |service| {
             refresh_targets(
-                &[VOLUME_ON_NOTIFY],
+                REFRESH_TRIGGERS,
                 &mut store,
                 &watched.read(),
                 &coordinator,
@@ -2783,29 +2786,36 @@ mod tests {
         };
 
         assert_eq!(
-            targets(Service::RenderingControl),
-            vec![(coordinator.clone(), Volume::KEY)]
+            targets(Service::DeviceProperties),
+            vec![
+                (coordinator.clone(), StatusLight::KEY),
+                (coordinator.clone(), ButtonLock::KEY)
+            ]
         );
-        assert_eq!(targets(Service::AVTransport), vec![], "another service");
+        assert_eq!(
+            targets(Service::RenderingControl),
+            vec![],
+            "another service"
+        );
     }
 
     #[test]
     fn test_per_speaker_value_not_refreshed_for_a_member_watch() {
         let (mut store, watched, coordinator, member) = refresh_fixture();
-        retain_direct_watch(&watched, &member, Volume::KEY);
+        retain_direct_watch(&watched, &member, StatusLight::KEY);
 
         assert_eq!(
             refresh_targets(
-                &[VOLUME_ON_NOTIFY],
+                REFRESH_TRIGGERS,
                 &mut store,
                 &watched.read(),
                 &coordinator,
-                Service::RenderingControl,
+                Service::DeviceProperties,
                 &no_data(),
                 &[],
             ),
             vec![],
-            "the member's volume is its own, not the coordinator's"
+            "the member's status light is its own, not the coordinator's"
         );
     }
 

@@ -498,8 +498,9 @@ handle_event                       src/event_worker.rs:118
    `decode_rendering_control` (:275), `decode_av_transport` (:369), or
    `decode_group_rendering_control` (:444). `GroupManagement` decodes to an empty vec — it is
    action-only and surfaces its effects through topology events instead. `DeviceProperties`
-   decodes to an empty vec too, for now: none of its variables is a typed property yet, so its
-   NOTIFYs reach consumers only as diagnostics (4.7). `ZoneGroupTopology`
+   goes to `decode_device_properties`, which decodes only the status light and button lock, and
+   only from a poll: no NOTIFY carries them, so a NOTIFY decodes to an empty vec and the refresh
+   step (9) fetches them instead. Its other variables reach consumers only as diagnostics (4.7). `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is
    `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to
    sonos-events but not yet here) to an empty vec and logs it at `debug`. `TransportState` goes through
@@ -520,8 +521,8 @@ handle_event                       src/event_worker.rs:118
 9. **Ask for stale values** (`refresh_targets`, `src/event_worker.rs`): some values never
    arrive in an event (`Position` has no `RelTime`). `REFRESH_TRIGGERS` gives each such
    property key a `Trigger`: `Change`, a decoded change that makes it stale; `Notify`, any
-   event from a service, for a NOTIFY that names no changed variable (DeviceProperties' status
-   light and button lock); or `Counter`, a change counter the event data carries
+   event from a service, for a NOTIFY that names no changed variable (`StatusLight` and
+   `ButtonLock` fire on every DeviceProperties event); or `Counter`, a change counter the event data carries
    (`SleepTimerGeneration`). Every `Counter` row records the event's value in the store
    (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
    not `0`. A coordinator sends the same generation twice within about 250 ms, and polling

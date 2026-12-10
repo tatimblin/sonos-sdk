@@ -987,6 +987,10 @@ use sonos_api::services::{
         GetRemainingSleepTimerDurationResponse, GetTransportInfoOperation,
         GetTransportInfoResponse, GetTransportSettingsOperation, GetTransportSettingsResponse,
     },
+    device_properties::{
+        self, GetButtonLockStateOperation, GetButtonLockStateResponse, GetLEDStateOperation,
+        GetLEDStateResponse, SetButtonLockStateOperation, SetLEDStateOperation,
+    },
     group_rendering_control::{
         self, GetGroupMuteOperation, GetGroupMuteResponse, GetGroupVolumeOperation,
         GetGroupVolumeResponse, SetGroupMuteOperation, SetGroupVolumeOperation,
@@ -1003,11 +1007,12 @@ use sonos_api::services::{
     },
 };
 use sonos_state::{
-    AudioDelay, Balance, Bass, Battery, CrossfadeMode, CurrentTrack, GroupId, GroupMembership,
-    GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource,
-    MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode, PlaybackState, Position,
-    RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
+    GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
+    MediaSource, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
+    PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1245,6 +1250,34 @@ impl Fetchable for MediaSource {
     }
 }
 
+impl Fetchable for StatusLight {
+    type Operation = GetLEDStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        device_properties::get_led_state()
+            .build()
+            .map_err(|e| build_error("GetLEDState", e))
+    }
+
+    fn from_response(response: GetLEDStateResponse) -> Self {
+        StatusLight::new(response.current_led_state)
+    }
+}
+
+impl Fetchable for ButtonLock {
+    type Operation = GetButtonLockStateOperation;
+
+    fn build_operation() -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        device_properties::get_button_lock_state()
+            .build()
+            .map_err(|e| build_error("GetButtonLockState", e))
+    }
+
+    fn from_response(response: GetButtonLockStateResponse) -> Self {
+        ButtonLock::new(response.current_button_lock_state)
+    }
+}
+
 // ============================================================================
 // Settable implementations
 // ============================================================================
@@ -1290,6 +1323,22 @@ impl Settable for Loudness {
 
     fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
         Ok(rendering_control::set_loudness("Master".to_string(), self.0).build()?)
+    }
+}
+
+impl Settable for StatusLight {
+    type Operation = SetLEDStateOperation;
+
+    fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Ok(device_properties::set_led_state(self.0).build()?)
+    }
+}
+
+impl Settable for ButtonLock {
+    type Operation = SetButtonLockStateOperation;
+
+    fn build_set_operation(&self) -> Result<ComposableOperation<Self::Operation>, SdkError> {
+        Ok(device_properties::set_button_lock_state(self.0).build()?)
     }
 }
 
@@ -1563,6 +1612,12 @@ pub type RoomNameHandle = PropertyHandle<RoomName>;
 
 /// Handle for the firmware version, which changes after a firmware update
 pub type SoftwareVersionHandle = PropertyHandle<SoftwareVersion>;
+
+/// Handle for the status light (fetched after every DeviceProperties event)
+pub type StatusLightHandle = PropertyHandle<StatusLight>;
+
+/// Handle for the physical button lock (fetched after every DeviceProperties event)
+pub type ButtonLockHandle = PropertyHandle<ButtonLock>;
 
 /// Handle for play mode (repeat / shuffle)
 pub type PlayModeHandle = PropertyHandle<PlayMode>;
@@ -2644,6 +2699,8 @@ mod tests {
         assert_fetchable::<Treble>();
         assert_fetchable::<Loudness>();
         assert_fetchable::<OutputFixed>();
+        assert_fetchable::<StatusLight>();
+        assert_fetchable::<ButtonLock>();
         assert_fetchable::<CurrentTrack>();
         assert_fetchable::<PlayMode>();
         assert_fetchable::<CrossfadeMode>();
@@ -2785,6 +2842,8 @@ mod tests {
         assert_settable::<Bass>();
         assert_settable::<Treble>();
         assert_settable::<Loudness>();
+        assert_settable::<StatusLight>();
+        assert_settable::<ButtonLock>();
         assert_settable::<SubEnabled>();
         assert_settable::<SubLevel>();
         assert_settable::<SurroundEnabled>();

@@ -77,6 +77,9 @@ impl DevicePropertiesEvent {
             ht_sat_chan_map_set: text(|p| &p.ht_sat_chan_map_set),
             mic_enabled: flag(|p| &p.mic_enabled),
             settings_replication_state: text(|p| &p.settings_replication_state),
+            // Not evented: a NOTIFY never carries them.
+            led_state: None,
+            button_lock_state: None,
         }
     }
 }

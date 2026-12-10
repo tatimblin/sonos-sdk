@@ -30,6 +30,8 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
 | `room_name` | `RoomName` | `.as_str() -> &str` — follows a rename, see below |
 | `software_version` | `SoftwareVersion` | `.as_str() -> &str` — e.g. `"92.0-71170"`, see below |
+| `status_light` | `StatusLight(bool)` | `.is_on() -> bool` — see below |
+| `button_lock` | `ButtonLock(bool)` | `.is_locked() -> bool` — see below |
 
 Property values are typed newtypes and enums, not bare integers and strings.
 They derive `Debug`, `Clone`, `PartialEq`, `Serialize`, and `Deserialize` — no
@@ -65,6 +67,16 @@ discovery name.
 `92.0-71170`. It is the internal build number, not the version the Sonos app
 shows. The SDK reads it when the system starts, so `get()` has a value without
 a watch, and a watch follows a firmware update.
+
+`status_light` and `button_lock` are not evented: when either changes, the
+speaker sends a DeviceProperties event that does not say what changed. While
+one is watched, the SDK fetches it when the watch starts and again after each
+such event, so a change made in the Sonos app reaches the watch within a round
+trip. Both can be set:
+
+```rust
+speaker.status_light.set(StatusLight(false))?;
+```
 
 ## Group properties
 

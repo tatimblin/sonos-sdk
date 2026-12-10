@@ -75,14 +75,14 @@ impl SeekTarget {
 pub use sonos_state::PlayMode;
 
 use crate::property::{
-    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, CrossfadeModeHandle,
-    CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle, HeightChannelLevelHandle,
-    LoudnessHandle, MediaSourceHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle,
-    NightModeHandle, OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle,
-    PropertyHandle, RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
-    SpeechEnhancementHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
-    ValidPlayModesHandle, VolumeHandle,
+    AudioDelayHandle, BalanceHandle, BassHandle, BatteryHandle, ButtonLockHandle,
+    CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
+    HeightChannelLevelHandle, LoudnessHandle, MediaSourceHandle, MusicSurroundLevelHandle,
+    MuteHandle, NextTrackHandle, NightModeHandle, OutputFixedHandle, PlayModeHandle,
+    PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle, SleepTimerHandle,
+    SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle, StatusLightHandle,
+    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
+    SurroundModeHandle, TransportActionsHandle, TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -261,6 +261,16 @@ pub struct Speaker {
     /// follows a firmware update.
     pub software_version: SoftwareVersionHandle,
 
+    // ========================================================================
+    // DeviceProperties
+    // ========================================================================
+    /// Whether the status light is on. Not evented: a watch fetches it again
+    /// after every DeviceProperties event, which a change always sends.
+    pub status_light: StatusLightHandle,
+    /// Whether the physical buttons are locked. Not evented: a watch fetches
+    /// it again after every DeviceProperties event, which a change always sends.
+    pub button_lock: ButtonLockHandle,
+
     // Internal context shared with property handles
     context: Arc<SpeakerContext>,
 }
@@ -320,6 +330,9 @@ impl Speaker {
             battery: PropertyHandle::new(Arc::clone(&context)),
             room_name: PropertyHandle::new(Arc::clone(&context)),
             software_version: PropertyHandle::new(Arc::clone(&context)),
+            // DeviceProperties properties
+            status_light: PropertyHandle::new(Arc::clone(&context)),
+            button_lock: PropertyHandle::new(Arc::clone(&context)),
             // Internal
             context,
         }
