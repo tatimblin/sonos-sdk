@@ -220,6 +220,7 @@ for event in events.timeout_iter(Duration::from_millis(250)) {
 | `battery` | `Battery` | Level, charging state and temperature; Roam and Move only, `fetch()` returns `Ok(None)` elsewhere |
 | `room_name` | `RoomName` | Room name as the Sonos app shows it; follows a rename, unlike the fixed `speaker.name` |
 | `software_version` | `SoftwareVersion` | Firmware build (e.g. `92.0-71170`); follows a firmware update |
+| `bonded_set` | `BondedSet` | Stereo pair or home theater the speaker belongs to, with each member's channels and role; read-only |
 
 ### Device settings (DeviceProperties)
 | Property | Type | Description |

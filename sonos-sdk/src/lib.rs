@@ -73,6 +73,7 @@
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //! - `room_name` - Room name, following a rename in the Sonos app
 //! - `software_version` - Firmware version, following a firmware update
+//! - `bonded_set` - The stereo pair or home theater the speaker belongs to, and each member's channels
 //! - `status_light` - Whether the status light is on
 //! - `button_lock` - Whether the physical buttons are locked
 //! - `mic_enabled` - Whether the microphone is on (read-only, event-only)
@@ -143,12 +144,13 @@ pub mod sonos_discovery {
 
 // Re-export commonly used types from sonos-state
 pub use sonos_state::{
-    Alarm, Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, ChangeEvent, ChangeIterator,
-    ChangeSource, ChargingState, CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume,
-    GroupVolumeChangeable, HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled,
-    MusicSurroundLevel, Mute, NextTrack, NightMode, OpticalConnected, OutputFixed, PlaybackSource,
-    PlaybackState, PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole,
-    SleepTimer, SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    Alarm, Alarms, AudioDelay, Balance, Bass, Battery, BondKind, BondedMember, BondedSet,
+    ButtonLock, ChangeEvent, ChangeIterator, ChangeSource, ChannelRole, ChargingState,
+    CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume, GroupVolumeChangeable,
+    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
+    NextTrack, NightMode, OpticalConnected, OutputFixed, PlaybackSource, PlaybackState,
+    PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer,
+    SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
     SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
     Weekday, WriteOutcome, WriteStamp,
 };

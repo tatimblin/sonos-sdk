@@ -159,7 +159,7 @@ re-exports, so the module layout is free to change without breaking callers.
 `Fetchable` and `GroupFetchable` are deliberately **not** re-exported at the crate root: they
 are the extension points for adding a property to this crate, not part of a consumer's
 vocabulary. They are reachable as `sonos_sdk::property::Fetchable`. `FetchableWithContext` is
-crate-private: its implementors, `GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion`,
+crate-private: its implementors, `GroupMembership`, `Battery`, `RoomName`, `SoftwareVersion` and `BondedSet`,
 each get a concrete `fetch()`, so no caller outside the crate can use the trait.
 
 ### 2.3 Key Types
@@ -237,6 +237,7 @@ pub struct Speaker {
     pub battery: BatteryHandle,               // Roam/Move only; fetch() -> Result<Option<Battery>>
     pub room_name: RoomNameHandle,            // ZoneName; follows a rename, unlike `name`
     pub software_version: SoftwareVersionHandle, // e.g. "92.0-71170"; follows a firmware update
+    pub bonded_set: BondedSetHandle,          // stereo pair / home theater and each member's channels
 
     // DeviceProperties
     pub status_light: StatusLightHandle,      // not evented: fetched after every DP event (§4.7)
@@ -313,9 +314,9 @@ implementation of each verb regardless of property.
 | `watch_or_fetch(&self) -> Result<WatchHandle<P>, SdkError>` | `watch()` plus, if the store is empty, one `fetch()` — requires `P: Fetchable` |
 | `fetch(&self) -> Result<P, SdkError>` | One SOAP round trip — requires `P: Fetchable` |
 
-`GroupMembership`, `Battery`, `RoomName` and `SoftwareVersion` get a concrete `fetch()` rather
-than a generic one, because Rust forbids two generic impl blocks defining the same method and
-those properties are `FetchableWithContext` rather than `Fetchable`. All four read
+`GroupMembership`, `Battery`, `RoomName`, `SoftwareVersion` and `BondedSet` get a concrete
+`fetch()` rather than a generic one, because Rust forbids two generic impl blocks defining the
+same method and those properties are `FetchableWithContext` rather than `Fetchable`. All five read
 `GetZoneGroupState` and pick this speaker out of it. `Battery::fetch()` returns `Result<Option<Battery>, SdkError>`: `Ok(None)`
 is a speaker with no battery.
 
@@ -509,10 +510,10 @@ construct(devices, offline = false, seed = noop)      src/system.rs
 
 3. **Topology** (`src/system.rs`): `ensure_topology()` polls `ZoneGroupTopology` state from
    the known speaker IPs until one answers, applies the IP updates it reports, and calls
-   `StateManager::initialize(topology)`. It also stores each member's `RoomName` and
-   `SoftwareVersion`, stamped as a fetch, so `speaker(name)` follows a rename from the first
-   lookup even when the discovery cache is stale, and `software_version.get()` has a value with
-   no watch. Doing this *before* any subscription exists means group
+   `StateManager::initialize(topology)`. It also stores each member's `RoomName`,
+   `SoftwareVersion` and `BondedSet`, stamped as a fetch, so `speaker(name)` follows a rename
+   from the first lookup even when the discovery cache is stale, and `software_version.get()`
+   and `bonded_set.get()` have a value with no watch. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
 
@@ -1149,6 +1150,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `Battery`, `ChargingState` | Battery level, charging state and temperature of a Roam or Move |
 | `RoomName` | The room name as the Sonos app shows it now (`ZoneName`) |
 | `SoftwareVersion` | The firmware build the speaker runs (`SoftwareVersion`, e.g. `92.0-71170`) |
+| `BondedSet`, `BondKind`, `BondedMember`, `ChannelRole` | The stereo pair or home theater a speaker belongs to, each member's channels and its role (`HTSatChanMapSet`, `ChannelMapSet`). A satellite's `ChannelRole` converts to and from the `SatelliteRole` that `Speaker::satellites()` reports (`satellite_role()`, `From<SatelliteRole>`), and both parse the map with one parser |
 | `Balance` | Left/right balance (`LF`/`RF` channel volumes) |
 | `OutputFixed` | Whether the line-out is fixed, so volume changes are ignored |
 | `StatusLight`, `ButtonLock` | Whether the status light is on and the physical buttons are locked |

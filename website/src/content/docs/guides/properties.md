@@ -31,6 +31,7 @@ Every speaker property in the SDK supports three access patterns. This page expl
 | `battery` | `Battery` | `.level` (0-100), `.charging` (`ChargingState`), `.temperature_c` — Roam and Move only, see below |
 | `room_name` | `RoomName` | `.as_str() -> &str` — follows a rename, see below |
 | `software_version` | `SoftwareVersion` | `.as_str() -> &str` — e.g. `"92.0-71170"`, see below |
+| `bonded_set` | `BondedSet` | `.kind` (`BondKind`), `.members` (`BondedMember { id, channels }`), `.role_of(&id)` — see below |
 | `status_light` | `StatusLight(bool)` | `.is_on() -> bool` — see below |
 | `button_lock` | `ButtonLock(bool)` | `.is_locked() -> bool` — see below |
 | `mic_enabled` | `MicEnabled(bool)` | `.is_enabled() -> bool` — read-only, events only, no `fetch()`, see below |
@@ -71,6 +72,27 @@ discovery name.
 `92.0-71170`. It is the internal build number, not the version the Sonos app
 shows. The SDK reads it when the system starts, so `get()` has a value without
 a watch, and a watch follows a firmware update.
+
+`bonded_set` says which stereo pair or home theater the speaker belongs to.
+`.kind` is `Standalone`, `StereoPair`, `HomeTheater` or `WithSub` (one
+speaker bonded only to a sub). `.members` lists every speaker in the set,
+satellites included, with the channels Sonos gives it (`"LF,RF"`, `"LR"`);
+`member.role()` turns those into a `ChannelRole` such as `Main`, `Left`,
+`Right`, `LeftSurround`, `RightSurround` or `Sub`, with a `label()`. A home
+theater's satellites are the same speakers `speaker.satellites()` lists:
+`role.satellite_role()` gives the `SatelliteRole` that list reports, and
+`ChannelRole::from(satellite.role)` goes the other way. Both speakers of a stereo
+pair carry the set; of a home theater, only the main speaker has a handle.
+The SDK reads it when the system starts, and a watch follows bonding and
+unbonding in the Sonos app. It is read-only: the SDK cannot bond speakers.
+
+```rust
+if let Some(set) = speaker.bonded_set.get() {
+    for member in &set.members {
+        println!("{} plays {:?}", member.id, member.role());
+    }
+}
+```
 
 `status_light` and `button_lock` are not evented: when either changes, the
 speaker sends a DeviceProperties event that does not say what changed. While
