@@ -68,6 +68,7 @@
 //! - `valid_play_modes` - Which play modes (shuffle, repeat, crossfade) the source allows
 //! - `media_source` - What the group plays from (queue, TV, line-in, Spotify Connect...) and its name
 //! - `next_track` - The track that plays after the current one (event-only, no fetch)
+//! - `queue_position` - The current track's number and the track count ("3 of 224")
 //! - `group_membership` - Group id and whether this speaker coordinates it
 //! - `battery` - Battery level, charging state and temperature (Roam, Move)
 //! - `room_name` - Room name, following a rename in the Sonos app
@@ -143,10 +144,10 @@ pub use sonos_state::{
     ChangeSource, ChargingState, CrossfadeMode, CurrentTrack, GroupId, GroupMute, GroupVolume,
     GroupVolumeChangeable, HeightChannelLevel, Loudness, MediaSource, MicEnabled,
     MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlaybackSource, PlaybackState,
-    PropertyChange, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer, SoftwareVersion,
-    SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled,
-    SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume, Weekday,
-    WriteOutcome, WriteStamp,
+    PropertyChange, QueuePosition, RawVariable, Recurrence, RoomName, SatelliteRole, SleepTimer,
+    SoftwareVersion, SpeakerId, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
+    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    Weekday, WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

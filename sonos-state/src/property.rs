@@ -1553,6 +1553,56 @@ impl MediaSource {
     }
 }
 
+/// Where playback is in the queue: the current track's number and the track
+/// count
+///
+/// Carried as `CurrentTrack` and `NumberOfTracks` in every AVTransport
+/// `LastChange` event, and read by `GetPositionInfo` (`Track`) and
+/// `GetMediaInfo` (`NrTracks`). Both count the tracks of the transport's
+/// media, so they are the queue's only while the group plays the queue
+/// ([`MediaSource::source`] is [`PlaybackSource::Queue`]). Spotify Connect
+/// and a single stream report track 1 of 1; with nothing loaded both are 0.
+///
+/// The position is the group coordinator's. A group member reports track 1
+/// of 1 (its `x-rincon:` link to the coordinator), so a member reads the
+/// coordinator's copy, as it does for [`MediaSource`].
+///
+/// `#[non_exhaustive]`: build one with [`QueuePosition::new`].
+///
+/// ```
+/// # use sonos_state::QueuePosition;
+/// let position = QueuePosition::new(3, 224);
+/// assert_eq!((position.track, position.total), (3, 224));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QueuePosition {
+    /// The current track's 1-based number; `0` when there is none
+    pub track: u32,
+    /// How many tracks there are; `0` when nothing is loaded
+    pub total: u32,
+}
+
+impl Property for QueuePosition {
+    const KEY: &'static str = "queue_position";
+}
+
+impl SonosProperty for QueuePosition {
+    const SCOPE: Scope = Scope::Speaker;
+    const SERVICE: Service = Service::AVTransport;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::QueuePosition(*self))
+    }
+}
+
+impl QueuePosition {
+    /// Track number `track` (1-based, `0` for none) of `total`.
+    pub fn new(track: u32, total: u32) -> Self {
+        Self { track, total }
+    }
+}
+
 /// Sleep timer state, as of the last time it was read or set
 ///
 /// AVTransport events never carry the remaining time, only

@@ -958,6 +958,49 @@ impl PropertyHandle<Balance> {
     }
 }
 
+impl PropertyHandle<QueuePosition> {
+    /// Fetch the group's track number and track count + update cache (sync)
+    ///
+    /// Two calls to the group coordinator: `GetPositionInfo` for the track
+    /// number (`Track`) and `GetMediaInfo` for the count (`NrTracks`); no
+    /// single action returns both.
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<QueuePosition, SdkError> {
+        let (target_id, target_ip) = self.context.state_manager.resolve_subscription_target(
+            &self.context.speaker_id,
+            self.context.speaker_ip,
+            QueuePosition::SERVICE,
+        );
+        let ip = target_ip.to_string();
+        // Stamped before the requests — see `Fetchable::fetch`.
+        let observed_at = Instant::now();
+        let position = av_transport::get_position_info_operation()
+            .build()
+            .map_err(|e| build_error("GetPositionInfo", e))?;
+        let track = self
+            .context
+            .api_client
+            .execute_enhanced(&ip, position)?
+            .track;
+        let media = av_transport::get_media_info_operation()
+            .build()
+            .map_err(|e| build_error("GetMediaInfo", e))?;
+        let total = self
+            .context
+            .api_client
+            .execute_enhanced(&ip, media)?
+            .nr_tracks;
+        let value = QueuePosition::new(track, total);
+
+        self.context.state_manager.set_property_stamped(
+            &target_id,
+            value,
+            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
+        );
+        Ok(value)
+    }
+}
+
 /// The `(channel, volume)` writes for `value`, higher target first.
 ///
 /// Every [`Balance::from_position`] value has one side at 100. Writing that
@@ -1012,9 +1055,9 @@ use sonos_state::{
     Alarms, AudioDelay, Balance, Bass, Battery, ButtonLock, CrossfadeMode, CurrentTrack, GroupId,
     GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel, Loudness,
     MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode, OutputFixed, PlayMode,
-    PlaybackState, Position, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
-    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
-    ValidPlayModes, Volume,
+    PlaybackState, Position, QueuePosition, RoomName, SleepTimer, SoftwareVersion,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1659,6 +1702,9 @@ pub type ValidPlayModesHandle = PropertyHandle<ValidPlayModes>;
 
 /// Handle for the track that plays after the current one (event-only, no fetch)
 pub type NextTrackHandle = PropertyHandle<NextTrack>;
+
+/// Handle for the group's track number and track count
+pub type QueuePositionHandle = PropertyHandle<QueuePosition>;
 
 /// Handle for the household's alarms, from [`crate::SonosSystem::alarms`]
 pub type AlarmsHandle = PropertyHandle<Alarms>;

@@ -79,11 +79,11 @@ use crate::property::{
     CrossfadeModeHandle, CurrentTrackHandle, DiagnosticsHandle, GroupMembershipHandle,
     HeightChannelLevelHandle, LoudnessHandle, MediaSourceHandle, MicEnabledHandle,
     MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle, OutputFixedHandle,
-    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, RoomNameHandle,
-    SleepTimerHandle, SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle,
-    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
-    ValidPlayModesHandle, VolumeHandle,
+    PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle, QueuePositionHandle,
+    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeakerContext,
+    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
+    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
+    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -244,6 +244,12 @@ pub struct Speaker {
     /// by the group coordinator. No action returns it, so it has no `fetch()`:
     /// `watch()` it and the subscription's first NOTIFY fills it
     pub next_track: NextTrackHandle,
+    /// Where playback is in the queue: the current track's number and the
+    /// track count ("track 3 of 224"). They count the queue only while the
+    /// group plays it (see [`media_source`](Self::media_source)); Spotify
+    /// Connect reports 1 of 1 and nothing loaded 0 of 0. Owned by the group
+    /// coordinator; a member reads the coordinator's copy
+    pub queue_position: QueuePositionHandle,
 
     // ========================================================================
     // ZoneGroupTopology properties
@@ -331,6 +337,7 @@ impl Speaker {
             valid_play_modes: PropertyHandle::new(Arc::clone(&context)),
             media_source: PropertyHandle::new(Arc::clone(&context)),
             next_track: PropertyHandle::new(Arc::clone(&context)),
+            queue_position: PropertyHandle::new(Arc::clone(&context)),
             // ZoneGroupTopology properties
             group_membership: PropertyHandle::new(Arc::clone(&context)),
             battery: PropertyHandle::new(Arc::clone(&context)),
@@ -557,9 +564,9 @@ impl Speaker {
     /// Asks this speaker itself, so a group member reports its own
     /// `x-rincon:` link to the coordinator rather than the group's source.
     /// For the source URI and its title use
-    /// [`media_source`](Self::media_source), which reads the group
-    /// coordinator. Kept because no property handle carries the track count
-    /// (`nr_tracks`) yet.
+    /// [`media_source`](Self::media_source), and for the track count
+    /// (`nr_tracks`) [`queue_position`](Self::queue_position)'s `total`;
+    /// both read the group coordinator.
     pub fn get_media_info(&self) -> Result<GetMediaInfoResponse, SdkError> {
         self.exec(av_transport::get_media_info().build())
     }

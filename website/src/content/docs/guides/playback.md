@@ -243,6 +243,18 @@ if let Some(next) = next.value().filter(|n| !n.is_empty()) {
 }
 ```
 
+`queue_position` is the current track's number and the track count. They
+count the queue while the group plays it; Spotify Connect reports track 1 of
+1, and nothing loaded 0 of 0. Like `media_source` it is the group
+coordinator's value:
+
+```rust
+let position = speaker.queue_position.fetch()?;
+if speaker.media_source.fetch()?.source() == Some(PlaybackSource::Queue) {
+    println!("Track {} of {}", position.track, position.total);
+}
+```
+
 Watch for track changes:
 
 ```rust

@@ -21,7 +21,8 @@ use sonos_api::SonosClient;
 use sonos_state::property::Property;
 use sonos_state::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState,
-    Position, RefreshFn, SleepTimer, SpeakerId, StateManager, StatusLight, TransportActions,
+    Position, QueuePosition, RefreshFn, SleepTimer, SpeakerId, StateManager, StatusLight,
+    TransportActions,
 };
 
 use crate::property::{Fetchable, PropertyHandle, SpeakerContext};
@@ -44,6 +45,7 @@ const FETCHES: &[(&str, Fetch)] = &[
     (CrossfadeMode::KEY, fetch_into_store::<CrossfadeMode>),
     (TransportActions::KEY, fetch_into_store::<TransportActions>),
     (MediaSource::KEY, fetch_into_store::<MediaSource>),
+    (QueuePosition::KEY, fetch_queue_position),
     (StatusLight::KEY, fetch_into_store::<StatusLight>),
     (ButtonLock::KEY, fetch_into_store::<ButtonLock>),
     (Alarms::KEY, fetch_into_store::<Alarms>),
@@ -60,6 +62,13 @@ const REFRESHED_ON_WATCH: &[&str] = &[
 
 fn fetch_into_store<P: Fetchable>(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
     PropertyHandle::<P>::new(context).fetch().map(drop)
+}
+
+/// Two SOAP calls, so not `Fetchable`.
+fn fetch_queue_position(context: Arc<SpeakerContext>) -> Result<(), SdkError> {
+    PropertyHandle::<QueuePosition>::new(context)
+        .fetch()
+        .map(drop)
 }
 
 fn fetch_for(key: &str) -> Option<Fetch> {
@@ -236,6 +245,7 @@ mod tests {
             CrossfadeMode::KEY,
             TransportActions::KEY,
             MediaSource::KEY,
+            QueuePosition::KEY,
         ] {
             assert!(fetch_for(key).is_some(), "{key}");
             assert!(!refreshes(key), "{key}: events carry it");

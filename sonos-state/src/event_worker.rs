@@ -22,7 +22,7 @@ use crate::iter::EventFanout;
 use crate::model::SpeakerId;
 use crate::property::{
     Alarms, ButtonLock, CrossfadeMode, CurrentTrack, MediaSource, PlayMode, PlaybackState,
-    Position, Property, Scope, SleepTimer, StatusLight, TransportActions,
+    Position, Property, QueuePosition, Scope, SleepTimer, StatusLight, TransportActions,
 };
 use crate::replication_filter::ReplicationFilter;
 use crate::state::{
@@ -603,6 +603,7 @@ const COORDINATOR_OWNED: &[&str] = &[
     TransportActions::KEY,
     SleepTimer::KEY,
     MediaSource::KEY,
+    QueuePosition::KEY,
 ];
 
 /// The `(speaker, property key)` pairs to fetch again after `speaker_id`
@@ -3326,6 +3327,20 @@ mod tests {
         assert_eq!(
             group.run(topology(false)),
             vec![(group.basement.clone(), MediaSource::KEY)]
+        );
+    }
+
+    /// So is the queue position: a speaker that left a group would otherwise
+    /// read its old group's track and count until a NOTIFY came.
+    #[test]
+    fn test_a_speaker_leaving_a_group_refetches_its_watched_queue_position() {
+        let group = Regrouping::new();
+        group.run(topology(true));
+        retain_direct_watch(&group.watched, &group.basement, QueuePosition::KEY);
+
+        assert_eq!(
+            group.run(topology(false)),
+            vec![(group.basement.clone(), QueuePosition::KEY)]
         );
     }
 

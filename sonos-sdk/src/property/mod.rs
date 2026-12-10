@@ -21,8 +21,8 @@ pub use handles::{
     GroupVolumeChangeableHandle, GroupVolumeHandle, HeightChannelLevelHandle, LoudnessHandle,
     MediaSourceHandle, MicEnabledHandle, MusicSurroundLevelHandle, MuteHandle, NextTrackHandle,
     NightModeHandle, OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle,
-    RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle, SpeechEnhancementHandle,
-    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
-    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TrebleHandle,
-    ValidPlayModesHandle, VolumeHandle,
+    QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SoftwareVersionHandle,
+    SpeechEnhancementHandle, StatusLightHandle, SubEnabledHandle, SubLevelHandle,
+    SurroundEnabledHandle, SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle,
+    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };

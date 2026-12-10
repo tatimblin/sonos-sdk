@@ -34,6 +34,7 @@ through a handle on `Speaker` or `Group`; `Topology` is system-scoped and read o
 | `ValidPlayModes` | `valid_play_modes` | AVTransport | `speaker.valid_play_modes` | **no** | yes |
 | `MediaSource` | `media_source` | AVTransport | `speaker.media_source` | yes (`GetMediaInfo`) | yes |
 | `NextTrack` | `next_track` | AVTransport | `speaker.next_track` | **no** | yes |
+| `QueuePosition` | `queue_position` | AVTransport | `speaker.queue_position` | yes (`GetPositionInfo` + `GetMediaInfo`) | yes |
 | `GroupMembership` | `group_membership` | ZoneGroupTopology | `speaker.group_membership` | yes (`GetZoneGroupState`) | yes |
 | `Battery` | `battery` | ZoneGroupTopology | `speaker.battery` | yes (`GetZoneGroupState`; `Ok(None)` without a battery) | yes |
 | `RoomName` | `room_name` | ZoneGroupTopology | `speaker.room_name` | yes (`GetZoneGroupState`) | yes |
