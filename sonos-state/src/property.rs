@@ -7,6 +7,7 @@
 //! - Can be watched for changes
 
 use serde::{Deserialize, Serialize};
+use sonos_api::services::content_directory::DidlObject;
 use sonos_api::Service;
 
 use crate::model::{channel_map_entries, GroupId, SatelliteRole, SpeakerId, SpeakerInfo};
@@ -2541,6 +2542,161 @@ impl Weekday {
     }
 }
 
+/// The household's Sonos favorites
+///
+/// Sonos keeps one favorites list per household (the `FV:2` container), and
+/// every speaker serves the same copy. ContentDirectory events never carry
+/// the list: each favorite added, changed or removed, on any speaker or in
+/// the Sonos app, bumps the household's `FavoritesUpdateID`, and `sonos-sdk`
+/// reads the list again with `Browse`. A new watch reads it too.
+///
+/// ```
+/// # use sonos_api::services::content_directory::DidlObject;
+/// # use sonos_state::{FavoriteKind, Favorites};
+/// let objects = DidlObject::parse_list(
+///     r#"<DIDL-Lite><item id="FV:2/1" parentID="FV:2"><dc:title>Morning Jazz</dc:title><r:type>instantPlay</r:type></item></DIDL-Lite>"#,
+/// )
+/// .unwrap();
+/// let favorites = Favorites::from_didl(&objects);
+/// let favorite = favorites.iter().next().unwrap();
+/// assert_eq!(favorite.title, "Morning Jazz");
+/// assert_eq!(favorite.kind, Some(FavoriteKind::InstantPlay));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Favorites {
+    /// In the order the Sonos app shows them
+    favorites: Vec<Favorite>,
+}
+
+impl Property for Favorites {
+    const KEY: &'static str = "favorites";
+}
+
+impl SonosProperty for Favorites {
+    const SCOPE: Scope = Scope::System;
+    const SERVICE: Service = Service::ContentDirectory;
+
+    fn to_change(&self) -> Option<crate::decoder::PropertyChange> {
+        Some(crate::decoder::PropertyChange::Favorites(self.clone()))
+    }
+}
+
+impl Favorites {
+    /// The ContentDirectory container that holds them, for `Browse`
+    pub const CONTAINER: &'static str = "FV:2";
+
+    /// A list of these favorites
+    pub fn new(favorites: Vec<Favorite>) -> Self {
+        Self { favorites }
+    }
+
+    /// The favorites among `objects`, the children `Browse` of `FV:2`
+    /// returns. Containers are skipped: every favorite is an item.
+    pub fn from_didl(objects: &[DidlObject]) -> Self {
+        let favorites = objects
+            .iter()
+            .filter(|object| !object.is_container)
+            .map(Favorite::from_didl)
+            .collect();
+        Self { favorites }
+    }
+
+    /// Each favorite, in the order the Sonos app shows them
+    pub fn iter(&self) -> impl Iterator<Item = &Favorite> {
+        self.favorites.iter()
+    }
+
+    /// How many favorites there are
+    pub fn len(&self) -> usize {
+        self.favorites.len()
+    }
+
+    /// Whether the household has no favorites
+    pub fn is_empty(&self) -> bool {
+        self.favorites.is_empty()
+    }
+}
+
+/// One Sonos favorite: a station, playlist, album, track or show saved in
+/// the Sonos app
+///
+/// `#[non_exhaustive]`: build one with [`Favorite::new`] and set the fields
+/// you need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Favorite {
+    /// The favorite's object id, e.g. `FV:2/12`
+    pub id: String,
+    /// Its name in the Sonos app (`dc:title`)
+    pub title: String,
+    /// The URI to play (`res`). `None` for a shortcut that opens the music
+    /// service rather than playing a fixed URI.
+    pub uri: Option<String>,
+    /// The DIDL-Lite metadata to play it with (`r:resMD`)
+    pub metadata: Option<String>,
+    /// Its artwork (`upnp:albumArtURI`). It may be a path relative to the
+    /// speaker's `http://<ip>:1400`.
+    pub album_art_uri: Option<String>,
+    /// What the Sonos app shows under the title, usually the music service
+    /// (`r:description`), e.g. `Sonos Radio`
+    pub description: Option<String>,
+    /// How the Sonos app opens it (`r:type`); `None` when the device does not
+    /// say
+    pub kind: Option<FavoriteKind>,
+}
+
+impl Favorite {
+    /// A favorite with this id and title, every other field empty
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            uri: None,
+            metadata: None,
+            album_art_uri: None,
+            description: None,
+            kind: None,
+        }
+    }
+
+    fn from_didl(object: &DidlObject) -> Self {
+        Self {
+            id: object.id.clone(),
+            title: object.title.clone().unwrap_or_default(),
+            uri: object.uri.clone(),
+            metadata: object.resource_metadata.clone(),
+            album_art_uri: object.album_art_uri.clone(),
+            description: object.description.clone(),
+            kind: object.item_type.as_deref().map(FavoriteKind::from_upnp),
+        }
+    }
+}
+
+/// How the Sonos app opens a favorite (`r:type`)
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FavoriteKind {
+    /// It plays at once (`instantPlay`): a station, track or playlist
+    InstantPlay,
+    /// It opens a view to browse (`shortcut`), such as a Sonos Radio
+    /// collection
+    Shortcut,
+    /// A value this crate does not recognise, kept as sent
+    Other(String),
+}
+
+impl FavoriteKind {
+    /// Parse `r:type`. Never fails: an unrecognised value is
+    /// [`FavoriteKind::Other`].
+    pub fn from_upnp(value: &str) -> Self {
+        match value.trim() {
+            "instantPlay" => Self::InstantPlay,
+            "shortcut" => Self::Shortcut,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
 // ============================================================================
 // Topology
 // ============================================================================
@@ -3201,6 +3357,46 @@ mod tests {
         assert_eq!(Alarms::KEY, "alarms");
         assert_eq!(<Alarms as SonosProperty>::SCOPE, Scope::System);
         assert_eq!(<Alarms as SonosProperty>::SERVICE, Service::AlarmClock);
+    }
+
+    #[test]
+    fn favorites_read_browse_fv2() {
+        // Basement Playbar, Browse FV:2, 2026-12-09, plus a made-up instantPlay
+        // favorite (this household has none) and a container to skip.
+        let objects = DidlObject::parse_list(
+            r#"<DIDL-Lite><item id="FV:2/1" parentID="FV:2" restricted="false"><dc:title>Discover Sonos Radio</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>0</r:ordinal><res></res><r:type>shortcut</r:type><r:description>Sonos Radio</r:description><r:resMD>&lt;DIDL-Lite/&gt;</r:resMD></item><container id="FV:2/9" parentID="FV:2"/><item id="FV:2/7" parentID="FV:2"><dc:title>Jazz 24</dc:title><res protocolInfo="x-sonosapi-stream:*:*:*">x-sonosapi-stream:s24940?sid=254</res><upnp:albumArtURI>https://example.com/jazz.png</upnp:albumArtURI><r:type>instantPlay</r:type></item></DIDL-Lite>"#,
+        )
+        .unwrap();
+
+        let favorites = Favorites::from_didl(&objects);
+
+        let mut radio = Favorite::new("FV:2/1", "Discover Sonos Radio");
+        radio.metadata = Some("<DIDL-Lite/>".into());
+        radio.description = Some("Sonos Radio".into());
+        radio.kind = Some(FavoriteKind::Shortcut);
+        let mut jazz = Favorite::new("FV:2/7", "Jazz 24");
+        jazz.uri = Some("x-sonosapi-stream:s24940?sid=254".into());
+        jazz.album_art_uri = Some("https://example.com/jazz.png".into());
+        jazz.kind = Some(FavoriteKind::InstantPlay);
+        assert_eq!(favorites, Favorites::new(vec![radio, jazz]));
+    }
+
+    #[test]
+    fn favorite_kind_keeps_an_unknown_type() {
+        assert_eq!(
+            FavoriteKind::from_upnp("podcast"),
+            FavoriteKind::Other("podcast".into())
+        );
+    }
+
+    #[test]
+    fn favorites_are_household_wide() {
+        assert_eq!(Favorites::KEY, "favorites");
+        assert_eq!(<Favorites as SonosProperty>::SCOPE, Scope::System);
+        assert_eq!(
+            <Favorites as SonosProperty>::SERVICE,
+            Service::ContentDirectory
+        );
     }
 
     #[test]

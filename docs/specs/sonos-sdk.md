@@ -48,7 +48,8 @@ and owns the coordination behind it.
   never surfaced here.
 - **Persistence beyond a discovery cache.** The only thing written to disk is the device list
   (§4.6); property values live for the life of the `SonosSystem`.
-- **Content browsing.** There is no ContentDirectory or music-service support.
+- **Content browsing.** The household's Sonos favorites are readable (`favorites()`), but
+  there is no music-library or music-service browsing or search.
 
 ### 1.4 Success Criteria
 
@@ -191,8 +192,9 @@ It derives nothing — it is not `Clone`, not `Debug`, not `Default`. `new()` re
 **Household values**: a value that belongs to the whole household rather than a speaker is
 reached through a method on the system, not a field, because the system's speaker set can
 change. `alarms()` returns `Option<AlarmsHandle>`, a `PropertyHandle<Alarms>` built on the
-speaker with the lowest id (`None` with no speakers). Every speaker serves the same household
-copy, and sonos-state stores it once (`Scope::System`), so `get()` is the same whichever speaker
+speaker with the lowest id (`None` with no speakers); `favorites()` returns
+`Option<FavoritesHandle>` on the same speaker (the private `household_context()`). Every
+speaker serves the same household copy, and sonos-state stores it once (`Scope::System`), so `get()` is the same whichever speaker
 the handle picked; picking the same one each call keeps repeated `watch()`es on one
 subscription. Read-only for now.
 
@@ -1043,9 +1045,9 @@ the last manual `fetch()`. They carry only a counter for the sleep timer, never 
 speaker and the property key (its `REFRESH_TRIGGERS` table says which decoded changes, or which
 service's events, or which moved counter, make which property stale; `Position` is stale after a
 `CurrentTrack` or `PlaybackState` change, `SleepTimer` after a new non-zero
-`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves), and asks for every watched coordinator-owned property when a speaker
+`SleepTimerGeneration`, `StatusLight` and `ButtonLock` after any DeviceProperties event, `Alarms` after AlarmClock's `AlarmListVersion` counter moves, `Favorites` after ContentDirectory's `FavoritesUpdateID` counter moves), and asks for every watched coordinator-owned property when a speaker
 becomes or stops being a coordinator, because it drops its copy of them (sonos-state spec, 3.2).
-`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock` and `Alarms` (`REFRESHED_ON_WATCH`,
+`watch()` also asks for a refresh of `Position`, `SleepTimer`, `StatusLight`, `ButtonLock`, `Alarms` and `Favorites` (`REFRESHED_ON_WATCH`,
 `refresh::refreshes`), because events never carry their value and the event that last moved it
 may have arrived before anyone watched.
 `refresh::install()` (called from `assemble()`) supplies that hook: it queues the
@@ -1173,6 +1175,7 @@ With `is_success()` and `is_partial()`. Returned by `Group::dissolve()` and
 | `MicEnabled` | Whether the microphone is on (read-only, event-only) |
 | `OpticalConnected`, `IrRepeater` | A home-theater speaker's optical input and IR repeater mode (HTControl) |
 | `Alarms`, `Alarm`, `Recurrence`, `Weekday` | The household's alarms (`SonosSystem::alarms()`): time, days, room, what plays |
+| `Favorites`, `Favorite`, `FavoriteKind` | The household's Sonos favorites (`SonosSystem::favorites()`): title, what plays, artwork, service. `PropertyHandle<Favorites>::fetch` pages `Browse` of `FV:2`, so it is not `Fetchable` |
 | `SpeakerId`, `GroupId` | Identity newtypes (defined in `sonos-api`, re-exported through `sonos-state`) |
 | `ChangeEvent`, `ChangeIterator`, `ChangeSource`, `PropertyChange` | The `system.iter()` stream and its payload |
 | `WriteOutcome`, `WriteStamp` | The write-ordering vocabulary |
@@ -1780,7 +1783,7 @@ manifest.
 | Rediscovery is rate-limited to once per 30 s per system | A speaker that appears twice within the window stays invisible | Wait out the cooldown | Make the cooldown configurable |
 | `Group::set_volume` takes `u16`, `Speaker::set_volume` takes `u8` | Surprising asymmetry | None needed | It mirrors the UPnP argument types; changing it would hide that |
 | Multi-subnet households are not supported for events | Speakers on a subnet the callback URL cannot reach fall back to polling | Polling still delivers state, less promptly | Per-subscription callback URLs; see [sonos-events.md](sonos-events.md) §14.1 |
-| No content browsing | Cannot list or search a music library | Use `sonos-api` directly | ContentDirectory support |
+| No content browsing | Cannot list or search a music library, or read the queue or Sonos playlists | Use `sonos-api`'s `content_directory::browse_children` directly | Playlists and queue on the same `Browse` path |
 
 ### 14.2 Technical Debt
 
@@ -1801,7 +1804,7 @@ manifest.
 | Explicit `refresh()` on `SonosSystem` | P1 | Adding a speaker mid-session currently depends on a lookup miss | — |
 | Concurrent topology prefetch | P2 | Bounds the worst case in §14.2 | — |
 | Async variant | P2 | Lets the SDK be used from an async application without `spawn_blocking` | An async transport in `sonos-api` |
-| ContentDirectory support | P2 | Library browsing and search | New `sonos-api` service |
+| Playlists and queue | P2 | The other ContentDirectory lists | `browse_children` and `DidlObject`, already in `sonos-api` |
 
 ### 15.2 Open Questions
 

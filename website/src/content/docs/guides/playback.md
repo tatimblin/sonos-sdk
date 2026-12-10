@@ -287,3 +287,27 @@ while the speaker is playing.
 let position = speaker.position.watch()?;
 // position.value() updates on track changes, play, pause and stop.
 ```
+
+## Sonos favorites
+
+Favorites belong to the household, not to one speaker, so they are on the system:
+
+```rust
+let favorites = system.favorites().expect("a speaker").fetch()?;
+for favorite in favorites.iter() {
+    println!(
+        "{} ({}) {:?}",
+        favorite.title,
+        favorite.description.as_deref().unwrap_or(""), // usually the music service
+        favorite.kind, // InstantPlay, Shortcut, or None when the device does not say
+    );
+}
+```
+
+A favorite that plays directly carries its `uri` and `metadata`, which
+`set_av_transport_uri(uri, metadata)` accepts. A shortcut (such as a Sonos Radio
+collection) opens a view in the Sonos app instead, and has no `uri`.
+
+`watch()` on `system.favorites()` reads the list when it starts and again each
+time a favorite is added, changed or removed, on any speaker or in the Sonos
+app: events say only that the list changed. The list is read-only from the SDK.

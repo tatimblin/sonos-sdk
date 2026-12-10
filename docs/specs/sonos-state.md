@@ -302,7 +302,7 @@ properties are excluded from that redirect because they already live in `group_p
 `resolve_write_target()` (`:462`) applies the identical rule to writes, so a write lands where
 the matching read looks.
 
-**System scope**: a `Scope::System` property (`Alarms`) is household-wide, so the store keeps one
+**System scope**: a `Scope::System` property (`Alarms`, `Favorites`) is household-wide, so the store keeps one
 copy in `system_props`, a single `PropertyBag`. `get_resolved()` and `set()` route it there
 whatever the speaker id: written through one speaker, it reads the same through every other.
 Watches and change events stay keyed on `(speaker, key)`: the SDK watches a system property
@@ -529,6 +529,9 @@ handle_event                       src/event_worker.rs:118
    `AlarmListVersion`, which step 9 reads to refetch `Alarms`. `HTControl` goes to
    `decode_ht_control`: every NOTIFY carries both `TOSLinkConnected` and `IRRepeaterState`,
    and the store's dedup keeps a repeat from emitting; a poll carries only the IR repeater.
+   `ContentDirectory` decodes to an empty vec too: no list is evented, and step 9 reads
+   `FavoritesUpdateID` to read `Favorites` again. `Favorites::from_didl` builds the list
+   from sonos-api's `DidlObject`s, which is how the queue and playlists can be built too.
    `ZoneGroupTopology`
    never reaches this step: the worker diverts it to 3.2 first. `EventData` is
    `#[non_exhaustive]`, so a wildcard arm decodes any other variant (a service added to
@@ -556,7 +559,9 @@ handle_event                       src/event_worker.rs:118
    `ButtonLock` fire on every DeviceProperties event); or `Counter`, a change counter the event data carries
    (`SleepTimerGeneration`; for `Alarms`, the number after the last `:` of AlarmClock's
    `AlarmListVersion`, `<speaker that made the last edit>:<counter>`, which every edit of the
-   household's alarms moves, whichever speaker made it). Every `Counter` row records the event's value in the store
+   household's alarms moves, whichever speaker made it; for `Favorites`, the number after the
+   last `,` of ContentDirectory's `FavoritesUpdateID`, `<speaker that made the last
+   edit>,<counter>`, likewise household-wide). Every `Counter` row records the event's value in the store
    (`StateStore::record_counter`), watched or not, and fires only when the value moved and is
    not `0`. A coordinator sends the same generation twice within about 250 ms, and polling
    repeats it every poll, so comparing with the stored value is what keeps a repeat from
@@ -1763,7 +1768,7 @@ should depend on `sonos-sdk`.
 | `Property` / `SonosProperty` and the built-in types | Internal, re-exported by `sonos-sdk` | Adding a property is additive |
 | `CurrentTrack`, `Position` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` since 0.15, so a new field is not breaking. Other crates cannot use a struct literal (not even `..CurrentTrack::new()`): chain setters (`CurrentTrack::new().with_title(..).with_artist(..)`; one `with_*` per field, each `impl Into<String>`) or assign fields, and use `Position::new(position_ms, duration_ms)` |
 | `RawVariable` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `RawVariable::new(service, variable, value)`, plus `.with_channel(..)` for a channel |
-| `Scope` | Internal | `#[non_exhaustive]` since 0.15; `System` (household-wide, for `Alarms`) was added that way. A downstream `match` needs a wildcard arm |
+| `Scope` | Internal | `#[non_exhaustive]` since 0.15; `System` (household-wide, for `Alarms` and `Favorites`) was added that way. A downstream `match` needs a wildcard arm |
 | `Balance` | Internal, re-exported by `sonos-sdk` | Two public `u8` fields, `left` and `right`; `Balance::new` clamps each to 100 |
 | `Battery`, `ChargingState` | Internal, re-exported by `sonos-sdk` | `#[non_exhaustive]` from the start (0.15). Build with `Battery::new(level, charging, temperature_c)` or `Battery::from_more_info`; a `match` on `ChargingState` needs a wildcard arm |
 | `TopologyChanges` | Internal | `#[non_exhaustive]` since 0.15: each newly exposed topology attribute adds a field. Only `decode_topology_event` builds one outside this crate |

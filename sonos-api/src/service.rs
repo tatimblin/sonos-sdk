@@ -33,6 +33,7 @@
 ///         Service::DeviceProperties => "DeviceProperties",
 ///         Service::AlarmClock => "AlarmClock",
 ///         Service::HTControl => "HTControl",
+///         Service::ContentDirectory => "ContentDirectory",
 ///     }
 /// }
 /// ```
@@ -65,6 +66,11 @@ pub enum Service {
     /// (optical input, IR repeater). Only home-theater speakers (soundbars,
     /// Amp) serve it; others refuse its SUBSCRIBE with 503
     HTControl,
+
+    /// ContentDirectory service - The speaker's media server: the queue,
+    /// Sonos favorites and Sonos playlists, read with `Browse`. Satellites do
+    /// not serve it
+    ContentDirectory,
 }
 
 /// Contains the endpoint and service URI information for a UPnP service
@@ -106,6 +112,7 @@ impl Service {
             Service::DeviceProperties => "DeviceProperties",
             Service::AlarmClock => "AlarmClock",
             Service::HTControl => "HTControl",
+            Service::ContentDirectory => "ContentDirectory",
         }
     }
 
@@ -155,6 +162,11 @@ impl Service {
                 service_uri: "urn:schemas-upnp-org:service:HTControl:1",
                 event_endpoint: "HTControl/Event",
             },
+            Service::ContentDirectory => ServiceInfo {
+                endpoint: "MediaServer/ContentDirectory/Control",
+                service_uri: "urn:schemas-upnp-org:service:ContentDirectory:1",
+                event_endpoint: "MediaServer/ContentDirectory/Event",
+            },
         }
     }
 
@@ -173,6 +185,7 @@ impl Service {
             Service::DeviceProperties => ServiceScope::PerSpeaker,
             Service::AlarmClock => ServiceScope::PerNetwork,
             Service::HTControl => ServiceScope::PerSpeaker,
+            Service::ContentDirectory => ServiceScope::PerNetwork,
         }
     }
 }
@@ -197,5 +210,6 @@ mod scope_tests {
         assert_eq!(Service::DeviceProperties.scope(), ServiceScope::PerSpeaker);
         assert_eq!(Service::AlarmClock.scope(), ServiceScope::PerNetwork);
         assert_eq!(Service::HTControl.scope(), ServiceScope::PerSpeaker);
+        assert_eq!(Service::ContentDirectory.scope(), ServiceScope::PerNetwork);
     }
 }

@@ -22,6 +22,7 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 | DeviceProperties | Partial [5] | Done | Partial [6] | Partial [7] | Partial [7] | Partial [7] | Partial [7] |
 | AlarmClock | Partial [8] | Done | Done [9] | Done [10] | Done [11] | Done | None [12] |
 | HTControl | Partial [13] | Done | Partial [14] | Done | Done [15] | Partial [14] | None [16] |
+| ContentDirectory | Partial [17] | Done | Partial [18] | Partial [19] | Partial [20] | Done | None [21] |
 
 **Footnotes:**
 
@@ -41,6 +42,11 @@ Tracks each Sonos UPnP service across the 4-layer SDK architecture (6 checkpoint
 14. Polls `GetIRRepeaterState`. No action returns `TOSLinkConnected`, so `OpticalConnected` has no fetch and polls as `None`
 15. `optical_connected` (`TOSLinkConnected`, get and watch) and `ir_repeater` (`IRRepeaterState`, get, fetch, watch) on Speaker, as `Option`s: `None` unless the model is a soundbar or the Amp (`serves_ht_control` in `sonos-sdk/src/speaker.rs`), so no speaker is subscribed to a service it refuses. `LEDFeedbackState` (not evented: a change sends no NOTIFY) and `RemoteConfigured` (not evented) are not modelled
 16. Read-only: no `SetIRRepeaterState` or LED-feedback setter yet
+17. `Service::ContentDirectory` (per-network), `ContentDirectoryEvent`/`ContentDirectoryState` (`SystemUpdateID`, `ContainerUpdateIDs`, `FavoritesUpdateID`, `SavedQueuesUpdateID`) and two operations, `Browse` and `GetSystemUpdateID`. `browse_children(client, ip, object_id)` pages `Browse` 100 at a time until `TotalMatches`, and `DidlObject::parse_list` reads the DIDL-Lite of any container (queue, favorites, playlists). `CreateObject`, `DestroyObject`, `UpdateObject` and the music-library actions are not added. Satellites do not serve ContentDirectory
+18. Polls `GetSystemUpdateID`. No action returns `FavoritesUpdateID` or the other household versions, so under polling a watched `Favorites` is read when the watch starts and not again
+19. `Favorites` (system-scoped, like `Alarms`): events never carry the list; a moved `FavoritesUpdateID` counter reads it again with `Browse` of `FV:2` (`Trigger::Counter`). The queue (`Q:0`) and Sonos playlists (`SQ:`) are not modelled yet; the other variables reach consumers only as diagnostics
+20. `SonosSystem::favorites()`, a handle on the speaker with the lowest id, like `alarms()`
+21. Read-only: no adding, renaming or removing favorites
 
 ### Unstarted Services
 
@@ -50,7 +56,6 @@ These services are known from Sonos device descriptions but have no implementati
 |---|---|---|---|---|---|---|---|
 | AudioIn | None | None | None | None | None | — | — |
 | ConnectionManager | None | None | None | None | None | — | — |
-| ContentDirectory | None | None | None | None | None | — | — |
 | MusicServices | None | None | None | None | None | — | — |
 | Queue | None | None | None | None | None | — | — |
 | SystemProperties | None | None | None | None | None | — | — |
@@ -126,7 +131,9 @@ Adding entirely new services end-to-end using the [4-layer pattern](adding-servi
 - [x] DeviceProperties properties: microphone (`mic_enabled`, read-only, event-only)
 - [x] Bonded sets: `bonded_set` (stereo pair, home theater; read-only). Read from ZoneGroupTopology, which carries the same `HTSatChanMapSet`/`ChannelMapSet` as DeviceProperties for every member at once
 - [ ] Queue — high user value for playlist management
-- [ ] ContentDirectory — browse media libraries
+- [x] ContentDirectory plumbing: `Browse` (paged) and a DIDL-Lite reader shared by every container, plus household Sonos favorites on `SonosSystem::favorites()` (read-only)
+- [ ] ContentDirectory: Sonos playlists (`SQ:`, `SavedQueuesUpdateID`) and the queue (`Q:0`), on the same `browse_children` and `DidlObject`
+- [ ] ContentDirectory: music-library browsing and search
 - [x] AlarmClock: household alarm list on `SonosSystem::alarms()` (read-only)
 - [ ] AlarmClock writes: create, change and delete alarms
 - [x] HTControl: `optical_connected` and `ir_repeater` on home-theater speakers (read-only)

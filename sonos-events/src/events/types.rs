@@ -12,6 +12,7 @@ use crate::registration::RegistrationId;
 // The sonos-api state types EventData wraps
 pub(crate) use sonos_api::services::alarm_clock::state::AlarmClockState;
 pub(crate) use sonos_api::services::av_transport::state::AVTransportState;
+pub(crate) use sonos_api::services::content_directory::state::ContentDirectoryState;
 pub(crate) use sonos_api::services::device_properties::state::DevicePropertiesState;
 pub(crate) use sonos_api::services::group_management::state::GroupManagementState;
 pub(crate) use sonos_api::services::group_rendering_control::state::GroupRenderingControlState;
@@ -138,6 +139,7 @@ pub enum EventSource {
 ///         EventData::DeviceProperties(_) => "DeviceProperties",
 ///         EventData::AlarmClock(_) => "AlarmClock",
 ///         EventData::HTControl(_) => "HTControl",
+///         EventData::ContentDirectory(_) => "ContentDirectory",
 ///     }
 /// }
 /// ```
@@ -167,4 +169,8 @@ pub enum EventData {
 
     /// HTControl service state (home-theater speakers only)
     HTControl(HTControlState),
+
+    /// ContentDirectory service state (version numbers of the queue,
+    /// favorites and playlists; never the lists)
+    ContentDirectory(ContentDirectoryState),
 }

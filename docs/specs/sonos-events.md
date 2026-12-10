@@ -372,6 +372,7 @@ pub enum EventData {
     DeviceProperties(DevicePropertiesState),
     AlarmClock(AlarmClockState),
     HTControl(HTControlState),
+    ContentDirectory(ContentDirectoryState),
 }
 ```
 
@@ -1204,6 +1205,11 @@ the evented `AlarmListVersion`. sonos-state fetches the list itself when that ve
 so it polls as `None`. Only home-theater speakers serve HTControl; on any other speaker both
 SUBSCRIBE (503) and the poll (HTTP 500) fail and keep retrying, which is why sonos-sdk gives
 such a speaker no HTControl handle to watch.
+
+`ContentDirectory` polls with one `GetSystemUpdateID` request. No action returns
+`FavoritesUpdateID`, `SavedQueuesUpdateID` or `ContainerUpdateIDs`, so they poll as `None`.
+A watched favorites list is therefore read again only on NOTIFYs; under polling it keeps the
+value its watch started with.
 
 One `match` rather than a trait object per service because the service set is the
 `Service` enum. It is `#[non_exhaustive]`, so a missing arm is not a compile error: it falls

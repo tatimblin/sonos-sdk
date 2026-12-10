@@ -1015,6 +1015,32 @@ impl PropertyHandle<QueuePosition> {
     }
 }
 
+impl PropertyHandle<Favorites> {
+    /// Fetch the household's favorites + update cache (sync)
+    ///
+    /// `Browse` of `FV:2`, 100 favorites per request until it has them all,
+    /// so not [`Fetchable`].
+    #[must_use = "returns the fetched value from the device"]
+    pub fn fetch(&self) -> Result<Favorites, SdkError> {
+        let ip = self.context.current_ip().to_string();
+        // Stamped before the requests — see `Fetchable::fetch`.
+        let observed_at = Instant::now();
+        let children = content_directory::browse_children(
+            &self.context.api_client,
+            &ip,
+            Favorites::CONTAINER,
+        )?;
+        let value = Favorites::from_didl(&children.objects);
+
+        self.context.state_manager.set_property_stamped(
+            &self.context.speaker_id,
+            value.clone(),
+            WriteStamp::observed_at(ChangeSource::Fetch, observed_at),
+        );
+        Ok(value)
+    }
+}
+
 /// The `(channel, volume)` writes for `value`, higher target first.
 ///
 /// Every [`Balance::from_position`] value has one side at 100. Writing that
@@ -1046,6 +1072,7 @@ use sonos_api::services::{
         GetRemainingSleepTimerDurationResponse, GetTransportInfoOperation,
         GetTransportInfoResponse, GetTransportSettingsOperation, GetTransportSettingsResponse,
     },
+    content_directory,
     device_properties::{
         self, GetButtonLockStateOperation, GetButtonLockStateResponse, GetLEDStateOperation,
         GetLEDStateResponse, SetButtonLockStateOperation, SetLEDStateOperation,
@@ -1068,11 +1095,12 @@ use sonos_api::services::{
 };
 use sonos_state::{
     Alarms, AudioDelay, Balance, Bass, Battery, BondedSet, ButtonLock, CrossfadeMode, CurrentTrack,
-    GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable, HeightChannelLevel,
-    IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
-    OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position, QueuePosition, RoomName,
-    SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight, SubEnabled, SubLevel,
-    SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble, ValidPlayModes, Volume,
+    Favorites, GroupId, GroupMembership, GroupMute, GroupVolume, GroupVolumeChangeable,
+    HeightChannelLevel, IrRepeater, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute,
+    NextTrack, NightMode, OpticalConnected, OutputFixed, PlayMode, PlaybackState, Position,
+    QueuePosition, RoomName, SleepTimer, SoftwareVersion, SpeechEnhancement, StatusLight,
+    SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode, TransportActions, Treble,
+    ValidPlayModes, Volume,
 };
 
 // ============================================================================
@@ -1769,6 +1797,10 @@ pub type QueuePositionHandle = PropertyHandle<QueuePosition>;
 
 /// Handle for the household's alarms, from [`crate::SonosSystem::alarms`]
 pub type AlarmsHandle = PropertyHandle<Alarms>;
+
+/// Handle for the household's Sonos favorites, from
+/// [`crate::SonosSystem::favorites`]
+pub type FavoritesHandle = PropertyHandle<Favorites>;
 
 /// Handle for whether the bonded sub plays
 pub type SubEnabledHandle = PropertyHandle<SubEnabled>;

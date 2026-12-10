@@ -35,6 +35,7 @@ Sonos devices expose multiple UPnP services, each handling a specific domain:
 | [`device_properties`](device_properties/) | Per-speaker device settings | GetZoneAttributes, Get/SetLEDState, Get/SetButtonLockState | Room name, bonding, battery text, microphone |
 | [`alarm_clock`](alarm_clock/) | Household alarms and clock | ListAlarms | Alarm-list version (the list itself is not evented) |
 | [`ht_control`](ht_control/) | Home-theater TV input and IR remote (soundbars, Amp) | GetIRRepeaterState | Optical cable connected, IR repeater mode |
+| [`content_directory`](content_directory/) | Queue, Sonos favorites and Sonos playlists | Browse, GetSystemUpdateID | Versions of the favorites, playlists and changed containers (the lists themselves are not evented) |
 
 ### Service Mapping
 
@@ -50,13 +51,15 @@ pub enum Service {
     DeviceProperties,      // urn:schemas-upnp-org:service:DeviceProperties:1
     AlarmClock,            // urn:schemas-upnp-org:service:AlarmClock:1
     HTControl,             // urn:schemas-upnp-org:service:HTControl:1
+    ContentDirectory,      // urn:schemas-upnp-org:service:ContentDirectory:1
 }
 ```
 
 `Service::info()` returns the control endpoint, service URI and event endpoint.
 `Service::scope()` returns a `ServiceScope` — `PerSpeaker`, `PerNetwork` or `PerCoordinator` —
 which tells subscribers how many subscriptions the service warrants. `RenderingControl`,
-`DeviceProperties` and `HTControl` are per-speaker, `ZoneGroupTopology` and `AlarmClock` are per-network,
+`DeviceProperties` and `HTControl` are per-speaker, `ZoneGroupTopology`, `AlarmClock` and
+`ContentDirectory` are per-network,
 and the remaining three are per-coordinator.
 
 ## Directory Structure
