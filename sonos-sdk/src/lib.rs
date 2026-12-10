@@ -57,8 +57,8 @@
 //! - `output_fixed` - Whether the line-out is fixed (volume changes ignored)
 //! - `sub_enabled`, `sub_level`, `surround_enabled`, `surround_level`,
 //!   `music_surround_level`, `surround_mode`, `night_mode`,
-//!   `speech_enhancement`, `audio_delay`, `height_channel_level` - Home
-//!   theater settings
+//!   `speech_enhancement` (level 0-4), `speech_enhance_enabled`,
+//!   `audio_delay`, `height_channel_level` - Home theater settings
 //! - `position` - Current track position
 //! - `current_track` - Track metadata
 //! - `play_mode` - Repeat / shuffle mode
@@ -164,10 +164,10 @@ pub use sonos_state::{
     LineInLevel, Loudness, MediaSource, MicEnabled, MusicSurroundLevel, Mute, NextTrack, NightMode,
     OpticalConnected, OutputFixed, PlaybackSource, PlaybackState, Playlist, Playlists,
     PropertyChange, Queue, QueueItem, QueuePosition, RawVariable, Recurrence, RoomName,
-    SatelliteRole, SleepTimer, SnoozeRunning, SoftwareVersion, SpeakerId, SpeechEnhancement,
-    StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel, SurroundMode,
-    TransportActions, TransportStatus, Treble, ValidPlayModes, Volume, Weekday, WriteOutcome,
-    WriteStamp,
+    SatelliteRole, SleepTimer, SnoozeRunning, SoftwareVersion, SpeakerId, SpeechEnhanceEnabled,
+    SpeechEnhancement, StatusLight, SubEnabled, SubLevel, SurroundEnabled, SurroundLevel,
+    SurroundMode, TransportActions, TransportStatus, Treble, ValidPlayModes, Volume, Weekday,
+    WriteOutcome, WriteStamp,
 };
 
 /// The property trait, re-exported so downstream crates can write code that is

@@ -382,7 +382,7 @@ associated request and response types. 65 operations implement it across ten of 
 handling the macros cannot express — `AddURIToQueueOperation`
 (`src/services/av_transport/operations.rs:460`), `GetMuteOperation`
 (`src/services/rendering_control/operations.rs:130`), `GetLoudnessOperation` (`:332`),
-`GetOutputFixedOperation` (`:421`), `GetEQOperation` (`:536`), `SetEQOperation` (`:583`),
+`GetOutputFixedOperation` (`:421`), `GetEQOperation` (`:543`), `SetEQOperation` (`:590`),
 `GetGroupMuteOperation` (`src/services/group_rendering_control/operations.rs:129`),
 `AddMemberOperation` (`src/services/group_management/operations.rs:50`), and
 `GetLEDStateOperation` (`src/services/device_properties/operations.rs:64`) and

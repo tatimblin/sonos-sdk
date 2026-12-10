@@ -82,10 +82,10 @@ use crate::property::{
     MusicSurroundLevelHandle, MuteHandle, NextTrackHandle, NightModeHandle, OpticalConnectedHandle,
     OutputFixedHandle, PlayModeHandle, PlaybackStateHandle, PositionHandle, PropertyHandle,
     QueueHandle, QueuePositionHandle, RoomNameHandle, SleepTimerHandle, SnoozeRunningHandle,
-    SoftwareVersionHandle, SpeakerContext, SpeechEnhancementHandle, StatusLightHandle,
-    SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle, SurroundLevelHandle,
-    SurroundModeHandle, TransportActionsHandle, TransportStatusHandle, TrebleHandle,
-    ValidPlayModesHandle, VolumeHandle,
+    SoftwareVersionHandle, SpeakerContext, SpeechEnhanceEnabledHandle, SpeechEnhancementHandle,
+    StatusLightHandle, SubEnabledHandle, SubLevelHandle, SurroundEnabledHandle,
+    SurroundLevelHandle, SurroundModeHandle, TransportActionsHandle, TransportStatusHandle,
+    TrebleHandle, ValidPlayModesHandle, VolumeHandle,
 };
 
 /// Speaker handle with property access
@@ -199,8 +199,12 @@ pub struct Speaker {
     pub surround_mode: SurroundModeHandle,
     /// Night mode (quieter loud passages, louder quiet ones)
     pub night_mode: NightModeHandle,
-    /// Speech enhancement (clearer dialogue)
+    /// Speech enhancement level (clearer dialogue): 0 off, 1 on, up to 4 on
+    /// newer soundbars
     pub speech_enhancement: SpeechEnhancementHandle,
+    /// The separate speech enhancement switch newer soundbars report beside
+    /// the level (read-only; always off on older soundbars)
+    pub speech_enhance_enabled: SpeechEnhanceEnabledHandle,
     /// Audio delay for lip sync (0 to 5)
     pub audio_delay: AudioDelayHandle,
     /// Height (Atmos) channel level (-10 to +10)
@@ -377,6 +381,7 @@ impl Speaker {
             surround_mode: PropertyHandle::new(Arc::clone(&context)),
             night_mode: PropertyHandle::new(Arc::clone(&context)),
             speech_enhancement: PropertyHandle::new(Arc::clone(&context)),
+            speech_enhance_enabled: PropertyHandle::new(Arc::clone(&context)),
             audio_delay: PropertyHandle::new(Arc::clone(&context)),
             height_channel_level: PropertyHandle::new(Arc::clone(&context)),
             // AVTransport properties

@@ -109,7 +109,7 @@ watchable like the EQ settings above:
 | `music_surround_level` | `MusicSurroundLevel(i8)` | -15 to +15, while playing music |
 | `surround_mode` | `SurroundMode` | `Ambient` or `Full`, for music |
 | `night_mode` | `NightMode(bool)` | on / off |
-| `speech_enhancement` | `SpeechEnhancement(bool)` | on / off |
+| `speech_enhancement` | `SpeechEnhancement(u8)` | 0 (off) to 4; see below |
 | `audio_delay` | `AudioDelay(u8)` | 0 to 5 (lip sync) |
 | `height_channel_level` | `HeightChannelLevel(i8)` | -10 to +10, the height (Atmos) speakers |
 
@@ -126,6 +126,19 @@ A soundbar answers for every setting, sub settings included, even when no sub
 is bonded. Check `speaker.satellites()` before offering a sub or surround
 setting. Out-of-range values are rejected with `SdkError::ValidationFailed`
 before anything is sent.
+
+`speech_enhancement` is a level. Most soundbars use only 0 (off) and 1 (on),
+so read it with `is_on()` unless you show levels. Newer soundbars, such as the
+Arc Ultra, report 1 to 4 for low to max, and beside it a separate switch,
+`speech_enhance_enabled`, which is read-only here: older soundbars always
+report it off and refuse to change it.
+
+```rust
+use sonos_sdk::SpeechEnhancement;
+
+basement.speech_enhancement.set(SpeechEnhancement::new(1))?;
+println!("speech on: {}", basement.speech_enhancement.fetch()?.is_on());
+```
 
 `height_channel_level` matters on an Arc or Era 300, but every player answers
 `fetch()` for it, usually with 0, and only home theater players (soundbars and

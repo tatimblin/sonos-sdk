@@ -116,6 +116,7 @@ pub struct HomeTheaterState {
     pub surround_mode: Option<String>,
     pub night_mode: Option<String>,
     pub dialog_level: Option<String>,
+    pub speech_enhance_enabled: Option<String>,
     pub audio_delay: Option<String>,
     pub height_channel_level: Option<String>,
 }

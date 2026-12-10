@@ -107,6 +107,7 @@ Services that are started but have gaps across layers.
 - [x] RenderingControl: `balance` from the `LF`/`RF` channel volumes (evented and polled; the dead `<Balance>` field is gone)
 - [x] RenderingControl: `output_fixed` from `OutputFixed` (evented; fetched and polled with the new `GetOutputFixed`). Read-only: the SDK has no `SetOutputFixed`
 - [x] RenderingControl: `height_channel_level` from `HeightChannelLevel` (-10 to +10; evented by home theater players; fetched and set with `GetEQ`/`SetEQ` like the other home theater settings, and not polled)
+- [x] RenderingControl: `speech_enhancement` is the `DialogLevel` level, 0 (off) to 4, instead of a bool. Events used to read levels 2 to 4 as off. `speech_enhance_enabled` (read-only) is the separate `SpeechEnhanceEnabled` switch that newer soundbars report; the Playbar and Amp always say 0 and refuse to set it (UPnP 501). No soundbar here reports levels, so the meaning of each newer-bar value is unverified
 - [x] AVTransport events: `transport_actions` from `CurrentTransportActions` (evented; polled with `GetCurrentTransportActions`)
 - [x] AVTransport events: `transport_status` from `TransportStatus` (evented; fetched and polled with `GetTransportInfo`'s `CurrentTransportStatus`, the call that gives `playback_state`): `OK`, or `ERROR_OCCURRED` after a failed playback
 - [x] AVTransport events: `valid_play_modes` from `CurrentValidPlayModes` (event-only: no action returns it). While watched and delivered by NOTIFY, `set_play_mode` refuses a mode it leaves out instead of the Spotify Connect silent no-op

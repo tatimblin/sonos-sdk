@@ -458,10 +458,32 @@ home_theater_switch!(
     NightMode,
     "night_mode"
 );
-home_theater_switch!(
-    /// Speech enhancement: clearer dialogue (`DialogLevel`).
+home_theater_level!(
+    /// Speech enhancement level from `DialogLevel`, 0 (off) to 4.
+    ///
+    /// Most soundbars report only 0 and 1 (on). Newer ones (Arc Ultra) report
+    /// 1 to 4 for low to max. Read it with [`is_on`](Self::is_on) to treat
+    /// every non-zero level as on.
     SpeechEnhancement,
-    "speech_enhancement"
+    u8,
+    "speech_enhancement",
+    0,
+    4
+);
+
+impl SpeechEnhancement {
+    /// Whether speech enhancement is on at any level.
+    pub fn is_on(&self) -> bool {
+        self.0 != 0
+    }
+}
+
+home_theater_switch!(
+    /// The separate speech enhancement switch (`SpeechEnhanceEnabled`) that
+    /// newer soundbars report beside their [`SpeechEnhancement`] level. Older
+    /// soundbars (Playbar, Amp) always report `false`.
+    SpeechEnhanceEnabled,
+    "speech_enhance_enabled"
 );
 home_theater_level!(
     /// Audio delay (lip sync), 0 to 5.

@@ -83,6 +83,14 @@
 //!   restores and reads back the original level
 //! - Needs a soundbar, found the same way as `test_home_theater_settings`
 //!
+//! ### test_speech_enhancement_level
+//! **Purpose:** Validates speech enhancement levels beyond on/off arrive intact
+//! - Sets `DialogLevel` 3 on the soundbar with a raw `SetEQ` (a Playbar stores
+//!   it), waits for the event to carry level 3, then restores and reads back
+//!   the original level
+//! - Checks the evented `speech_enhance_enabled` agrees with `fetch()`
+//! - Needs a soundbar, found the same way as `test_home_theater_settings`
+//!
 //! ### test_ht_control
 //! **Purpose:** Validates the HTControl handles, read-only
 //! - Only soundbars and the Amp have `optical_connected` / `ir_repeater`
@@ -781,6 +789,53 @@ fn test_height_channel_level() -> Result<(), Box<dyn std::error::Error>> {
         "height channel level not restored"
     );
     assert!(evented, "the change never arrived as an event");
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires real hardware - run manually with --ignored
+fn test_speech_enhancement_level() -> Result<(), Box<dyn std::error::Error>> {
+    use sonos_api::services::rendering_control::{self, EqType};
+    use sonos_sdk::SpeechEnhancement;
+
+    let system = require_real_speakers()?;
+    let bar = find_home_theater(&system)?;
+    let original = bar.speech_enhancement.fetch()?;
+    let enabled = bar.speech_enhance_enabled.fetch()?;
+    println!(
+        "{} • {}: {original:?}, {enabled:?}",
+        bar.name, bar.model_name
+    );
+
+    let iter = system.iter();
+    let _level = bar.speech_enhancement.watch()?;
+    let _enabled = bar.speech_enhance_enabled.watch()?;
+    // Let the subscription's initial event land before changing anything.
+    thread::sleep(Duration::from_secs(2));
+
+    // A raw SetEQ, as another controller would send it, so the change can
+    // only reach the SDK as an event. Before the fix, level 3 read as off.
+    let target = SpeechEnhancement::new(if original.0 == 3 { 2 } else { 3 });
+    println!("  setting speech enhancement to {target:?}");
+    sonos_api::SonosClient::new().execute_enhanced(
+        &bar.ip.to_string(),
+        rendering_control::set_eq(EqType::DialogLevel, i32::from(target.0)).build()?,
+    )?;
+    let evented = await_event(
+        &iter,
+        &bar.id,
+        "speech_enhancement",
+        |c| matches!(c, PropertyChange::SpeechEnhancement(v) if *v == target),
+    );
+    bar.speech_enhancement.set(original)?;
+
+    assert_eq!(
+        bar.speech_enhancement.fetch()?,
+        original,
+        "speech enhancement not restored"
+    );
+    assert!(evented, "the level never arrived as an event");
+    assert_eq!(bar.speech_enhance_enabled.get(), Some(enabled));
     Ok(())
 }
 
