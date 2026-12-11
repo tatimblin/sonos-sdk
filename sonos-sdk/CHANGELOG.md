@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.15.0...sonos-sdk-v0.15.1) - 2026-12-11
+
+### Other
+
+- *(sdk)* race topology probes and ask the last speaker that answered first ([#231](https://github.com/tatimblin/sonos-sdk/pull/231))
+- *(sdk)* stop re-polling topology on every group lookup after a failure ([#230](https://github.com/tatimblin/sonos-sdk/pull/230))
+- *(sonos-api)* 1.5 s connect timeout and a 30 s memo of unreachable hosts ([#229](https://github.com/tatimblin/sonos-sdk/pull/229))
+- *(discovery)* give the SSDP sweep an absolute deadline ([#228](https://github.com/tatimblin/sonos-sdk/pull/228))
+
 ## [0.15.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.14.1...sonos-sdk-v0.15.0) - 2026-12-10
 
 ### Added
