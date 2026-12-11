@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(sonos-api)* 1.5 s connect timeout and a 30 s memo of unreachable hosts ([#229](https://github.com/tatimblin/sonos-sdk/pull/229))
 - *(discovery)* give the SSDP sweep an absolute deadline ([#228](https://github.com/tatimblin/sonos-sdk/pull/228))
 
+### Behaviour notes
+
+- A speaker whose connection fails or times out is skipped for 30 s: calls to it fail at once with a network error, and the first answer from it clears this.
+- After a topology fetch finds no speaker that answers, `groups()`, `group()`, `group_by_id()` and `group_for_speaker()` do not retry it for 15 s, and return what is already known (possibly nothing).
+
 ## [0.15.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.14.1...sonos-sdk-v0.15.0) - 2026-12-10
 
 ### Added
