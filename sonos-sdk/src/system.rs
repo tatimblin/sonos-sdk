@@ -3,7 +3,7 @@
 //! Provides a sync-first, DOM-like API for controlling Sonos devices.
 
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -173,13 +173,9 @@ pub struct SonosSystem {
     /// Timestamp of last rediscovery attempt (seconds since UNIX_EPOCH, 0 = never)
     last_rediscovery: AtomicU64,
 
-    /// When true, this system never touches the network on its own: topology
-    /// prefetch (`ensure_topology`) and lookup-miss rediscovery
-    /// (`try_rediscover`) both become no-ops.
-    ///
-    /// Set by the test constructors only; production paths leave it `false` so
-    /// behavior is unchanged.
-    offline: bool,
+    /// Who finds this system's speakers, which decides what it does on the
+    /// network and disk by itself. See [`Discovery`].
+    discovery: Discovery,
 
     /// When a topology fetch last found no speaker; see [`TOPOLOGY_RETRY_BACKOFF`].
     topology_failed_at: Mutex<Option<Instant>>,
@@ -188,6 +184,21 @@ pub struct SonosSystem {
     /// it (`new()` seeds it from there). `ensure_topology` probes it first and
     /// writes the cache only when a different IP answers.
     topology_ip: Mutex<Option<IpAddr>>,
+}
+
+/// Who finds a system's speakers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Discovery {
+    /// `new()`: the SDK, through SSDP and the disk cache. Topology is fetched,
+    /// a lookup miss reruns SSDP, and both are saved to the cache.
+    Sdk,
+    /// `from_ips()`: the application. Topology is fetched, but nothing runs
+    /// SSDP or touches the disk cache: a rediscovery would replace the
+    /// caller's speakers with whatever SSDP reaches, and the cache belongs to
+    /// `new()`.
+    Caller,
+    /// The test constructors: no network I/O and no cache.
+    Offline,
 }
 
 const REDISCOVERY_COOLDOWN_SECS: u64 = 30;
@@ -294,7 +305,7 @@ impl SonosSystem {
             }
         };
 
-        Self::construct(devices, false, |system| {
+        Self::construct(devices, Discovery::Sdk, |system| {
             *system.topology_ip.lock().unwrap_or_else(|e| e.into_inner()) = topology_ip;
         })
     }
@@ -302,37 +313,37 @@ impl SonosSystem {
     /// Create a SonosSystem from the speakers at known IP addresses, for an
     /// application that finds speakers its own way.
     ///
-    /// Skips SSDP and the disk cache. Each address's device description is
-    /// read from port 1400; an address that does not answer within 3 seconds,
-    /// or is not a Sonos speaker, is left out. Everything after that matches
-    /// [`Self::new`]: topology is fetched, and a later lookup of an unknown
-    /// speaker name may still run SSDP to find it.
+    /// Never runs SSDP and never reads or writes the disk cache. Each address's
+    /// device description is read from port 1400; an address that does not
+    /// answer within 3 seconds, or is not a Sonos speaker, is left out. Topology
+    /// is then fetched as [`Self::new`] does.
     ///
-    /// Pass every speaker you know of: a speaker missing from `ips` gets no
-    /// [`Speaker`] handle until rediscovery finds it.
+    /// Pass every speaker you know of: a lookup of a speaker missing from `ips`
+    /// returns `None`, where [`Self::new`] would rerun SSDP to look for it.
+    /// IPv4 only, like SSDP discovery.
     ///
     /// Returns `Err(SdkError::DiscoveryFailed)` when no address is a Sonos speaker.
     ///
     /// ```no_run
-    /// # use std::net::{IpAddr, Ipv4Addr};
+    /// # use std::net::Ipv4Addr;
     /// # use sonos_sdk::SonosSystem;
-    /// let system = SonosSystem::from_ips([IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))])?;
+    /// let system = SonosSystem::from_ips([Ipv4Addr::new(192, 168, 1, 20)])?;
     /// # Ok::<(), sonos_sdk::SdkError>(())
     /// ```
-    pub fn from_ips(ips: impl IntoIterator<Item = IpAddr>) -> Result<Self, SdkError> {
+    pub fn from_ips(ips: impl IntoIterator<Item = Ipv4Addr>) -> Result<Self, SdkError> {
         let devices = sonos_discovery::get_from_ips(ips);
         if devices.is_empty() {
             return Err(SdkError::DiscoveryFailed(
                 "no Sonos speaker answered at the given addresses".to_string(),
             ));
         }
-        Self::construct(devices, false, |_| {})
+        Self::construct(devices, Discovery::Caller, |_| {})
     }
 
     /// Create a SonosSystem from pre-discovered devices WITHOUT any network I/O.
     ///
     /// Runs the same construction sequence as the normal constructor, except
-    /// that the topology *poll* is skipped and the system is marked `offline` so
+    /// that the topology *poll* is skipped and the system is marked [`Discovery::Offline`] so
     /// a lookup miss cannot trigger SSDP rediscovery. The topology-dependent
     /// steps still execute; with no topology they simply have nothing to do
     /// (the satellite set is empty, and no IPs have changed).
@@ -352,7 +363,7 @@ impl SonosSystem {
     /// compiling this crate's own test harness).
     #[cfg(any(feature = "test-support", test))]
     pub fn from_devices_offline(devices: Vec<Device>) -> Result<Self, SdkError> {
-        Self::construct(devices, true, |_| {})
+        Self::construct(devices, Discovery::Offline, |_| {})
     }
 
     /// Construct offline, but inject the topology `ensure_topology` would have
@@ -373,7 +384,7 @@ impl SonosSystem {
         devices: Vec<Device>,
         seed: impl FnOnce(&Self),
     ) -> Result<Self, SdkError> {
-        Self::construct(devices, true, seed)
+        Self::construct(devices, Discovery::Offline, seed)
     }
 
     /// Construct offline with an explicit group topology.
@@ -441,7 +452,7 @@ impl SonosSystem {
         groups: Vec<(sonos_state::GroupId, SpeakerId, Vec<SpeakerId>)>,
         home_theaters: Vec<(SpeakerId, Vec<(SpeakerId, sonos_state::SatelliteRole)>)>,
     ) -> Result<Self, SdkError> {
-        Self::construct(devices, true, |system| {
+        Self::construct(devices, Discovery::Offline, |system| {
             system.state_manager.set_home_theaters(
                 home_theaters
                     .into_iter()
@@ -472,10 +483,10 @@ impl SonosSystem {
     /// *order* of the topology-dependent steps has exactly one definition.
     fn construct(
         devices: Vec<Device>,
-        offline: bool,
+        discovery: Discovery,
         seed: impl FnOnce(&Self),
     ) -> Result<Self, SdkError> {
-        let system = Self::assemble(devices.clone(), offline)?;
+        let system = Self::assemble(devices.clone(), discovery)?;
 
         // Runs before the topology fetch: `new()` supplies the IP that last
         // answered it, tests the topology it would have fetched.
@@ -524,7 +535,7 @@ impl SonosSystem {
     /// A `Weak` breaks the cycle without changing the happy path: while the
     /// system is alive the upgrade always succeeds, and the only way it can fail
     /// is a `watch()` racing teardown, where doing nothing is exactly right.
-    fn assemble(devices: Vec<Device>, offline: bool) -> Result<Self, SdkError> {
+    fn assemble(devices: Vec<Device>, discovery: Discovery) -> Result<Self, SdkError> {
         // 1. Create shared state FIRST — no event manager yet (lazy init)
         let state_manager = Arc::new(StateManager::new());
         state_manager
@@ -578,7 +589,7 @@ impl SonosSystem {
             api_client,
             speakers: RwLock::new(speakers),
             last_rediscovery: AtomicU64::new(0),
-            offline,
+            discovery,
             topology_failed_at: Mutex::new(None),
             topology_ip: Mutex::new(None),
         })
@@ -635,7 +646,7 @@ impl SonosSystem {
             api_client,
             speakers: RwLock::new(speakers),
             last_rediscovery: AtomicU64::new(0),
-            offline: true,
+            discovery: Discovery::Offline,
             topology_failed_at: Mutex::new(None),
             topology_ip: Mutex::new(None),
         }
@@ -724,7 +735,7 @@ impl SonosSystem {
     /// provisional pass avoids. Offline systems are handed their topology, so
     /// it counts as known.
     fn collisions(&self) -> Collisions {
-        if self.offline || self.state_manager.group_count() > 0 {
+        if self.discovery == Discovery::Offline || self.state_manager.group_count() > 0 {
             Collisions::Warn
         } else {
             Collisions::Quiet
@@ -849,10 +860,10 @@ impl SonosSystem {
 
     /// Run SSDP rediscovery with cooldown. Updates internal speaker map and cache.
     ///
-    /// No-op for offline systems (test constructors) so a lookup miss never
-    /// costs a 3s SSDP sweep.
+    /// Runs only for [`Discovery::Sdk`]: test constructors must never cost a
+    /// 3s SSDP sweep, and a `from_ips()` system's speakers are the caller's.
     fn try_rediscover(&self, name: &str) {
-        if self.offline {
+        if self.discovery != Discovery::Sdk {
             return;
         }
 
@@ -1271,10 +1282,10 @@ impl SonosSystem {
 
     /// [`Self::ensure_topology`] with the per-speaker fetch passed in, so tests
     /// can count, delay and fail fetches without a network. Writes no cache:
-    /// it returns the IP that answered when that differs from the remembered
-    /// one, for the caller to persist.
+    /// for a [`Discovery::Sdk`] system it returns the IP that answered when that
+    /// differs from the remembered one, for the caller to persist.
     fn ensure_topology_with(&self, probe: TopologyProbe) -> Option<IpAddr> {
-        if self.offline || self.state_manager.group_count() > 0 {
+        if self.discovery == Discovery::Offline || self.state_manager.group_count() > 0 {
             return None;
         }
         if self
@@ -1304,7 +1315,8 @@ impl SonosSystem {
                 return None;
             }
             *remembered = Some(ip);
-            return Some(ip);
+            // Only `new()`'s cache records it.
+            return (self.discovery == Discovery::Sdk).then_some(ip);
         }
 
         self.record_topology_failure(Instant::now());
@@ -2335,7 +2347,7 @@ mod tests {
             .enumerate()
             .map(|(i, ip)| device(&format!("RINCON_{i:03}"), &format!("Room {i}"), ip))
             .collect();
-        SonosSystem::assemble(devices, false).unwrap()
+        SonosSystem::assemble(devices, Discovery::Sdk).unwrap()
     }
 
     fn unreachable(_ip: &str) -> Result<ZoneGroupTopologyState, sonos_api::ApiError> {
@@ -2467,6 +2479,32 @@ mod tests {
 
         assert_eq!(answered, Some(ip("192.0.2.4")));
         assert_eq!(system.state_manager.group_count(), 1);
+    }
+
+    /// A `from_ips()` system fetches topology but reports no IP for the cache,
+    /// which belongs to `new()`.
+    #[test]
+    fn test_caller_discovery_saves_no_topology_ip() {
+        let mut system = online_system_at(&["192.0.2.1", "192.0.2.2"]);
+        system.discovery = Discovery::Caller;
+
+        let answered = system.ensure_topology_with(probe_answered_by("192.0.2.2", Duration::ZERO));
+
+        assert_eq!(answered, None);
+        assert_eq!(system.state_manager.group_count(), 1);
+    }
+
+    /// A lookup miss on a `from_ips()` system does not rerun SSDP, which would
+    /// replace the caller's speakers with whatever SSDP reaches.
+    #[test]
+    fn test_caller_discovery_never_rediscovers() {
+        let mut system = online_system_at(&["192.0.2.1"]);
+        system.discovery = Discovery::Caller;
+
+        assert!(system.speaker("Nowhere").is_none());
+
+        assert_eq!(system.last_rediscovery.load(Ordering::Relaxed), 0);
+        assert!(system.speaker("Room 0").is_some());
     }
 
     /// The topology polled at startup fills `software_version.get()` with no

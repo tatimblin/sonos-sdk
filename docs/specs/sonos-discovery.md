@@ -404,15 +404,17 @@ that match what discovery returns, so it can hand them to the SDK.
 
 Each address becomes the location `http://{ip}:1400/xml/device_description.xml` and goes
 through the same steps as an SSDP answer: description fetch, Sonos validation, IP extraction
-(`DiscoveryIterator::from_addr`). The addresses are deduplicated, then each is read on its
-own thread, so a dead address costs at most the 3 s timeout however many there are.
+(`DiscoveryIterator::from_addr`). The addresses are deduplicated, then read 16 at a time,
+each on its own thread, so a batch of dead addresses costs the 3 s timeout once. A lookup
+thread that panics is logged at `warn` and skipped. IPv4 only, like SSDP: the signature takes
+`Ipv4Addr`, since an IPv6 location's bracketed host would not parse as a `Device` address.
 
 #### Trade-offs
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | Reuse the SSDP answer pipeline | A separate fetch-and-parse path | One definition of what counts as a Sonos speaker |
-| Read addresses concurrently | One at a time | Measured on a real household: 6.1 s for 8 addresses, 4 of them dead, one at a time |
+| Read addresses 16 at a time | One at a time; or all at once | Measured on a real household: 6.1 s for 8 addresses, 2 of them dead, one at a time. A thread per address would let a long list (a whole subnet) exhaust threads |
 | Fixed port 1400 | Take `SocketAddr`s | Every Sonos speaker serves on 1400; the internal `from_addrs` takes addresses so tests can use an ephemeral port |
 
 ---
@@ -622,8 +624,8 @@ the live tests in `tests/` (§8.3) and the lookup-by-IP test in `src/lib.rs`.
 - [x] Header value extraction
 - [x] Interface selection (loopback and link-local excluded)
 - [x] A probe socket's multicast egress interface is its own interface
-- [x] Lookup by IP keeps the speaker and skips a non-Sonos device and a closed port (served from
-      a local listener)
+- [x] Lookup by IP keeps the speaker and skips a non-Sonos device and an address that hangs up
+      (served from local listeners)
 - [x] Every captured fixture parses to the expected model, room and UDN, with the top-level
       device winning over the nested `deviceList` sub-devices
 - [x] The router fixture is rejected; a non-Sonos manufacturer with a ZonePlayer type is accepted

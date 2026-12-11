@@ -45,8 +45,9 @@ let speakers = sonos.speakers();  // Vec<Speaker>
 ```
 
 If your application already knows the speakers' addresses (it runs its own
-discovery, or a user typed them in), `SonosSystem::from_ips(ips)` skips SSDP and
-the cache and reads each address directly.
+discovery, or a user typed them in), `SonosSystem::from_ips(ips)` reads each
+IPv4 address directly. It never runs SSDP, even when a lookup misses, and never
+touches the cache.
 
 ### 2. Direct control (fetch and setters)
 
@@ -81,7 +82,7 @@ The SDK is designed so you pay only for what you use:
 | Action | What happens |
 |--------|-------------|
 | `SonosSystem::new()` | Cache read, or SSDP discovery (3s timeout) |
-| `SonosSystem::from_ips()` | One HTTP request per address, concurrently (3s timeout) |
+| `SonosSystem::from_ips()` | One HTTP request per address, 16 at a time (3s timeout) |
 | `.fetch()` or a setter | Single HTTP request per call |
 | `.watch()` (first call) | Starts callback server + subscribes |
 | `.watch()` (subsequent) | Reuses existing subscription (ref-counted) |

@@ -611,10 +611,13 @@ construct(devices, offline = false, seed = set topology_ip)   src/system.rs
 1. **Cache or discover** (`src/system.rs`): `new()` prefers a non-stale cached device list
    (24-hour TTL, §4.6) and otherwise runs a 3-second SSDP sweep, saving the result.
    `from_ips(ips)` replaces this step for an application that finds speakers its own way: it
-   reads each address's device description (`sonos_discovery::get_from_ips`, concurrently, 3 s
-   each), skips SSDP and the disk cache entirely, and returns `DiscoveryFailed` when no address
-   is a Sonos speaker. Steps 2–5 are the same, so topology, satellites and rediscovery on a
-   lookup miss behave as for `new()`.
+   reads each IPv4 address's device description (`sonos_discovery::get_from_ips`, 16 at a
+   time, 3 s each) and returns `DiscoveryFailed` when no address is a Sonos speaker. Steps 2–5
+   are the same, so topology and satellites behave as for `new()`. The system's `Discovery`
+   mode is `Caller`, which differs from `new()`'s `Sdk` in two ways: a lookup miss never
+   reruns SSDP, which would replace the caller's speakers with whatever SSDP reaches, and the
+   disk cache is never read or written, since it records what `new()` found. The test
+   constructors use `Offline`, which also skips the topology fetch.
 
 2. **Assemble** (`src/system.rs`): the in-memory half, which performs no network I/O. It
    creates the `StateManager`, registers every device with it, installs the lazy `EventInitFn`
@@ -1891,7 +1894,7 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 | API | Stability | Notes |
 |-----|-----------|-------|
 | `SonosSystem::new()` | Unstable | May gain a configuration argument |
-| `SonosSystem::from_ips()` | Evolving | Takes any `IntoIterator<Item = IpAddr>`; port 1400 is fixed |
+| `SonosSystem::from_ips()` | Evolving | Takes any `IntoIterator<Item = Ipv4Addr>`; port 1400 is fixed |
 | `speaker.<property>.get() / .fetch() / .watch()` | Stable | The core pattern |
 | `WatchHandle` | Stable | `value()` is a live read; the handle is the subscription lease |
 | `Speaker` command methods | Evolving | The set grows as operations are surfaced; existing signatures are stable |

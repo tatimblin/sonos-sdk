@@ -79,7 +79,7 @@ pub enum DeviceEvent {
     Found(Device),
 }
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 /// Discover all Sonos devices on the local network with a default 3-second timeout.
@@ -135,43 +135,54 @@ pub fn get_with_timeout(timeout: Duration) -> Vec<Device> {
 /// addresses a user entered). Each address's device description is fetched
 /// from port 1400 and checked as discovery checks an SSDP answer, so the
 /// devices match what [`get`] returns. An address that does not answer within
-/// 3 seconds, or is not a Sonos speaker, is skipped. Addresses are read
-/// concurrently.
+/// 3 seconds, or is not a Sonos speaker, is skipped. Addresses are read 16
+/// at a time.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use std::net::{IpAddr, Ipv4Addr};
+/// use std::net::Ipv4Addr;
 ///
-/// let devices = sonos_discovery::get_from_ips([IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))]);
+/// let devices = sonos_discovery::get_from_ips([Ipv4Addr::new(192, 168, 1, 20)]);
 /// ```
-pub fn get_from_ips(ips: impl IntoIterator<Item = IpAddr>) -> Vec<Device> {
-    from_addrs(ips.into_iter().map(|ip| SocketAddr::new(ip, 1400)))
+pub fn get_from_ips(ips: impl IntoIterator<Item = Ipv4Addr>) -> Vec<Device> {
+    from_addrs(ips.into_iter().map(|ip| SocketAddrV4::new(ip, 1400)))
 }
 
-/// Reads every address concurrently, so a dead address costs no more than
-/// the timeout however many there are.
-fn from_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<Device> {
-    let mut addrs: Vec<SocketAddr> = addrs.into_iter().collect();
+/// How many addresses `from_addrs` reads at once.
+const LOOKUP_BATCH: usize = 16;
+
+/// Reads [`LOOKUP_BATCH`] addresses at a time, so dead addresses cost the
+/// timeout once per batch rather than once each, and a long list cannot start
+/// a thread per address.
+fn from_addrs(addrs: impl IntoIterator<Item = SocketAddrV4>) -> Vec<Device> {
+    let mut addrs: Vec<SocketAddrV4> = addrs.into_iter().collect();
     addrs.sort();
     addrs.dedup();
-    #[allow(
-        clippy::needless_collect,
-        reason = "spawn every lookup before joining any, so they run concurrently"
-    )]
-    let lookups: Vec<_> = addrs
-        .into_iter()
-        .map(|addr| {
-            std::thread::spawn(move || {
-                DiscoveryIterator::from_addr(addr, Duration::from_secs(3)).next()
+    let mut devices = Vec::new();
+    for batch in addrs.chunks(LOOKUP_BATCH) {
+        #[allow(
+            clippy::needless_collect,
+            reason = "spawn every lookup in the batch before joining any, so they run concurrently"
+        )]
+        let lookups: Vec<_> = batch
+            .iter()
+            .map(|&addr| {
+                let lookup = std::thread::spawn(move || {
+                    DiscoveryIterator::from_addr(addr.into(), Duration::from_secs(3)).next()
+                });
+                (addr, lookup)
             })
-        })
-        .collect();
-    lookups
-        .into_iter()
-        .filter_map(|lookup| lookup.join().ok().flatten())
-        .map(|DeviceEvent::Found(device)| device)
-        .collect()
+            .collect();
+        for (addr, lookup) in lookups {
+            match lookup.join() {
+                Ok(Some(DeviceEvent::Found(device))) => devices.push(device),
+                Ok(None) => {}
+                Err(_) => tracing::warn!(%addr, "speaker lookup panicked; skipping it"),
+            }
+        }
+    }
+    devices
 }
 
 /// Get an iterator for discovering Sonos devices with a default 3-second timeout.
@@ -236,15 +247,19 @@ pub fn get_iter_with_timeout(timeout: Duration) -> DiscoveryIterator {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::net::{SocketAddr, TcpListener};
 
-    /// Serve one HTTP request on a local port with `body`, as a speaker serves
-    /// its device description.
-    fn serve_once(body: &'static str) -> SocketAddr {
+    /// Answer one connection on a local port, as a speaker serves its device
+    /// description: with `body`, or by hanging up without a reply when `None`.
+    /// The listener stays bound until then, so no other test can take the port.
+    fn serve_once(body: Option<&'static str>) -> SocketAddrV4 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let SocketAddr::V4(addr) = listener.local_addr().unwrap() else {
+            unreachable!("bound to an IPv4 address")
+        };
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
+            let Some(body) = body else { return };
             let mut reader = BufReader::new(&stream);
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap() > 2 {
@@ -262,14 +277,11 @@ mod tests {
 
     #[test]
     fn from_addrs_keeps_only_sonos_speakers_that_answer() {
-        let speaker = serve_once(include_str!("fixtures/sonos_one_device.xml"));
-        let router = serve_once(include_str!("fixtures/non_sonos_router_device.xml"));
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let speaker = serve_once(Some(include_str!("fixtures/sonos_one_device.xml")));
+        let router = serve_once(Some(include_str!("fixtures/non_sonos_router_device.xml")));
+        let hangs_up = serve_once(None);
 
-        let devices = from_addrs([speaker, router, closed]);
+        let devices = from_addrs([speaker, router, hangs_up]);
 
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].ip_address, "127.0.0.1");
