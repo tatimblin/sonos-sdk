@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.15.1...sonos-sdk-v0.15.2) - 2026-12-11
+
+### Added
+
+- *(discovery)* pin SSDP sockets to their interface and add SonosSystem::from_ips ([#233](https://github.com/tatimblin/sonos-sdk/pull/233))
+
 ## [0.15.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.15.0...sonos-sdk-v0.15.1) - 2026-12-11
 
 ### Other

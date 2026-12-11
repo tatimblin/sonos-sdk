@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-api"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "paste",
  "proptest",
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "ctrlc",
  "dirs",
@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-discovery"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "if-addrs",
  "quick-xml",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-events"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "axum",
  "if-addrs",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "sonos-sdk-state"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "parking_lot",
  "proptest",
