@@ -579,10 +579,10 @@ an `ApiError`: its only variant is `InvalidIpAddress`.
 SonosSystem::new()                                    src/system.rs
         |
         +-- cache::load() / cache::is_stale()         src/cache.rs
-        |     hit  -> use the cached device list
+        |     hit  -> use the cached device list and topology_ip
         |     miss -> sonos_discovery::get_with_timeout(3s), then cache::save()
         v
-construct(devices, offline = false, seed = noop)      src/system.rs
+construct(devices, offline = false, seed = set topology_ip)   src/system.rs
         |
         +-- assemble(devices, offline)                src/system.rs       [no I/O]
         |     StateManager::new() + add_devices()
@@ -591,11 +591,13 @@ construct(devices, offline = false, seed = noop)      src/system.rs
         |     refresh::install()  (hook only; thread starts on first use)
         |     build_speakers(devices, {} )            src/system.rs
         |
-        +-- seed(&system)                             (test constructors only)
+        +-- seed(&system)                             (new(): the remembered
+        |                                              topology IP; tests: topology)
         |
         +-- ensure_topology()                         src/system.rs
-        |     SOAP-polls zone_group_topology::state::poll per speaker
-        |     until one answers; applies IP updates, then initialize(topology)
+        |     SOAP-polls zone_group_topology::state::poll, 3 speakers at a
+        |     time, last-answering IP first, until one answers; applies IP
+        |     updates, then initialize(topology); saves a new answering IP
         |     (after a failure, skipped for 15 s: topology_failed_at)
         |
         +-- rebuild_speakers_excluding_satellites()   src/system.rs
@@ -633,8 +635,21 @@ construct(devices, offline = false, seed = noop)      src/system.rs
    process picks the network back up within one pause. The stamp is never cleared, because
    nothing needs it cleared: the next poll only runs once it has expired, and once any topology
    is known, from a poll or a ZoneGroupTopology event (an event with no groups is ignored, so
-   the groups never empty again), `ensure_topology()` returns before reading it. Tests count
-   polls through `ensure_topology_with(probe)`, which takes the per-speaker fetch as a closure.
+   the groups never empty again), `ensure_topology()` returns before reading it. Tests count,
+   delay and fail polls through `ensure_topology_with(probe)`, which takes the per-speaker fetch
+   as a closure and writes no cache.
+
+   **Which speakers it asks, and in what order.** `topology_candidates()` orders the IPs: first
+   the one that last answered (`topology_ip`, persisted in the discovery cache, §4.6), then the
+   rest by address, so the order is the same every run. `race_topology()` then
+   asks `TOPOLOGY_RACE_WIDTH` (3) candidates at a time, each on its own thread, and takes the
+   first answer; the next 3 are asked only once all of a round have failed. The probes run on
+   detached threads, not `std::thread::scope`, because a scope waits for its slowest thread,
+   which is exactly the hanging probe the race exists to skip. A losing probe ends within the
+   SOAP client's timeouts and its answer is dropped. Every speaker returns the same topology, so
+   the extra requests are harmless. When the IP that answered differs from
+   `topology_ip`, `ensure_topology()` stores it and calls `cache::save_topology_ip()`; a run
+   whose remembered IP answered writes nothing.
 
 4. **Re-key** (`src/system.rs`): the speaker map is rebuilt, this time excluding the devices
    `hidden_speaker_ids()` names: satellites, and each group member topology marks
@@ -1141,7 +1156,9 @@ Household topology changes rarely.
 | `CACHE_TTL_SECS` | 24 hours |
 | `cache_dir()` | `$SONOS_CACHE_DIR` if set, non-empty **and absolute**; otherwise `dirs::cache_dir().join("sonos")` |
 | `load()` | Reads `cache.json`; rejects a file declaring more than 256 devices |
-| `save()` | Writes `cache.json.tmp` then renames, removing the temp file if the rename fails |
+| `save()` | Writes `cache.json.tmp` then renames, removing the temp file if the rename fails. Takes the `topology_ip` to keep, so a rediscovery does not forget it |
+| `topology_ip` | Optional field: the IP that last answered the topology fetch (§3.1 step 3). `#[serde(default)]` and omitted when `None`, so caches written before it load, and an older SDK, which does not deny unknown fields, ignores it |
+| `save_topology_ip()` | Rewrites the cache with a new `topology_ip`, keeping the device list and `cached_at`, so the TTL still counts from the last discovery. `ensure_topology()` calls it only when a different IP answered |
 | `is_stale()` | Older than the TTL — **or** stamped in the future, which means a clock change rather than a fresh cache |
 
 A `speaker()` lookup that misses triggers `try_rediscover()` (`src/system.rs`), rate-limited
@@ -1595,8 +1612,8 @@ both are catastrophic in a test process where the device IPs are synthetic:
 
 1. **Construction** — `ensure_topology()` (`src/system.rs`) SOAP-polls
    `zone_group_topology::state::poll` against every known speaker IP whenever
-   `group_count() == 0` and no failed poll is under 15 s old. Each unreachable IP costs the SOAP client's 1.5 s connect timeout once per 30 s (plus
-   up to 10s each for the response and body when a host accepts but stalls), serially.
+   `group_count() == 0` and no failed poll is under 15 s old. Each round of three unreachable IPs costs the SOAP client's 1.5 s connect timeout once per 30 s (plus
+   up to 10s each for the response and body when a host accepts but stalls), and the rounds run one after another.
 2. **Lookup miss** — `speaker(name)` that misses calls `try_rediscover()` (`src/system.rs`),
    a 3s SSDP sweep rate-limited by `REDISCOVERY_COOLDOWN_SECS = 30`. Property tests
    generating random names pay the full cooldown per test binary.
@@ -1614,7 +1631,7 @@ with one flag rather than requiring each test to remember which methods are safe
 // src/system.rs
 fn ensure_topology(&self) {
     if self.offline || self.state_manager.group_count() > 0 { return; }
-    // ... SOAP poll every speaker IP ...
+    // ... SOAP poll the speaker IPs, three at a time, until one answers ...
 }
 
 // src/system.rs
@@ -1941,7 +1958,6 @@ manifest.
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| `ensure_topology()` polls speakers serially until one answers | `src/system.rs` | Medium | With every speaker unreachable this costs 15 s per speaker; poll concurrently or bound the total |
 | Command coverage is uneven across services | `src/speaker.rs`, `src/group.rs` | Low | AVTransport and RenderingControl are well covered; GroupManagement is reached only indirectly |
 
 ---

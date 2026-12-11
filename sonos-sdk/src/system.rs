@@ -3,6 +3,7 @@
 //! Provides a sync-first, DOM-like API for controlling Sonos devices.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -53,8 +54,8 @@ fn display_name(device: &Device) -> String {
 ///
 /// A missing cache only costs the next run an SSDP sweep, so it is not fatal,
 /// but a cache that can never be written makes every run pay it.
-fn save_cache(devices: &[Device]) {
-    if let Err(e) = cache::save(devices) {
+fn save_cache(devices: &[Device], topology_ip: Option<IpAddr>) {
+    if let Err(e) = cache::save(devices, topology_ip) {
         tracing::warn!(
             dir = ?cache::cache_dir(),
             error = %e,
@@ -182,12 +183,74 @@ pub struct SonosSystem {
 
     /// When a topology fetch last found no speaker; see [`TOPOLOGY_RETRY_BACKOFF`].
     topology_failed_at: Mutex<Option<Instant>>,
+
+    /// The IP that last answered a topology fetch, as the disk cache records
+    /// it (`new()` seeds it from there). `ensure_topology` probes it first and
+    /// writes the cache only when a different IP answers.
+    topology_ip: Mutex<Option<IpAddr>>,
 }
 
 const REDISCOVERY_COOLDOWN_SECS: u64 = 30;
 
 /// How long a failed topology fetch holds off the next one.
 const TOPOLOGY_RETRY_BACKOFF: Duration = Duration::from_secs(15);
+
+/// How many speakers one round of the topology fetch asks at once. Every
+/// speaker returns the same topology, so a few concurrent requests mean one
+/// asleep or departed speaker costs nothing while another answers, without
+/// flooding the network with one per speaker.
+const TOPOLOGY_RACE_WIDTH: usize = 3;
+
+/// One speaker's topology fetch. `Send + Sync + 'static` because each runs on
+/// its own thread, and a losing probe is left to finish on its own.
+type TopologyProbe =
+    Arc<dyn Fn(&str) -> Result<ZoneGroupTopologyState, sonos_api::ApiError> + Send + Sync>;
+
+/// The order `ensure_topology` asks speakers for topology: the IP that last
+/// answered, then the rest by IP, so the order is the same every run.
+fn topology_candidates(
+    speakers: impl IntoIterator<Item = IpAddr>,
+    last_answered: Option<IpAddr>,
+) -> Vec<IpAddr> {
+    let mut ips: Vec<IpAddr> = speakers.into_iter().collect();
+    ips.sort_by_key(|&ip| (Some(ip) != last_answered, ip));
+    ips
+}
+
+/// Ask `candidates` for topology [`TOPOLOGY_RACE_WIDTH`] at a time, in order,
+/// and return the first answer: which IP, when it was asked, and the topology.
+/// A round's probes run concurrently, so a speaker that hangs until the
+/// connect timeout delays nothing once another in its round answers; the next
+/// round starts only when the whole round failed.
+///
+/// The probes run on detached threads rather than `std::thread::scope`, which
+/// would wait for the slowest probe of the round before returning. A losing
+/// probe finishes on its own within the SOAP client's timeouts and its answer
+/// is dropped.
+fn race_topology(
+    candidates: &[IpAddr],
+    probe: &TopologyProbe,
+) -> Option<(IpAddr, Instant, ZoneGroupTopologyState)> {
+    for round in candidates.chunks(TOPOLOGY_RACE_WIDTH) {
+        let (answers, results) = std::sync::mpsc::channel();
+        for &ip in round {
+            let (answers, probe) = (answers.clone(), Arc::clone(probe));
+            std::thread::spawn(move || {
+                let observed = Instant::now();
+                let _ = answers.send((ip, observed, probe(&ip.to_string())));
+            });
+        }
+        // Hang up our own sender so the loop ends once every probe has sent.
+        drop(answers);
+        for (ip, observed, result) in results {
+            match result {
+                Ok(state) => return Some((ip, observed, state)),
+                Err(e) => tracing::debug!(%ip, error = %e, "topology fetch failed"),
+            }
+        }
+    }
+    None
+}
 
 impl SonosSystem {
     /// Create a new SonosSystem with cache-first device discovery (sync)
@@ -199,10 +262,10 @@ impl SonosSystem {
     /// 4. If no cache exists, run SSDP discovery
     /// 5. If no devices found anywhere, return `Err(SdkError::DiscoveryFailed)`
     pub fn new() -> Result<Self, SdkError> {
-        let devices = match cache::load() {
+        let (devices, topology_ip) = match cache::load() {
             Some(cached) if !cache::is_stale(&cached) => {
                 // Fresh cache — use directly
-                cached.devices
+                (cached.devices, cached.topology_ip)
             }
             Some(cached) => {
                 // Stale cache — try SSDP, fall back to stale data
@@ -212,10 +275,10 @@ impl SonosSystem {
                         cached_devices = cached.devices.len(),
                         "no speakers answered discovery; using the expired speaker cache"
                     );
-                    cached.devices
+                    (cached.devices, cached.topology_ip)
                 } else {
-                    save_cache(&fresh);
-                    fresh
+                    save_cache(&fresh, cached.topology_ip);
+                    (fresh, cached.topology_ip)
                 }
             }
             None => {
@@ -226,12 +289,14 @@ impl SonosSystem {
                         "no Sonos devices found on the network".to_string(),
                     ));
                 }
-                save_cache(&fresh);
-                fresh
+                save_cache(&fresh, None);
+                (fresh, None)
             }
         };
 
-        Self::construct(devices, false, |_| {})
+        Self::construct(devices, false, |system| {
+            *system.topology_ip.lock().unwrap_or_else(|e| e.into_inner()) = topology_ip;
+        })
     }
 
     /// Create a SonosSystem from pre-discovered devices WITHOUT any network I/O.
@@ -382,7 +447,8 @@ impl SonosSystem {
     ) -> Result<Self, SdkError> {
         let system = Self::assemble(devices.clone(), offline)?;
 
-        // Tests inject the topology that `ensure_topology` would have fetched.
+        // Runs before the topology fetch: `new()` supplies the IP that last
+        // answered it, tests the topology it would have fetched.
         seed(&system);
 
         // Prefetch topology before any subscriptions can start.
@@ -484,6 +550,7 @@ impl SonosSystem {
             last_rediscovery: AtomicU64::new(0),
             offline,
             topology_failed_at: Mutex::new(None),
+            topology_ip: Mutex::new(None),
         })
     }
 
@@ -540,6 +607,7 @@ impl SonosSystem {
             last_rediscovery: AtomicU64::new(0),
             offline: true,
             topology_failed_at: Mutex::new(None),
+            topology_ip: Mutex::new(None),
         }
     }
 
@@ -813,7 +881,8 @@ impl SonosSystem {
         }
 
         // 5. Save cache (non-fatal on failure)
-        save_cache(&devices);
+        let topology_ip = *self.topology_ip.lock().unwrap_or_else(|e| e.into_inner());
+        save_cache(&devices, topology_ip);
     }
 
     /// Get all speakers (sync)
@@ -1147,9 +1216,12 @@ impl SonosSystem {
 
     /// Ensure group topology has been fetched.
     ///
-    /// Tries all known speaker IPs sequentially until one responds with topology.
-    /// Topology data is identical from any speaker, so first success wins.
-    /// Also refreshes speaker IPs and records satellite IDs from the topology.
+    /// Asks the known speakers in the order [`topology_candidates`] gives
+    /// (the IP that last answered first), [`TOPOLOGY_RACE_WIDTH`] at a time,
+    /// until one responds. Topology data is identical from any speaker, so
+    /// first success wins. Also refreshes speaker IPs and records satellite
+    /// IDs from the topology. When the IP that answered is not the one the
+    /// disk cache remembers, the cache is updated so the next run asks it first.
     ///
     /// When no speaker answers, calls return at once for the next
     /// [`TOPOLOGY_RETRY_BACKOFF`] instead of walking every IP again.
@@ -1157,19 +1229,23 @@ impl SonosSystem {
     /// No-op for offline systems (test constructors), which supply topology
     /// directly via `state_manager.initialize()` instead of polling speakers.
     fn ensure_topology(&self) {
-        self.ensure_topology_with(|ip| {
-            sonos_api::services::zone_group_topology::state::poll(&self.api_client, ip)
-        });
+        let client = self.api_client.clone();
+        let probe: TopologyProbe =
+            Arc::new(move |ip| sonos_api::services::zone_group_topology::state::poll(&client, ip));
+        if let Some(ip) = self.ensure_topology_with(probe) {
+            if let Err(e) = cache::save_topology_ip(ip) {
+                tracing::debug!(error = %e, "could not remember the topology IP in the cache");
+            }
+        }
     }
 
     /// [`Self::ensure_topology`] with the per-speaker fetch passed in, so tests
-    /// can count and fail fetches without a network.
-    fn ensure_topology_with(
-        &self,
-        probe: impl Fn(&str) -> Result<ZoneGroupTopologyState, sonos_api::ApiError>,
-    ) {
+    /// can count, delay and fail fetches without a network. Writes no cache:
+    /// it returns the IP that answered when that differs from the remembered
+    /// one, for the caller to persist.
+    fn ensure_topology_with(&self, probe: TopologyProbe) -> Option<IpAddr> {
         if self.offline || self.state_manager.group_count() > 0 {
-            return;
+            return None;
         }
         if self
             .topology_failed_at
@@ -1177,35 +1253,28 @@ impl SonosSystem {
             .unwrap_or_else(|e| e.into_inner())
             .is_some_and(|at| at.elapsed() < TOPOLOGY_RETRY_BACKOFF)
         {
-            return;
+            return None;
         }
 
-        let speaker_ips: Vec<String> = {
-            let speakers = match self.speakers.read() {
-                Ok(s) => s,
-                Err(_) => return,
-            };
-            speakers.values().map(|s| s.ip.to_string()).collect()
+        let last_answered = *self.topology_ip.lock().unwrap_or_else(|e| e.into_inner());
+        let candidates = {
+            let speakers = self.speakers.read().ok()?;
+            topology_candidates(speakers.values().map(|s| s.ip), last_answered)
         };
 
-        for speaker_ip in &speaker_ips {
-            let observed = Instant::now();
-            let topology_state = match probe(speaker_ip) {
-                Ok(state) => state,
-                Err(e) => {
-                    tracing::debug!(ip = %speaker_ip, error = %e, "topology fetch failed");
-                    continue;
-                }
-            };
-
-            self.apply_polled_topology(&topology_state, observed);
-
+        if let Some((ip, observed, state)) = race_topology(&candidates, &probe) {
+            self.apply_polled_topology(&state, observed);
             tracing::debug!(
-                ip = %speaker_ip,
+                %ip,
                 groups = self.state_manager.group_count(),
                 "fetched zone group topology"
             );
-            return;
+            let mut remembered = self.topology_ip.lock().unwrap_or_else(|e| e.into_inner());
+            if *remembered == Some(ip) {
+                return None;
+            }
+            *remembered = Some(ip);
+            return Some(ip);
         }
 
         self.record_topology_failure(Instant::now());
@@ -1213,10 +1282,11 @@ impl SonosSystem {
         // the SDK's to report: whatever the caller does next fails with its own
         // error, and a warn here would print on every such command.
         tracing::debug!(
-            tried = speaker_ips.len(),
+            tried = candidates.len(),
             retry_in = ?TOPOLOGY_RETRY_BACKOFF,
             "no speaker returned zone group topology; groups are unknown"
         );
+        None
     }
 
     fn record_topology_failure(&self, at: Instant) {
@@ -2219,28 +2289,44 @@ mod tests {
         assert_eq!(system.speaker("Den").unwrap().id.as_str(), "RINCON_111");
     }
 
+    /// A system that would fetch topology, built without the fetch construction
+    /// runs, so each test drives `ensure_topology_with` itself.
+    fn online_system_at(ips: &[&str]) -> SonosSystem {
+        let devices = ips
+            .iter()
+            .enumerate()
+            .map(|(i, ip)| device(&format!("RINCON_{i:03}"), &format!("Room {i}"), ip))
+            .collect();
+        SonosSystem::assemble(devices, false).unwrap()
+    }
+
+    fn unreachable(_ip: &str) -> Result<ZoneGroupTopologyState, sonos_api::ApiError> {
+        Err(sonos_api::ApiError::NetworkError("unreachable".into()))
+    }
+
     /// After every speaker fails, group lookups do not walk the IPs again
     /// until the backoff has passed; then they try every IP once more.
     #[test]
     fn test_failed_topology_fetch_is_not_retried_within_the_backoff() {
-        // `assemble` builds an online system without the fetch `construct` runs.
-        let devices = vec![
-            device("RINCON_000", "Room 0", "192.0.2.1"),
-            device("RINCON_001", "Room 1", "192.0.2.2"),
-        ];
-        let system = SonosSystem::assemble(devices, false).unwrap();
-        let probes = std::cell::Cell::new(0);
-        let probe = |_ip: &str| -> Result<ZoneGroupTopologyState, sonos_api::ApiError> {
-            probes.set(probes.get() + 1);
-            Err(sonos_api::ApiError::NetworkError("unreachable".into()))
+        use std::sync::atomic::AtomicUsize;
+
+        let system = online_system_at(&["192.0.2.1", "192.0.2.2"]);
+        let probes = Arc::new(AtomicUsize::new(0));
+        let probe: TopologyProbe = {
+            let probes = Arc::clone(&probes);
+            Arc::new(move |ip| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                unreachable(ip)
+            })
         };
+        let probed = || probes.load(Ordering::SeqCst);
 
-        system.ensure_topology_with(probe);
-        assert_eq!(probes.get(), 2, "the first fetch tries every speaker");
+        system.ensure_topology_with(Arc::clone(&probe));
+        assert_eq!(probed(), 2, "the first fetch tries every speaker");
 
-        system.ensure_topology_with(probe);
-        system.ensure_topology_with(probe);
-        assert_eq!(probes.get(), 2, "lookups inside the backoff fetch nothing");
+        system.ensure_topology_with(Arc::clone(&probe));
+        system.ensure_topology_with(Arc::clone(&probe));
+        assert_eq!(probed(), 2, "lookups inside the backoff fetch nothing");
 
         // Backdate the failure past the backoff, as waiting 15 s would.
         let expired = Instant::now()
@@ -2249,10 +2335,100 @@ mod tests {
         system.record_topology_failure(expired);
         system.ensure_topology_with(probe);
         assert_eq!(
-            probes.get(),
+            probed(),
             4,
             "after the backoff every speaker is tried again"
         );
+    }
+
+    /// How long a probe for an asleep or departed speaker takes to fail: far
+    /// longer than a race that does not wait for it may take.
+    const HANG: Duration = Duration::from_secs(3);
+
+    /// A probe for which `answering` returns a one-group topology at once and
+    /// every other IP fails after `fail_after`.
+    fn probe_answered_by(answering: &'static str, fail_after: Duration) -> TopologyProbe {
+        use sonos_api::services::zone_group_topology::{ZoneGroupInfo, ZoneGroupMemberInfo};
+
+        Arc::new(move |ip| {
+            if ip != answering {
+                std::thread::sleep(fail_after);
+                return unreachable(ip);
+            }
+            let member = ZoneGroupMemberInfo::new(
+                "RINCON_000",
+                format!("http://{ip}:1400/xml/device_description.xml"),
+                "Room 0",
+            );
+            Ok(ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+                "RINCON_000",
+                "RINCON_000:1",
+                vec![member],
+            )]))
+        })
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn remember_topology_ip(system: &SonosSystem, s: &str) {
+        *system.topology_ip.lock().unwrap() = Some(ip(s));
+    }
+
+    /// The IP that last answered goes first, and the rest by address.
+    #[test]
+    fn test_topology_candidates_put_the_last_answer_first() {
+        let speakers = [ip("192.168.1.30"), ip("192.168.1.20"), ip("192.168.1.40")];
+
+        assert_eq!(
+            topology_candidates(speakers, Some(ip("192.168.1.40"))),
+            [ip("192.168.1.40"), ip("192.168.1.20"), ip("192.168.1.30")]
+        );
+    }
+
+    /// The remembered IP is in the first round even when it sorts last by
+    /// address, so the speakers ahead of it hanging costs nothing.
+    #[test]
+    fn test_topology_fetch_asks_the_remembered_ip_first() {
+        let system = online_system_at(&["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"]);
+        remember_topology_ip(&system, "192.0.2.4");
+
+        let started = Instant::now();
+        let answered = system.ensure_topology_with(probe_answered_by("192.0.2.4", HANG));
+
+        assert!(started.elapsed() < HANG, "waited {:?}", started.elapsed());
+        assert_eq!(
+            answered, None,
+            "the remembered IP answered, so nothing to save"
+        );
+        assert_eq!(system.state_manager.group_count(), 1);
+    }
+
+    /// A speaker that hangs does not hold up another in its round that
+    /// answers, and the IP that answered is reported for the cache.
+    #[test]
+    fn test_topology_race_takes_the_first_answer() {
+        let system = online_system_at(&["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+        remember_topology_ip(&system, "192.0.2.1");
+
+        let started = Instant::now();
+        let answered = system.ensure_topology_with(probe_answered_by("192.0.2.2", HANG));
+
+        assert!(started.elapsed() < HANG, "waited {:?}", started.elapsed());
+        assert_eq!(answered, Some(ip("192.0.2.2")));
+        assert_eq!(system.state_manager.group_count(), 1);
+    }
+
+    /// When a whole round fails, the speakers after it are still asked.
+    #[test]
+    fn test_topology_race_falls_through_to_the_next_round() {
+        let system = online_system_at(&["192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"]);
+
+        let answered = system.ensure_topology_with(probe_answered_by("192.0.2.4", Duration::ZERO));
+
+        assert_eq!(answered, Some(ip("192.0.2.4")));
+        assert_eq!(system.state_manager.group_count(), 1);
     }
 
     /// The topology polled at startup fills `software_version.get()` with no
