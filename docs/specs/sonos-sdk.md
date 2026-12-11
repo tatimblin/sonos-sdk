@@ -633,9 +633,8 @@ construct(devices, offline = false, seed = noop)      src/system.rs
    process picks the network back up within one pause. The stamp is never cleared, because
    nothing needs it cleared: the next poll only runs once it has expired, and once any topology
    is known, from a poll or a ZoneGroupTopology event (an event with no groups is ignored, so
-   the groups never empty again), `ensure_topology()` returns before reading it. The first
-   attempt, in `construct()`, behaves as before. Tests count polls through
-   `ensure_topology_with(probe)`, which takes the per-speaker fetch as a closure.
+   the groups never empty again), `ensure_topology()` returns before reading it. Tests count
+   polls through `ensure_topology_with(probe)`, which takes the per-speaker fetch as a closure.
 
 4. **Re-key** (`src/system.rs`): the speaker map is rebuilt, this time excluding the devices
    `hidden_speaker_ids()` names: satellites, and each group member topology marks
@@ -1615,7 +1614,6 @@ with one flag rather than requiring each test to remember which methods are safe
 // src/system.rs
 fn ensure_topology(&self) {
     if self.offline || self.state_manager.group_count() > 0 { return; }
-    // ... return if the last poll failed under 15 s ago ...
     // ... SOAP poll every speaker IP ...
 }
 

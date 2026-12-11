@@ -180,26 +180,13 @@ pub struct SonosSystem {
     /// behavior is unchanged.
     offline: bool,
 
-    /// When a topology fetch last found no speaker that answered; `None` until
-    /// one fails.
-    ///
-    /// Every group lookup calls `ensure_topology`, and with groups unknown each
-    /// call would walk every cached IP again at the full connect timeout. The
-    /// TUI looks groups up on every frame and key press, so `ensure_topology`
-    /// skips the walk for [`TOPOLOGY_RETRY_BACKOFF`] after a failure.
-    ///
-    /// Nothing clears it on success, because nothing needs to: a fetch only
-    /// runs once the stamp has expired, and once any topology is known (from a
-    /// fetch or a ZoneGroupTopology event, which never empties the groups)
-    /// `ensure_topology` returns before reading it.
+    /// When a topology fetch last found no speaker; see [`TOPOLOGY_RETRY_BACKOFF`].
     topology_failed_at: Mutex<Option<Instant>>,
 }
 
 const REDISCOVERY_COOLDOWN_SECS: u64 = 30;
 
-/// How long a failed topology fetch holds off the next one. Long enough that a
-/// render loop does not re-probe every frame, short enough that a long-lived
-/// process sees the network come back within one human pause.
+/// How long a failed topology fetch holds off the next one.
 const TOPOLOGY_RETRY_BACKOFF: Duration = Duration::from_secs(15);
 
 impl SonosSystem {
@@ -1164,10 +1151,8 @@ impl SonosSystem {
     /// Topology data is identical from any speaker, so first success wins.
     /// Also refreshes speaker IPs and records satellite IDs from the topology.
     ///
-    /// When no speaker answers, the next [`TOPOLOGY_RETRY_BACKOFF`] of calls
-    /// return at once instead of walking every IP again. Topology that arrives
-    /// by event in the meantime is used at once: the fetch is only attempted
-    /// while no groups are known.
+    /// When no speaker answers, calls return at once for the next
+    /// [`TOPOLOGY_RETRY_BACKOFF`] instead of walking every IP again.
     ///
     /// No-op for offline systems (test constructors), which supply topology
     /// directly via `state_manager.initialize()` instead of polling speakers.
@@ -1186,11 +1171,12 @@ impl SonosSystem {
         if self.offline || self.state_manager.group_count() > 0 {
             return;
         }
-        let failed_at = *self
+        if self
             .topology_failed_at
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if failed_at.is_some_and(|at| at.elapsed() < TOPOLOGY_RETRY_BACKOFF) {
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < TOPOLOGY_RETRY_BACKOFF)
+        {
             return;
         }
 
@@ -2233,38 +2219,20 @@ mod tests {
         assert_eq!(system.speaker("Den").unwrap().id.as_str(), "RINCON_111");
     }
 
-    /// A system that would fetch topology, built without the fetch construction
-    /// runs, so each test drives `ensure_topology_with` itself.
-    fn online_system_at(ips: &[&str]) -> SonosSystem {
-        let devices = ips
-            .iter()
-            .enumerate()
-            .map(|(i, ip)| device(&format!("RINCON_{i:03}"), &format!("Room {i}"), ip))
-            .collect();
-        SonosSystem::assemble(devices, false).unwrap()
-    }
-
-    /// Backdates the failure memo past the backoff, as waiting 15 s would.
-    fn expire_topology_backoff(system: &SonosSystem) {
-        let past = Instant::now()
-            .checked_sub(TOPOLOGY_RETRY_BACKOFF + Duration::from_secs(1))
-            .unwrap();
-        system.record_topology_failure(past);
-    }
-
-    fn unreachable(_ip: &str) -> Result<ZoneGroupTopologyState, sonos_api::ApiError> {
-        Err(sonos_api::ApiError::NetworkError("unreachable".into()))
-    }
-
     /// After every speaker fails, group lookups do not walk the IPs again
     /// until the backoff has passed; then they try every IP once more.
     #[test]
     fn test_failed_topology_fetch_is_not_retried_within_the_backoff() {
-        let system = online_system_at(&["192.0.2.1", "192.0.2.2"]);
+        // `assemble` builds an online system without the fetch `construct` runs.
+        let devices = vec![
+            device("RINCON_000", "Room 0", "192.0.2.1"),
+            device("RINCON_001", "Room 1", "192.0.2.2"),
+        ];
+        let system = SonosSystem::assemble(devices, false).unwrap();
         let probes = std::cell::Cell::new(0);
-        let probe = |ip: &str| {
+        let probe = |_ip: &str| -> Result<ZoneGroupTopologyState, sonos_api::ApiError> {
             probes.set(probes.get() + 1);
-            unreachable(ip)
+            Err(sonos_api::ApiError::NetworkError("unreachable".into()))
         };
 
         system.ensure_topology_with(probe);
@@ -2274,7 +2242,11 @@ mod tests {
         system.ensure_topology_with(probe);
         assert_eq!(probes.get(), 2, "lookups inside the backoff fetch nothing");
 
-        expire_topology_backoff(&system);
+        // Backdate the failure past the backoff, as waiting 15 s would.
+        let expired = Instant::now()
+            .checked_sub(TOPOLOGY_RETRY_BACKOFF + Duration::from_secs(1))
+            .unwrap();
+        system.record_topology_failure(expired);
         system.ensure_topology_with(probe);
         assert_eq!(
             probes.get(),
