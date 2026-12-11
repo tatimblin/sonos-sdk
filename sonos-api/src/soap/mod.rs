@@ -15,13 +15,24 @@ pub(crate) use error::SoapError;
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::sync::LazyLock;
-use std::time::Duration;
-use ureq::http::{Method, Request, Response};
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use ureq::http::{Method, Request, Response, Uri};
 use ureq::Body;
 
 /// The port every Sonos speaker serves UPnP on.
 const SONOS_PORT: u16 = 1400;
+
+/// How long to wait for a speaker to accept a TCP connection.
+///
+/// A live connect on a home LAN takes a few milliseconds. 1.5 s rather than 1 s
+/// leaves room for a portable speaker (a Roam) waking from sleep on weak Wi-Fi.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long a host whose connect failed is skipped (see [`DeadHosts`]).
+const DEAD_HOST_TTL: Duration = Duration::from_secs(30);
 
 /// Element name carrying UPnP fault details, as spelled in the UPnP Device
 /// Architecture specification.
@@ -50,32 +61,140 @@ pub(crate) struct SubscriptionResponse {
 
 /// A minimal SOAP and GENA client.
 ///
-/// Cloning is cheap: every clone shares the singleton's HTTP connection pool.
+/// Cloning is cheap: every clone shares the singleton's HTTP connection pool and
+/// its memo of unreachable hosts.
 #[derive(Debug, Clone)]
 pub(crate) struct SoapClient {
     agent: ureq::Agent,
+    dead_hosts: Arc<DeadHosts>,
 }
 
-/// The one shared client, so every caller shares one connection pool.
-static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient {
-    agent: ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_recv_response(Some(Duration::from_secs(10)))
-            .timeout_recv_body(Some(Duration::from_secs(10)))
-            // A UPnP fault arrives as HTTP 500 with the reason in the body, so
-            // every status must come back as a response whose body can be read.
-            .http_status_as_error(false)
-            // GENA's SUBSCRIBE and UNSUBSCRIBE are not standard HTTP methods.
-            .allow_non_standard_methods(true)
-            .build(),
-    ),
-});
+/// The one shared client, so every caller shares one connection pool and one
+/// memo of unreachable hosts.
+static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(SoapClient::new);
+
+/// Hosts that recently could not be reached, so that each one costs a single
+/// [`CONNECT_TIMEOUT`] rather than one per request.
+///
+/// A host is recorded when a connect times out or fails with host or network
+/// unreachable: the signs of a speaker that is off, asleep or on another
+/// network. A refused connection (the host answered), a slow reply, an HTTP
+/// error status and a SOAP fault are not recorded. For [`DEAD_HOST_TTL`] after
+/// that, every request to the host fails at once with
+/// [`SoapError::Network`]; then the next request tries the network again, so a
+/// long-lived process recovers on its own. A request that gets any response
+/// clears the host. The memo lives in memory only and is never persisted.
+#[derive(Debug, Default)]
+struct DeadHosts {
+    /// When each host was last found unreachable.
+    failed_at: Mutex<HashMap<String, Instant>>,
+}
+
+impl DeadHosts {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+        self.failed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `host` was found unreachable less than [`DEAD_HOST_TTL`] ago.
+    fn is_dead(&self, host: &str) -> bool {
+        self.lock()
+            .get(host)
+            .is_some_and(|failed_at| failed_at.elapsed() < DEAD_HOST_TTL)
+    }
+
+    fn record(&self, host: &str) {
+        self.lock().insert(host.to_string(), Instant::now());
+    }
+
+    fn clear(&self, host: &str) {
+        self.lock().remove(host);
+    }
+}
+
+/// Whether a transport error means the host could not be reached at all, as
+/// opposed to one that answered (refused, replied slowly, replied with an error).
+///
+/// ureq reports a connect that ran out of time as `Timeout::Connect` and passes
+/// other connect failures through as `Io` with the OS error's kind.
+fn is_unreachable(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Timeout(ureq::Timeout::Connect) => true,
+        ureq::Error::Io(e) => matches!(
+            e.kind(),
+            ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable | ErrorKind::NetworkDown
+        ),
+        _ => false,
+    }
+}
+
+/// The host part of `url`, the key of the [`DeadHosts`] memo.
+fn host_of(url: &str) -> Option<String> {
+    Some(url.parse::<Uri>().ok()?.host()?.to_string())
+}
 
 impl SoapClient {
+    /// A client with its own agent and memo.
+    fn new() -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(
+                ureq::Agent::config_builder()
+                    .timeout_connect(Some(CONNECT_TIMEOUT))
+                    .timeout_recv_response(Some(Duration::from_secs(10)))
+                    .timeout_recv_body(Some(Duration::from_secs(10)))
+                    // A UPnP fault arrives as HTTP 500 with the reason in the body, so
+                    // every status must come back as a response whose body can be read.
+                    .http_status_as_error(false)
+                    // GENA's SUBSCRIBE and UNSUBSCRIBE are not standard HTTP methods.
+                    .allow_non_standard_methods(true)
+                    .build(),
+            ),
+            dead_hosts: Arc::default(),
+        }
+    }
+
     /// The process-wide client.
     pub(crate) fn get() -> &'static Self {
         &SHARED_SOAP_CLIENT
+    }
+
+    /// Run one HTTP exchange with `url`, unless its host is in the
+    /// [`DeadHosts`] memo, and update the memo from the outcome.
+    ///
+    /// Any response, whatever its status, proves the host reachable.
+    fn exchange<T>(
+        &self,
+        url: &str,
+        attempt: impl FnOnce() -> Result<T, ureq::Error>,
+    ) -> Result<T, SoapError> {
+        let Some(host) = host_of(url) else {
+            return attempt().map_err(network);
+        };
+        if self.dead_hosts.is_dead(&host) {
+            return Err(SoapError::Network(format!(
+                "{host} is unreachable (connect failed in the last {} s)",
+                DEAD_HOST_TTL.as_secs()
+            )));
+        }
+        match attempt() {
+            Ok(response) => {
+                self.dead_hosts.clear(&host);
+                Ok(response)
+            }
+            Err(e) => {
+                if is_unreachable(&e) {
+                    tracing::debug!(
+                        host,
+                        error = %e,
+                        skip_secs = DEAD_HOST_TTL.as_secs(),
+                        "host unreachable; failing its requests at once for a while"
+                    );
+                    self.dead_hosts.record(&host);
+                }
+                Err(network(e))
+            }
+        }
     }
 
     /// Send a SOAP action and return the raw response body.
@@ -120,13 +239,13 @@ impl SoapClient {
         body: &str,
         action: &str,
     ) -> Result<String, SoapError> {
-        let mut response = self
-            .agent
-            .post(url)
-            .header("Content-Type", "text/xml; charset=\"utf-8\"")
-            .header("SOAPACTION", soap_action)
-            .send(body)
-            .map_err(network)?;
+        let mut response = self.exchange(url, || {
+            self.agent
+                .post(url)
+                .header("Content-Type", "text/xml; charset=\"utf-8\"")
+                .header("SOAPACTION", soap_action)
+                .send(body)
+        })?;
         let status = response.status().as_u16();
         let text = response
             .body_mut()
@@ -217,7 +336,7 @@ impl SoapClient {
             .body(())
             .map_err(|e| SoapError::Network(e.to_string()))?;
 
-        let response = self.agent.run(request).map_err(network)?;
+        let response = self.exchange(url, || self.agent.run(request))?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             Ok(response)
@@ -1007,6 +1126,146 @@ mod tests {
         assert!(heads[0]
             .to_ascii_lowercase()
             .contains("soapaction: \"urn:schemas-upnp-org:service:renderingcontrol:1#setvolume\""));
+    }
+
+    fn connect_timeout() -> ureq::Error {
+        ureq::Error::Timeout(ureq::Timeout::Connect)
+    }
+
+    /// Only "could not reach the host" counts. A refusal, a slow reply or any
+    /// other failure means the host is there.
+    #[test]
+    fn test_is_unreachable_classification() {
+        let io = |kind| ureq::Error::Io(std::io::Error::from(kind));
+        assert!(is_unreachable(&connect_timeout()));
+        assert!(is_unreachable(&io(ErrorKind::HostUnreachable)));
+        assert!(is_unreachable(&io(ErrorKind::NetworkUnreachable)));
+        assert!(is_unreachable(&io(ErrorKind::NetworkDown)));
+
+        assert!(!is_unreachable(&io(ErrorKind::ConnectionRefused)));
+        assert!(!is_unreachable(&io(ErrorKind::ConnectionReset)));
+        assert!(!is_unreachable(&ureq::Error::Timeout(
+            ureq::Timeout::RecvResponse
+        )));
+        assert!(!is_unreachable(&ureq::Error::Timeout(
+            ureq::Timeout::RecvBody
+        )));
+        assert!(!is_unreachable(&ureq::Error::ConnectionFailed));
+    }
+
+    /// After an unreachable connect, requests to that host fail without an
+    /// attempt for 30 s; other hosts are unaffected; then the host is tried again.
+    ///
+    /// The end of the window is tested by back-dating the recorded failure.
+    #[test]
+    fn test_dead_host_fails_fast_then_is_retried() {
+        // A freshly booted machine may not have 30 s of `Instant` history.
+        let Some(expired) = Instant::now().checked_sub(DEAD_HOST_TTL) else {
+            return;
+        };
+        let client = SoapClient::new();
+        let host = "192.0.2.10";
+        let url = "http://192.0.2.10:1400/ZoneGroupTopology/Control";
+        let attempts = std::cell::Cell::new(0);
+        let attempt = |result: Result<(), ureq::Error>| {
+            || {
+                attempts.set(attempts.get() + 1);
+                result
+            }
+        };
+
+        assert!(client
+            .exchange(url, attempt(Err(connect_timeout())))
+            .is_err());
+        assert_eq!(attempts.get(), 1);
+
+        match client.exchange(url, attempt(Ok(()))) {
+            Err(SoapError::Network(msg)) => {
+                assert_eq!(
+                    msg,
+                    "192.0.2.10 is unreachable (connect failed in the last 30 s)"
+                );
+            }
+            other => panic!("expected a memoised Network error, got {other:?}"),
+        }
+        assert_eq!(attempts.get(), 1, "a memoised host must not be contacted");
+
+        client
+            .exchange("http://192.0.2.11:1400/x", attempt(Ok(())))
+            .unwrap();
+        assert_eq!(attempts.get(), 2, "other hosts are still contacted");
+
+        client.dead_hosts.lock().insert(host.into(), expired);
+        client.exchange(url, attempt(Ok(()))).unwrap();
+        assert_eq!(
+            attempts.get(),
+            3,
+            "the host is retried once 30 s have passed"
+        );
+    }
+
+    /// A request already in flight when another one marks the host dead clears
+    /// the mark when it gets a response, so the host is not skipped.
+    #[test]
+    fn test_response_clears_dead_host() {
+        let client = SoapClient::new();
+        let url = "http://192.0.2.30:1400/x";
+
+        client
+            .exchange(url, || {
+                // A concurrent request to the same host times out meanwhile.
+                assert!(client
+                    .exchange(url, || Err::<(), _>(connect_timeout()))
+                    .is_err());
+                Ok(())
+            })
+            .unwrap();
+
+        let mut ran = false;
+        client
+            .exchange(url, || {
+                ran = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(ran, "a host that answered must not stay memoised");
+    }
+
+    /// SOAP control calls and GENA requests both consult the memo before
+    /// opening a connection: the listener here never sees one.
+    #[test]
+    fn test_memoised_host_gets_no_soap_or_gena_traffic() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let client = SoapClient::new();
+        client.dead_hosts.record("127.0.0.1");
+
+        let call = client.call(&format!("{base}/Control"), "urn:x", "GetVolume", "");
+        assert!(matches!(call, Err(SoapError::Network(_))), "{call:?}");
+        let unsubscribe = client.unsubscribe(&format!("{base}/Event"), "uuid:x");
+        assert!(matches!(unsubscribe, Err(SoapError::Network(_))));
+
+        let accepted = listener.accept();
+        assert!(
+            matches!(&accepted, Err(e) if e.kind() == ErrorKind::WouldBlock),
+            "no connection expected, got {accepted:?}"
+        );
+    }
+
+    /// The real agent reports a refused connection as something other than
+    /// unreachable, so a speaker whose port is closed is not memoised.
+    #[test]
+    fn test_refused_connection_is_not_memoised() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = SoapClient::new();
+        let url = format!("http://127.0.0.1:{port}/Control");
+
+        assert!(client.call(&url, "urn:x", "GetVolume", "").is_err());
+        assert!(!client.dead_hosts.is_dead("127.0.0.1"));
     }
 
     #[test]

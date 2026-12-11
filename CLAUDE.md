@@ -103,8 +103,9 @@ cargo check
   version; Browse of `Q:0` reads the tracks)
 - Stateless design - no device state; each operation is independent
 - Owns the HTTP transport as the private `soap` module (`sonos-api/src/soap/`): one
-  process-wide `SoapClient` over a shared `ureq` 3 agent (5 s connect, 10 s response,
-  10 s body). `call()` returns the raw response body as a `String` after rejecting SOAP
+  process-wide `SoapClient` over a shared `ureq` 3 agent (1.5 s connect, 10 s response,
+  10 s body). A host that could not be reached fails at once for 30 s.
+  `call()` returns the raw response body as a `String` after rejecting SOAP
   faults and malformed envelopes (a quick-xml scan), so callers can trust an `Ok`.
   GENA SUBSCRIBE/renew/UNSUBSCRIBE answered with a non-2xx status return
   `ApiError::HttpStatus(u16)`; `ApiError` is `#[non_exhaustive]`
@@ -188,7 +189,7 @@ fails without a network round trip. Operations are declared through the
 text rather than a DOM: it owns transport and fault detection, while response *shape* is
 service-specific and belongs to the operation.
 
-**Stateless Design** - No device state management. Each operation is independent; the only shared state is the SOAP client's HTTP connection pool.
+**Stateless Design** - No device state management. Each operation is independent; the only shared state is the SOAP client's HTTP connection pool and its memo of unreachable hosts.
 
 **Type Safety** - Strong typing for all requests and responses with serde serialization.
 

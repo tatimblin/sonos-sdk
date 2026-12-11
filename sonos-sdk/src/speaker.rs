@@ -1324,8 +1324,8 @@ mod tests {
     /// Compile-time assertion that all action method signatures are correct.
     ///
     /// Never called: each of these calls would open a real TCP connection and
-    /// wait out the SOAP client's 5s connect timeout, yet the assertion is purely
-    /// about types. Type-checking a never-called function still fails the
+    /// wait out the SOAP client's 1.5 s connect timeout, yet the assertion is
+    /// purely about types. Type-checking a never-called function still fails the
     /// build if a signature changes, at zero runtime cost.
     #[allow(dead_code)]
     fn _assert_action_signatures(speaker: &Speaker) {
