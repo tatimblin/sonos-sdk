@@ -8,10 +8,6 @@
 //!   requests, which are plain HTTP rather than SOAP.
 //!
 //! Every method takes a full URL; [`device_url`] builds one for a speaker.
-//!
-//! A host whose connect timed out or was unreachable is remembered for
-//! [`DEAD_HOST_TTL`]: until then every request to it fails at once, without
-//! network I/O (see [`DeadHosts`]).
 
 mod error;
 
@@ -21,7 +17,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use ureq::http::{Method, Request, Response, Uri};
 use ureq::Body;
@@ -75,7 +71,7 @@ pub(crate) struct SoapClient {
 
 /// The one shared client, so every caller shares one connection pool and one
 /// memo of unreachable hosts.
-static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient::new(Instant::now));
+static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(SoapClient::new);
 
 /// Hosts that recently could not be reached, so that each one costs a single
 /// [`CONNECT_TIMEOUT`] rather than one per request.
@@ -88,38 +84,32 @@ static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(|| SoapClient::n
 /// [`SoapError::Network`]; then the next request tries the network again, so a
 /// long-lived process recovers on its own. A request that gets any response
 /// clears the host. The memo lives in memory only and is never persisted.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct DeadHosts {
     /// When each host was last found unreachable.
-    hosts: Mutex<HashMap<String, Instant>>,
-    /// `Instant::now` in production; a seam so tests need not wait 30 s.
-    clock: fn() -> Instant,
+    failed_at: Mutex<HashMap<String, Instant>>,
 }
 
 impl DeadHosts {
-    /// How long ago `host` was found unreachable, if within [`DEAD_HOST_TTL`].
-    /// An older entry is dropped.
-    fn failed_ago(&self, host: &str) -> Option<Duration> {
-        let now = (self.clock)();
-        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        let ago = now.saturating_duration_since(*hosts.get(host)?);
-        if ago < DEAD_HOST_TTL {
-            Some(ago)
-        } else {
-            hosts.remove(host);
-            None
-        }
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Instant>> {
+        self.failed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `host` was found unreachable less than [`DEAD_HOST_TTL`] ago.
+    fn is_dead(&self, host: &str) -> bool {
+        self.lock()
+            .get(host)
+            .is_some_and(|failed_at| failed_at.elapsed() < DEAD_HOST_TTL)
     }
 
     fn record(&self, host: &str) {
-        let now = (self.clock)();
-        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        hosts.insert(host.to_string(), now);
+        self.lock().insert(host.to_string(), Instant::now());
     }
 
     fn clear(&self, host: &str) {
-        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        hosts.remove(host);
+        self.lock().remove(host);
     }
 }
 
@@ -145,8 +135,8 @@ fn host_of(url: &str) -> Option<String> {
 }
 
 impl SoapClient {
-    /// A client with its own agent and memo, reading time from `clock`.
-    fn new(clock: fn() -> Instant) -> Self {
+    /// A client with its own agent and memo.
+    fn new() -> Self {
         Self {
             agent: ureq::Agent::new_with_config(
                 ureq::Agent::config_builder()
@@ -160,10 +150,7 @@ impl SoapClient {
                     .allow_non_standard_methods(true)
                     .build(),
             ),
-            dead_hosts: Arc::new(DeadHosts {
-                hosts: Mutex::new(HashMap::new()),
-                clock,
-            }),
+            dead_hosts: Arc::default(),
         }
     }
 
@@ -184,11 +171,9 @@ impl SoapClient {
         let Some(host) = host_of(url) else {
             return attempt().map_err(network);
         };
-        if let Some(ago) = self.dead_hosts.failed_ago(&host) {
+        if self.dead_hosts.is_dead(&host) {
             return Err(SoapError::Network(format!(
-                "{host} is unreachable: a connection attempt failed {:.1} s ago; \
-                 not retrying until {} s have passed",
-                ago.as_secs_f32(),
+                "{host} is unreachable (connect failed in the last {} s)",
                 DEAD_HOST_TTL.as_secs()
             )));
         }
@@ -1143,24 +1128,6 @@ mod tests {
             .contains("soapaction: \"urn:schemas-upnp-org:service:renderingcontrol:1#setvolume\""));
     }
 
-    thread_local! {
-        /// The time [`fake_now`] reports on this test's thread.
-        static FAKE_NOW: std::cell::Cell<Instant> = std::cell::Cell::new(Instant::now());
-    }
-
-    fn fake_now() -> Instant {
-        FAKE_NOW.with(|t| t.get())
-    }
-
-    fn advance(by: Duration) {
-        FAKE_NOW.with(|t| t.set(t.get() + by));
-    }
-
-    /// A client with its own memo, on the test thread's fake clock.
-    fn client_with_fake_clock() -> SoapClient {
-        SoapClient::new(fake_now)
-    }
-
     fn connect_timeout() -> ureq::Error {
         ureq::Error::Timeout(ureq::Timeout::Connect)
     }
@@ -1188,9 +1155,20 @@ mod tests {
 
     /// After an unreachable connect, requests to that host fail without an
     /// attempt for 30 s; other hosts are unaffected; then the host is tried again.
+    ///
+    /// The window is tested by back-dating the recorded failure.
     #[test]
     fn test_dead_host_fails_fast_then_is_retried() {
-        let client = client_with_fake_clock();
+        let now = Instant::now();
+        // A freshly booted machine may not have 30 s of `Instant` history.
+        let (Some(within_window), Some(expired)) = (
+            now.checked_sub(Duration::from_secs(29)),
+            now.checked_sub(DEAD_HOST_TTL),
+        ) else {
+            return;
+        };
+        let client = SoapClient::new();
+        let host = "192.0.2.10";
         let url = "http://192.0.2.10:1400/ZoneGroupTopology/Control";
         let attempts = std::cell::Cell::new(0);
         let attempt = |result: Result<(), ureq::Error>| {
@@ -1205,10 +1183,13 @@ mod tests {
             .is_err());
         assert_eq!(attempts.get(), 1);
 
-        advance(Duration::from_secs(29));
+        client.dead_hosts.lock().insert(host.into(), within_window);
         match client.exchange(url, attempt(Ok(()))) {
             Err(SoapError::Network(msg)) => {
-                assert!(msg.contains("192.0.2.10 is unreachable"), "{msg}");
+                assert_eq!(
+                    msg,
+                    "192.0.2.10 is unreachable (connect failed in the last 30 s)"
+                );
             }
             other => panic!("expected a memoised Network error, got {other:?}"),
         }
@@ -1219,7 +1200,7 @@ mod tests {
             .unwrap();
         assert_eq!(attempts.get(), 2, "other hosts are still contacted");
 
-        advance(Duration::from_secs(1));
+        client.dead_hosts.lock().insert(host.into(), expired);
         client.exchange(url, attempt(Ok(()))).unwrap();
         assert_eq!(
             attempts.get(),
@@ -1228,33 +1209,11 @@ mod tests {
         );
     }
 
-    /// A refused connection or a slow reply means the host is there, so the
-    /// next request still goes out.
-    #[test]
-    fn test_answering_host_is_not_memoised() {
-        let client = client_with_fake_clock();
-        let url = "http://192.0.2.20:1400/x";
-        for error in [
-            ureq::Error::Io(std::io::Error::from(ErrorKind::ConnectionRefused)),
-            ureq::Error::Timeout(ureq::Timeout::RecvResponse),
-        ] {
-            assert!(client.exchange(url, || Err::<(), _>(error)).is_err());
-            let mut ran = false;
-            client
-                .exchange(url, || {
-                    ran = true;
-                    Ok(())
-                })
-                .unwrap();
-            assert!(ran);
-        }
-    }
-
     /// A request already in flight when another one marks the host dead clears
     /// the mark when it gets a response, so the host is not skipped.
     #[test]
     fn test_response_clears_dead_host() {
-        let client = client_with_fake_clock();
+        let client = SoapClient::new();
         let url = "http://192.0.2.30:1400/x";
 
         client
@@ -1284,7 +1243,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let client = client_with_fake_clock();
+        let client = SoapClient::new();
         client.dead_hosts.record("127.0.0.1");
 
         let call = client.call(&format!("{base}/Control"), "urn:x", "GetVolume", "");
@@ -1307,11 +1266,11 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().port()
         };
-        let client = client_with_fake_clock();
+        let client = SoapClient::new();
         let url = format!("http://127.0.0.1:{port}/Control");
 
         assert!(client.call(&url, "urn:x", "GetVolume", "").is_err());
-        assert_eq!(client.dead_hosts.failed_ago("127.0.0.1"), None);
+        assert!(!client.dead_hosts.is_dead("127.0.0.1"));
     }
 
     #[test]

@@ -1895,9 +1895,9 @@ mod tests {
     ///
     /// The device IP is in RFC 5737 TEST-NET-3, which is guaranteed
     /// unroutable. If construction ever polls it again, the SOAP client's 1.5 s
-    /// connect timeout blows the 500 ms bound (still well above it, so the
-    /// guard holds); a lookup miss re-enabling SSDP costs 3s more. A wall-clock
-    /// bound is the only way to assert absence of I/O without a mock transport.
+    /// connect timeout exceeds the 500 ms bound; a lookup miss re-enabling SSDP
+    /// costs 3s more. A wall-clock bound is the only way to assert absence of
+    /// I/O without a mock transport.
     #[test]
     fn test_from_devices_offline_makes_no_network_calls() {
         let devices = vec![Device {

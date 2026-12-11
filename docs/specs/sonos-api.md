@@ -741,17 +741,14 @@ so a command touching several such speakers took tens of seconds.
 | Refused connection, slow reply (receive timeout), other errors | Unchanged: the host answered, or the failure says nothing about reachability |
 
 For `DEAD_HOST_TTL` (30 s) after a host is recorded, `call`, `subscribe`, `renew` and
-`unsubscribe` to it return `SoapError::Network("{host} is unreachable: ...")` at once, with no
-network I/O; that is `ApiError::NetworkError` to callers, so `SdkError::is_network_error()`
-still holds. The first request after 30 s goes to the network again, so a long-lived process
-(`sonos-events`' retrying SUBSCRIBEs and polls) recovers on its own; requests in between fail
-fast instead of each waiting 1.5 s. Those fast failures still advance a caller's retry
-backoff: `sonos-events`' SUBSCRIBE backoff (2 s doubling) can reach 32-64 s inside the window,
-so a speaker that wakes may be resubscribed up to one backoff step after the 30 s ends. Two
-requests racing to a host not yet recorded can each pay one connect timeout before the first
-records it. The memo is per process, in memory only, and never
-persisted. The clock is a `fn() -> Instant` field, `Instant::now` in production, so tests drive
-the 30 s window without sleeping.
+`unsubscribe` to it return `SoapError::Network("{host} is unreachable (connect failed in the
+last 30 s)")` at once, with no network I/O; that is `ApiError::NetworkError` to callers. The
+first request after 30 s goes to the network again, so a long-lived process (`sonos-events`'
+retrying SUBSCRIBEs and polls) recovers on its own. The fast failures still advance a caller's
+retry backoff, so a speaker that wakes may be resubscribed up to one backoff step after the
+30 s ends. Two requests racing to a host not yet recorded can each pay one connect timeout. The
+memo is per process and in memory only. Tests cover the window by back-dating a recorded
+failure.
 
 **Control responses** go through `control_result(status, body, action)`:
 
@@ -803,7 +800,6 @@ not a reason to abandon a working subscription.
 | Global singleton | Per-client agents | Shares one pool across every client and thread |
 | Fixed timeouts | Caller-configurable | No caller has needed different values |
 | Memo unreachable hosts for 30 s | Retry every request | Each retry cost a full connect timeout. A speaker that wakes inside the window is skipped for at most 30 s |
-| Refused connections not memoised | Memoise every connect error | A refusal is immediate, so there is nothing to save, and the host is up |
 | Fall back to the requested timeout | Fail on a bad `TIMEOUT` header | Tolerates non-compliant firmware |
 
 ### 4.7 Feature: Browsing ContentDirectory containers
