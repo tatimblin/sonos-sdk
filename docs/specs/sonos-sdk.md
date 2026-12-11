@@ -641,18 +641,13 @@ construct(devices, offline = false, seed = set topology_ip)   src/system.rs
 
    **Which speakers it asks, and in what order.** `topology_candidates()` orders the IPs: first
    the one that last answered (`topology_ip`, persisted in the discovery cache, §4.6), then the
-   rest by address, with Roam, Move and Sub models last (`probed_last()`: battery speakers sleep
-   off their charger, and a Sub is always a satellite). The order used to come from a `HashMap`,
-   so the first speaker asked changed from run to run and could be an asleep Roam that cost the
-   whole connect timeout. Other satellites carry ordinary model names and cannot be recognised
-   before topology is known; the remembered IP is the sturdier signal, and the model rule only
-   orders a run with no remembered IP or one whose remembered IP failed. `race_topology()` then
+   rest by address, so the order is the same every run. `race_topology()` then
    asks `TOPOLOGY_RACE_WIDTH` (3) candidates at a time, each on its own thread, and takes the
    first answer; the next 3 are asked only once all of a round have failed. The probes run on
    detached threads, not `std::thread::scope`, because a scope waits for its slowest thread,
    which is exactly the hanging probe the race exists to skip. A losing probe ends within the
    SOAP client's timeouts and its answer is dropped. Every speaker returns the same topology, so
-   the extra requests (about 9 KB each) are harmless. When the IP that answered differs from
+   the extra requests are harmless. When the IP that answered differs from
    `topology_ip`, `ensure_topology()` stores it and calls `cache::save_topology_ip()`; a run
    whose remembered IP answered writes nothing.
 
@@ -1163,7 +1158,7 @@ Household topology changes rarely.
 | `load()` | Reads `cache.json`; rejects a file declaring more than 256 devices |
 | `save()` | Writes `cache.json.tmp` then renames, removing the temp file if the rename fails. Takes the `topology_ip` to keep, so a rediscovery does not forget it |
 | `topology_ip` | Optional field: the IP that last answered the topology fetch (§3.1 step 3). `#[serde(default)]` and omitted when `None`, so caches written before it load, and an older SDK, which does not deny unknown fields, ignores it |
-| `save_topology_ip()` | Rewrites the cache with a new `topology_ip` only when it differs, keeping the device list and `cached_at`, so the TTL still counts from the last discovery |
+| `save_topology_ip()` | Rewrites the cache with a new `topology_ip`, keeping the device list and `cached_at`, so the TTL still counts from the last discovery. `ensure_topology()` calls it only when a different IP answered |
 | `is_stale()` | Older than the TTL — **or** stamped in the future, which means a clock change rather than a fresh cache |
 
 A `speaker()` lookup that misses triggers `try_rediscover()` (`src/system.rs`), rate-limited

@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use sonos_discovery::Device;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
@@ -23,12 +24,9 @@ fn now_secs() -> u64 {
 pub(crate) struct CachedDevices {
     pub devices: Vec<Device>,
     pub cached_at: u64, // seconds since UNIX_EPOCH
-    /// The IP that last answered the topology fetch, which `ensure_topology`
-    /// tries first. Absent in caches written before it existed, which load as
-    /// `None`; an older SDK ignores the field, since nothing here denies
-    /// unknown fields.
+    /// The IP that last answered the topology fetch; absent in older caches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub topology_ip: Option<String>,
+    pub topology_ip: Option<IpAddr>,
 }
 
 pub(crate) fn cache_dir() -> Option<PathBuf> {
@@ -74,7 +72,7 @@ fn load_from(dir: &Path) -> Option<CachedDevices> {
 
 /// Write `devices` stamped now, keeping `topology_ip` (the caller's copy of
 /// the value the file held) so a rediscovery does not forget it.
-pub(crate) fn save(devices: &[Device], topology_ip: Option<&str>) -> Result<(), io::Error> {
+pub(crate) fn save(devices: &[Device], topology_ip: Option<IpAddr>) -> Result<(), io::Error> {
     let dir = cache_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cache dir not found"))?;
     write_to(
@@ -82,31 +80,26 @@ pub(crate) fn save(devices: &[Device], topology_ip: Option<&str>) -> Result<(), 
         &CachedDevices {
             devices: devices.to_vec(),
             cached_at: now_secs(),
-            topology_ip: topology_ip.map(str::to_owned),
+            topology_ip,
         },
     )
 }
 
 /// Record `ip` as the topology fetch's last answer, leaving the device list
 /// and `cached_at` alone so the TTL still counts from the last discovery.
-///
-/// Rewrites the file only when the stored IP differs, so a run whose first
-/// candidate answered writes nothing. Without a readable cache there is
-/// nothing to amend, and the next save starts without the hint.
-pub(crate) fn save_topology_ip(ip: &str) -> Result<(), io::Error> {
+/// Without a readable cache there is nothing to amend, and the next save
+/// starts without the hint.
+pub(crate) fn save_topology_ip(ip: IpAddr) -> Result<(), io::Error> {
     let dir = cache_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cache dir not found"))?;
     save_topology_ip_in(&dir, ip)
 }
 
-fn save_topology_ip_in(dir: &Path, ip: &str) -> Result<(), io::Error> {
+fn save_topology_ip_in(dir: &Path, ip: IpAddr) -> Result<(), io::Error> {
     let Some(mut cached) = load_from(dir) else {
         return Ok(());
     };
-    if cached.topology_ip.as_deref() == Some(ip) {
-        return Ok(());
-    }
-    cached.topology_ip = Some(ip.to_owned());
+    cached.topology_ip = Some(ip);
     write_to(dir, &cached)
 }
 
@@ -164,10 +157,10 @@ mod tests {
         assert_eq!(cached.topology_ip, None);
     }
 
-    /// The topology IP is written only when it changes, and never moves
+    /// The topology IP is stored as a plain string and never moves
     /// `cached_at`, so the TTL still counts from the last discovery.
     #[test]
-    fn test_save_topology_ip_rewrites_only_on_change() {
+    fn test_save_topology_ip_keeps_cached_at() {
         let dir = scratch_dir("topology-ip");
         let written = CachedDevices {
             devices: vec![device("192.168.1.10")],
@@ -176,17 +169,13 @@ mod tests {
         };
         write_to(&dir, &written).unwrap();
 
-        save_topology_ip_in(&dir, "192.168.1.10").unwrap();
+        let ip: IpAddr = "192.168.1.10".parse().unwrap();
+        save_topology_ip_in(&dir, ip).unwrap();
         let cached = load_from(&dir).unwrap();
-        assert_eq!(cached.topology_ip.as_deref(), Some("192.168.1.10"));
+        assert_eq!(cached.topology_ip, Some(ip));
         assert_eq!(cached.cached_at, 1_700_000_000);
-
-        let path = dir.join("cache.json");
-        let before = fs::metadata(&path).unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        save_topology_ip_in(&dir, "192.168.1.10").unwrap();
-        let after = fs::metadata(&path).unwrap().modified().unwrap();
-        assert_eq!(before, after, "an unchanged IP does not rewrite the file");
+        let json = fs::read_to_string(dir.join("cache.json")).unwrap();
+        assert!(json.contains(r#""topology_ip":"192.168.1.10""#), "{json}");
 
         fs::remove_dir_all(&dir).unwrap();
     }
