@@ -80,6 +80,7 @@ pub enum DeviceEvent {
 }
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 /// Discover all Sonos devices on the local network with a default 3-second timeout.
@@ -135,8 +136,8 @@ pub fn get_with_timeout(timeout: Duration) -> Vec<Device> {
 /// addresses a user entered). Each address's device description is fetched
 /// from port 1400 and checked as discovery checks an SSDP answer, so the
 /// devices match what [`get`] returns. An address that does not answer within
-/// 3 seconds, or is not a Sonos speaker, is skipped. Addresses are read 16
-/// at a time.
+/// 3 seconds, or is not a Sonos speaker, is skipped. Up to 16 addresses are
+/// read at once.
 ///
 /// # Examples
 ///
@@ -150,39 +151,49 @@ pub fn get_from_ips(ips: impl IntoIterator<Item = Ipv4Addr>) -> Vec<Device> {
 }
 
 /// How many addresses `from_addrs` reads at once.
-const LOOKUP_BATCH: usize = 16;
+const LOOKUP_WORKERS: usize = 16;
 
-/// Reads [`LOOKUP_BATCH`] addresses at a time, so dead addresses cost the
-/// timeout once per batch rather than once each, and a long list cannot start
-/// a thread per address.
+/// Reads the addresses with up to [`LOOKUP_WORKERS`] threads pulling from one
+/// queue, so a dead address holds up only its own worker, and a long list
+/// cannot start a thread per address. Each device is sent as it is found, so
+/// a lookup that panics loses only its own address.
 fn from_addrs(addrs: impl IntoIterator<Item = SocketAddrV4>) -> Vec<Device> {
     let mut addrs: Vec<SocketAddrV4> = addrs.into_iter().collect();
     addrs.sort();
     addrs.dedup();
-    let mut devices = Vec::new();
-    for batch in addrs.chunks(LOOKUP_BATCH) {
+    let workers = addrs.len().min(LOOKUP_WORKERS);
+    let queue = Mutex::new(addrs.into_iter());
+    let next = || queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+    let (found, devices) = mpsc::channel();
+
+    std::thread::scope(|scope| {
         #[allow(
             clippy::needless_collect,
-            reason = "spawn every lookup in the batch before joining any, so they run concurrently"
+            reason = "spawn every worker before joining any, so they run concurrently"
         )]
-        let lookups: Vec<_> = batch
-            .iter()
-            .map(|&addr| {
-                let lookup = std::thread::spawn(move || {
-                    DiscoveryIterator::from_addr(addr.into(), Duration::from_secs(3)).next()
-                });
-                (addr, lookup)
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let found = found.clone();
+                scope.spawn(move || {
+                    while let Some(addr) = next() {
+                        let mut lookup =
+                            DiscoveryIterator::from_addr(addr.into(), Duration::from_secs(3));
+                        if let Some(DeviceEvent::Found(device)) = lookup.next() {
+                            let _ = found.send(device);
+                        }
+                    }
+                })
             })
             .collect();
-        for (addr, lookup) in lookups {
-            match lookup.join() {
-                Ok(Some(DeviceEvent::Found(device))) => devices.push(device),
-                Ok(None) => {}
-                Err(_) => tracing::warn!(%addr, "speaker lookup panicked; skipping it"),
+        // Joined here, so a panic is logged instead of re-raised by `scope`.
+        for handle in handles {
+            if handle.join().is_err() {
+                tracing::warn!("a speaker lookup panicked; skipping its address");
             }
         }
-    }
-    devices
+    });
+    drop(found);
+    devices.into_iter().collect()
 }
 
 /// Get an iterator for discovering Sonos devices with a default 3-second timeout.

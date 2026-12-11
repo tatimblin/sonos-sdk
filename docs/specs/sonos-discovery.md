@@ -404,9 +404,10 @@ that match what discovery returns, so it can hand them to the SDK.
 
 Each address becomes the location `http://{ip}:1400/xml/device_description.xml` and goes
 through the same steps as an SSDP answer: description fetch, Sonos validation, IP extraction
-(`DiscoveryIterator::from_addr`). The addresses are deduplicated, then read 16 at a time,
-each on its own thread, so a batch of dead addresses costs the 3 s timeout once. A lookup
-thread that panics is logged at `warn` and skipped. IPv4 only, like SSDP: the signature takes
+(`DiscoveryIterator::from_addr`). The addresses are deduplicated, then read by up to 16
+worker threads pulling from one queue, so a dead address holds up only its own worker. Each
+device is sent on a channel as it is found, so a lookup that panics loses only its own address;
+the panic is logged at `warn`. IPv4 only, like SSDP: the signature takes
 `Ipv4Addr`, since an IPv6 location's bracketed host would not parse as a `Device` address.
 
 #### Trade-offs
@@ -414,7 +415,7 @@ thread that panics is logged at `warn` and skipped. IPv4 only, like SSDP: the si
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
 | Reuse the SSDP answer pipeline | A separate fetch-and-parse path | One definition of what counts as a Sonos speaker |
-| Read addresses 16 at a time | One at a time; or all at once | Measured on a real household: 6.1 s for 8 addresses, 2 of them dead, one at a time. A thread per address would let a long list (a whole subnet) exhaust threads |
+| Up to 16 workers on one queue | One at a time; all at once; fixed batches of 16 | Measured on a real household: 6.1 s for 8 addresses, 2 of them dead, one at a time. A thread per address would let a long list (a whole subnet) exhaust threads, and fixed batches made one dead address cost the whole batch 3 s |
 | Fixed port 1400 | Take `SocketAddr`s | Every Sonos speaker serves on 1400; the internal `from_addrs` takes addresses so tests can use an ephemeral port |
 
 ---

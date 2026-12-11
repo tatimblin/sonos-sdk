@@ -310,19 +310,22 @@ impl SonosSystem {
         })
     }
 
-    /// Create a SonosSystem from the speakers at known IP addresses, for an
+    /// Create a SonosSystem from known speaker IP addresses, for an
     /// application that finds speakers its own way.
     ///
-    /// Never runs SSDP and never reads or writes the disk cache. Each address's
-    /// device description is read from port 1400; an address that does not
-    /// answer within 3 seconds, or is not a Sonos speaker, is left out. Topology
-    /// is then fetched as [`Self::new`] does.
+    /// One reachable speaker is enough. Each address's device description is
+    /// read from port 1400 (an address that does not answer within 3 seconds,
+    /// or is not a Sonos speaker, is left out). Then one of them is asked for
+    /// the household topology, and every member it lists that `ips` left out
+    /// is looked up the same way.
     ///
-    /// Pass every speaker you know of: a lookup of a speaker missing from `ips`
-    /// returns `None`, where [`Self::new`] would rerun SSDP to look for it.
-    /// IPv4 only, like SSDP discovery.
+    /// Never runs SSDP and never reads or writes the disk cache, so a speaker
+    /// that misses both lookups stays missing: `speaker(name)` returns `None`
+    /// for it, where a [`Self::new`] system would rerun SSDP. Build a new
+    /// system to pick it up. IPv4 only, like SSDP discovery.
     ///
-    /// Returns `Err(SdkError::DiscoveryFailed)` when no address is a Sonos speaker.
+    /// Returns `Err(SdkError::DiscoveryFailed)` when no speaker is found, or
+    /// only satellites and the hidden halves of stereo pairs are.
     ///
     /// ```no_run
     /// # use std::net::Ipv4Addr;
@@ -331,13 +334,60 @@ impl SonosSystem {
     /// # Ok::<(), sonos_sdk::SdkError>(())
     /// ```
     pub fn from_ips(ips: impl IntoIterator<Item = Ipv4Addr>) -> Result<Self, SdkError> {
-        let devices = sonos_discovery::get_from_ips(ips);
+        let client = SonosClient::new();
+        let probe: TopologyProbe =
+            Arc::new(move |ip| sonos_api::services::zone_group_topology::state::poll(&client, ip));
+        Self::from_ips_with(
+            ips.into_iter().collect(),
+            sonos_discovery::get_from_ips,
+            probe,
+        )
+    }
+
+    /// [`Self::from_ips`] with the device lookup and topology fetch passed in,
+    /// so tests can run it without a network.
+    fn from_ips_with(
+        ips: Vec<Ipv4Addr>,
+        lookup: impl Fn(Vec<Ipv4Addr>) -> Vec<Device>,
+        probe: TopologyProbe,
+    ) -> Result<Self, SdkError> {
+        let mut devices = lookup(ips);
+        let ips = devices.iter().filter_map(|d| d.ip_address.parse().ok());
+        let topology = race_topology(&topology_candidates(ips, None), &probe);
+
+        if let Some((_, _, state)) = &topology {
+            let known: HashSet<SpeakerId> = devices.iter().map(|d| SpeakerId::new(&d.id)).collect();
+            let missing = sonos_state::decode_topology_event(state)
+                .speaker_ips
+                .into_iter()
+                .filter(|(id, _)| !known.contains(id))
+                .filter_map(|(_, ip)| match ip {
+                    IpAddr::V4(ip) => Some(ip),
+                    IpAddr::V6(_) => None,
+                })
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                devices.extend(lookup(missing));
+            }
+        }
+
         if devices.is_empty() {
             return Err(SdkError::DiscoveryFailed(
                 "no Sonos speaker answered at the given addresses".to_string(),
             ));
         }
-        Self::construct(devices, Discovery::Caller, |_| {})
+        // Hand construction the topology already fetched, rather than fetching
+        // it again, or the failure, so it does not retry at once.
+        let system = Self::construct(devices, Discovery::Caller, |system| match topology {
+            Some((_, observed, state)) => system.apply_polled_topology(&state, observed),
+            None => system.record_topology_failure(Instant::now()),
+        })?;
+        if system.speakers().is_empty() {
+            return Err(SdkError::DiscoveryFailed(
+                "only satellites or hidden stereo-pair speakers answered".to_string(),
+            ));
+        }
+        Ok(system)
     }
 
     /// Create a SonosSystem from pre-discovered devices WITHOUT any network I/O.
@@ -836,8 +886,9 @@ impl SonosSystem {
     /// speaker was discovered under, which still finds a renamed speaker by
     /// its old name until the next rediscovery.
     ///
-    /// If neither matches, triggers an SSDP rediscovery (rate-limited to once
-    /// per 30s) before returning `None`.
+    /// If neither matches, a [`Self::new`] system runs an SSDP rediscovery
+    /// (rate-limited to once per 30s) before returning `None`. A
+    /// [`Self::from_ips`] system returns `None` at once.
     ///
     /// # Example
     ///
@@ -2479,6 +2530,83 @@ mod tests {
 
         assert_eq!(answered, Some(ip("192.0.2.4")));
         assert_eq!(system.state_manager.group_count(), 1);
+    }
+
+    /// A household of `(uuid, ip, invisible)` members in one group, as every
+    /// speaker reports it, and a device lookup that answers for `reachable`.
+    fn household(
+        members: &'static [(&'static str, &'static str, bool)],
+        reachable: &'static [&'static str],
+    ) -> (impl Fn(Vec<Ipv4Addr>) -> Vec<Device>, TopologyProbe) {
+        use sonos_api::services::zone_group_topology::{ZoneGroupInfo, ZoneGroupMemberInfo};
+
+        let lookup = move |ips: Vec<Ipv4Addr>| {
+            ips.into_iter()
+                .filter(|ip| reachable.contains(&ip.to_string().as_str()))
+                .filter_map(|ip| {
+                    let (uuid, ..) = members.iter().find(|m| m.1 == ip.to_string())?;
+                    Some(device(uuid, uuid, &ip.to_string()))
+                })
+                .collect()
+        };
+        let probe: TopologyProbe = Arc::new(move |_ip| {
+            let infos = members
+                .iter()
+                .map(|&(uuid, ip, invisible)| {
+                    let mut member = ZoneGroupMemberInfo::new(
+                        uuid,
+                        format!("http://{ip}:1400/xml/device_description.xml"),
+                        uuid,
+                    );
+                    if invisible {
+                        member.invisible = "1".to_string();
+                    }
+                    member
+                })
+                .collect();
+            let coordinator = members[0].0;
+            Ok(ZoneGroupTopologyState::new(vec![ZoneGroupInfo::new(
+                coordinator,
+                format!("{coordinator}:1"),
+                infos,
+            )]))
+        });
+        (lookup, probe)
+    }
+
+    /// One reachable IP is enough: the members its topology lists are looked
+    /// up too.
+    #[test]
+    fn test_from_ips_finds_the_speakers_it_was_not_given() {
+        let (lookup, probe) = household(
+            &[
+                ("RINCON_A", "192.0.2.1", false),
+                ("RINCON_B", "192.0.2.2", false),
+            ],
+            &["192.0.2.1", "192.0.2.2"],
+        );
+
+        let system =
+            SonosSystem::from_ips_with(vec![Ipv4Addr::new(192, 0, 2, 1)], lookup, probe).unwrap();
+
+        assert!(system.speaker("RINCON_B").is_some());
+        assert_eq!(system.speakers().len(), 2);
+    }
+
+    /// Finding only the hidden half of a stereo pair is finding no speaker.
+    #[test]
+    fn test_from_ips_with_only_a_hidden_speaker_fails() {
+        let (lookup, probe) = household(
+            &[
+                ("RINCON_A", "192.0.2.1", false),
+                ("RINCON_B", "192.0.2.2", true),
+            ],
+            &["192.0.2.2"],
+        );
+
+        let result = SonosSystem::from_ips_with(vec![Ipv4Addr::new(192, 0, 2, 2)], lookup, probe);
+
+        assert!(matches!(result, Err(SdkError::DiscoveryFailed(_))));
     }
 
     /// A `from_ips()` system fetches topology but reports no IP for the cache,
