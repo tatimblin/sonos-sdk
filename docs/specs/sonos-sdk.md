@@ -596,6 +596,7 @@ construct(devices, offline = false, seed = noop)      src/system.rs
         +-- ensure_topology()                         src/system.rs
         |     SOAP-polls zone_group_topology::state::poll per speaker
         |     until one answers; applies IP updates, then initialize(topology)
+        |     (after a failure, skipped for 15 s: topology_failed_at)
         |
         +-- rebuild_speakers_excluding_satellites()   src/system.rs
         |     rebuilds the name map now that satellite IDs are known
@@ -622,6 +623,18 @@ construct(devices, offline = false, seed = noop)      src/system.rs
    `group.name.get()` have a value with no watch. Doing this *before* any subscription exists means group
    structure is already known when the first AVTransport event arrives, so coordinator
    suppression and member propagation work from event one.
+
+   Every group lookup (`groups()`, `group()`, `group_by_id()`, `group_for_speaker()`) calls
+   `ensure_topology()` again while no groups are known. When no speaker answers, it stamps
+   `topology_failed_at`, and for the next `TOPOLOGY_RETRY_BACKOFF` (15 s) those calls return
+   without polling. Without the stamp, a caller off the home network paid the connect timeout
+   per cached IP on every lookup, and the TUI looks groups up on every frame and key press.
+   15 s is long enough that a render loop does not re-poll, and short enough that a long-lived
+   process picks the network back up within one pause. The stamp is never cleared, because
+   nothing needs it cleared: the next poll only runs once it has expired, and once any topology
+   is known, from a poll or a ZoneGroupTopology event (an event with no groups is ignored, so
+   the groups never empty again), `ensure_topology()` returns before reading it. Tests count
+   polls through `ensure_topology_with(probe)`, which takes the per-speaker fetch as a closure.
 
 4. **Re-key** (`src/system.rs`): the speaker map is rebuilt, this time excluding the devices
    `hidden_speaker_ids()` names: satellites, and each group member topology marks
@@ -1582,7 +1595,7 @@ both are catastrophic in a test process where the device IPs are synthetic:
 
 1. **Construction** — `ensure_topology()` (`src/system.rs`) SOAP-polls
    `zone_group_topology::state::poll` against every known speaker IP whenever
-   `group_count() == 0`. Each unreachable IP costs the SOAP client's 1.5 s connect timeout once per 30 s (plus
+   `group_count() == 0` and no failed poll is under 15 s old. Each unreachable IP costs the SOAP client's 1.5 s connect timeout once per 30 s (plus
    up to 10s each for the response and body when a host accepts but stalls), serially.
 2. **Lookup miss** — `speaker(name)` that misses calls `try_rediscover()` (`src/system.rs`),
    a 3s SSDP sweep rate-limited by `REDISCOVERY_COOLDOWN_SECS = 30`. Property tests
