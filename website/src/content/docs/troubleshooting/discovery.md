@@ -100,6 +100,14 @@ curl -s http://192.168.1.100:1400/xml/device_description.xml | head -5
 
 If this returns XML, your machine can reach the device. If it times out, there's a network routing issue between your machine and the speaker.
 
+If the speakers answer here but SSDP still finds none (multicast is blocked, or
+they sit on another subnet you can route to), skip SSDP and pass their
+addresses:
+
+```rust
+let sonos = SonosSystem::from_ips(["192.168.1.100".parse()?, "192.168.1.101".parse()?])?;
+```
+
 ## Still stuck?
 
 - Verify your Sonos system is set up and working via the official Sonos app

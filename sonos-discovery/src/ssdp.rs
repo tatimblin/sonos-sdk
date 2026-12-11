@@ -4,7 +4,8 @@
 //! on the local network. It is not part of the public API.
 
 use crate::error::{DiscoveryError, Result};
-use std::net::{Ipv4Addr, UdpSocket};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
 /// SSDP multicast group and port for UPnP discovery
@@ -124,8 +125,7 @@ fn search_on_interface(
     request: &str,
     timeout: Duration,
 ) -> std::result::Result<Vec<SsdpResponse>, String> {
-    let socket =
-        UdpSocket::bind((ip, 0)).map_err(|e| format!("{ip}: failed to bind UDP socket: {e}"))?;
+    let socket = probe_socket(ip).map_err(|e| format!("{ip}: failed to open UDP socket: {e}"))?;
 
     // Best-effort: some interfaces reject this but can still send M-SEARCH.
     let _ = socket.set_multicast_loop_v4(true);
@@ -137,6 +137,19 @@ fn search_on_interface(
         .map_err(|e| format!("{ip}: failed to send M-SEARCH: {e}"))?;
 
     Ok(collect_responses(&socket, ip, timeout))
+}
+
+/// A UDP socket bound to `ip` whose multicast datagrams leave from `ip`.
+///
+/// Binding to an interface's address sets the source address only. On
+/// Windows and macOS the outgoing interface of a multicast datagram still
+/// comes from the multicast routing table, so without `IP_MULTICAST_IF` every
+/// per-interface M-SEARCH can leave through the same default adapter.
+fn probe_socket(ip: Ipv4Addr) -> std::io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_multicast_if_v4(&ip)?;
+    socket.bind(&SocketAddrV4::new(ip, 0).into())?;
+    Ok(socket.into())
 }
 
 /// Read SSDP responses from `socket` until `timeout` has elapsed.
@@ -263,6 +276,17 @@ fn extract_header_value(line: &str, header: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_socket_sends_multicast_from_its_own_interface() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let socket = probe_socket(ip).unwrap();
+        assert_eq!(
+            socket2::SockRef::from(&socket).multicast_if_v4().unwrap(),
+            ip
+        );
+        assert_eq!(socket.local_addr().unwrap().ip(), ip);
+    }
 
     #[test]
     fn test_is_usable_ipv4_excludes_unroutable() {

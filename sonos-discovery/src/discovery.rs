@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::ssdp::{SsdpClient, SsdpResponse};
 use crate::DeviceEvent;
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::time::Duration;
 use ureq::Agent;
 
@@ -58,6 +59,25 @@ impl DiscoveryIterator {
             seen_locations: HashSet::new(),
             http_client,
         })
+    }
+
+    /// An iterator that yields the speaker at `addr`, if one answers, with no
+    /// SSDP: its device description is fetched and checked exactly as an SSDP
+    /// answer's would be. The address stands in for the SSDP answer that would
+    /// have pointed at it.
+    pub(crate) fn from_addr(addr: SocketAddr, timeout: Duration) -> Self {
+        Self {
+            ssdp_client: None,
+            ssdp_buffer: vec![SsdpResponse {
+                location: format!("http://{addr}/xml/device_description.xml"),
+                urn: "urn:schemas-upnp-org:device:ZonePlayer:1".to_string(),
+                usn: String::new(),
+                server: None,
+            }],
+            buffer_index: 0,
+            seen_locations: HashSet::new(),
+            http_client: Self::http_agent(timeout),
+        }
     }
 
     /// Build the HTTP agent used to fetch device descriptions.

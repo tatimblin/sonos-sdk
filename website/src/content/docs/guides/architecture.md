@@ -44,6 +44,12 @@ let sonos = SonosSystem::new()?; // cached devices, or SSDP
 let speakers = sonos.speakers();  // Vec<Speaker>
 ```
 
+If your application already knows the speakers' addresses (it runs its own
+discovery, or a user typed them in), `SonosSystem::from_ips(ips)` reads each
+IPv4 address directly, then asks one speaker for the household and looks up any
+member you left out, so one reachable IP is enough. It never runs SSDP, even
+when a lookup misses, and never touches the cache.
+
 ### 2. Direct control (fetch and setters)
 
 Every property has a `fetch()` method that makes a live SOAP call to the device. No event infrastructure is involved — it's a simple HTTP request to port 1400. Writes are methods on `Speaker` and `Group`, not on the property handle.
@@ -77,6 +83,7 @@ The SDK is designed so you pay only for what you use:
 | Action | What happens |
 |--------|-------------|
 | `SonosSystem::new()` | Cache read, or SSDP discovery (3s timeout) |
+| `SonosSystem::from_ips()` | One HTTP request per address, up to 16 at once (3s timeout), plus one topology request |
 | `.fetch()` or a setter | Single HTTP request per call |
 | `.watch()` (first call) | Starts callback server + subscribes |
 | `.watch()` (subsequent) | Reuses existing subscription (ref-counted) |

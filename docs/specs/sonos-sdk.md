@@ -81,7 +81,7 @@ and owns the coordination behind it.
 |    api_client:    SonosClient            (clone of the SOAP singleton)    |
 |    speakers:      RwLock<HashMap<String, Speaker>>   keyed on room name   |
 |    last_rediscovery: AtomicU64           rediscovery cooldown             |
-|    offline:       bool                   test constructors only (8.5)     |
+|    discovery:     Discovery              Sdk / Caller / Offline (8.5)     |
 +---------------------------------------------------------------------------+
 |  Speaker  src/speaker.rs            |  Group  src/group.rs                |
 |    id / name / ip / model_name      |    id, coordinator_id()             |
@@ -174,7 +174,7 @@ pub struct SonosSystem {
     api_client: SonosClient,
     speakers: RwLock<HashMap<String, Speaker>>,  // keyed on display name
     last_rediscovery: AtomicU64,
-    offline: bool,                               // test constructors only
+    discovery: Discovery,                        // Sdk (new), Caller (from_ips), Offline (tests)
 }
 ```
 
@@ -582,9 +582,9 @@ SonosSystem::new()                                    src/system.rs
         |     hit  -> use the cached device list and topology_ip
         |     miss -> sonos_discovery::get_with_timeout(3s), then cache::save()
         v
-construct(devices, offline = false, seed = set topology_ip)   src/system.rs
+construct(devices, Discovery::Sdk, seed = set topology_ip)   src/system.rs
         |
-        +-- assemble(devices, offline)                src/system.rs       [no I/O]
+        +-- assemble(devices, discovery)              src/system.rs       [no I/O]
         |     StateManager::new() + add_devices()
         |     build the EventInitFn, capturing a Weak<StateManager>
         |     SonosClient::new()  (clone of the SOAP singleton)
@@ -610,6 +610,18 @@ construct(devices, offline = false, seed = set topology_ip)   src/system.rs
 
 1. **Cache or discover** (`src/system.rs`): `new()` prefers a non-stale cached device list
    (24-hour TTL, §4.6) and otherwise runs a 3-second SSDP sweep, saving the result.
+   `from_ips(ips)` replaces this step for an application that finds speakers its own way. It
+   reads each IPv4 address's device description (`sonos_discovery::get_from_ips`, up to 16 at
+   once, 3 s each), asks those speakers for topology (`race_topology`, as step 3 does), and
+   looks up every member the topology lists that `ips` left out, so one reachable IP finds the
+   household. Step 3 then reuses that topology instead of fetching it again (or records the
+   failure, so it is not retried at once). It returns `DiscoveryFailed` when no speaker is
+   found, or when only satellites and hidden stereo-pair speakers are, checked on the speaker
+   map after construction. The system's `Discovery`
+   mode is `Caller`, which differs from `new()`'s `Sdk` in two ways: a lookup miss never
+   reruns SSDP, which would replace the caller's speakers with whatever SSDP reaches, and the
+   disk cache is never read or written, since it records what `new()` found. The test
+   constructors use `Offline`, which also skips the topology fetch.
 
 2. **Assemble** (`src/system.rs`): the in-memory half, which performs no network I/O. It
    creates the `StateManager`, registers every device with it, installs the lazy `EventInitFn`
@@ -1590,7 +1602,7 @@ live event agrees with the device.
 `SonosSystem::from_devices_offline(devices)` (`src/system.rs`) builds a fully-formed
 `SonosSystem` from a caller-supplied device list while guaranteeing zero network I/O. It is
 gated behind the `test-support` feature (or this crate's own `test` cfg). `with_speakers()`
-and `with_groups()` share the guarantee through the `offline` field.
+and `with_groups()` share the guarantee through the `discovery` field, set to `Discovery::Offline`.
 
 Two variants inject the topology a poll would have returned, so the topology-dependent
 construction steps still run in their real order:
@@ -1624,24 +1636,29 @@ reason to pay for either.
 
 #### How
 
-`offline: bool` is consulted at the top of both network entry points, so it closes both paths
-with one flag rather than requiring each test to remember which methods are safe:
+`discovery: Discovery` says who finds the system's speakers, and is consulted at the top of
+both network entry points, so one field closes both paths rather than requiring each test to
+remember which methods are safe:
+
+| `Discovery` | Set by | Topology fetch | SSDP rediscovery on a miss | Disk cache |
+|---|---|---|---|---|
+| `Sdk` | `new()` | Yes | Yes | Read and written |
+| `Caller` | `from_ips()` | Yes | No: it would replace the caller's speakers | Never touched |
+| `Offline` | the test constructors | No | No | Never touched |
 
 ```rust
 // src/system.rs
-fn ensure_topology(&self) {
-    if self.offline || self.state_manager.group_count() > 0 { return; }
+fn ensure_topology_with(&self, probe: TopologyProbe) -> Option<IpAddr> {
+    if self.discovery == Discovery::Offline || self.state_manager.group_count() > 0 { return None; }
     // ... SOAP poll the speaker IPs, three at a time, until one answers ...
 }
 
 // src/system.rs
 fn try_rediscover(&self, name: &str) {
-    if self.offline { return; }
+    if self.discovery != Discovery::Sdk { return; }
     // ... 3s SSDP sweep ...
 }
 ```
-
-The production path (`new()` → `construct(devices, false, ..)`) leaves `offline = false`.
 
 `from_devices_offline` runs the same `construct()` sequence as production; only the topology
 *poll* is skipped. The post-topology steps still execute and, with no topology, are no-ops:
@@ -1658,7 +1675,7 @@ cannot detect production's order regressing.
 
 | Decision | Alternative Considered | Why We Chose This |
 |----------|----------------------|-------------------|
-| `offline: bool` field | A separate `OfflineSonosSystem`, or a trait-abstracted transport | One flag, two call sites, no API duplication. A mock transport is the right long-term fix and a much larger one |
+| `discovery: Discovery` field | A separate `OfflineSonosSystem`, or a trait-abstracted transport; or separate `use_cache`/`rediscover` flags | One field, a few call sites, no API duplication. Three named modes read better than two flags whose valid combinations are exactly these three. A mock transport is the right long-term fix and a much larger one |
 | The flag closes *both* paths | Skip only `ensure_topology()` | Skipping construction alone leaves the 30s rediscovery cooldown on every lookup miss — the larger of the two costs |
 | Reuse `assemble()` for both paths | Copy the constructor body | The Arc wiring (§3.1) is subtle enough that two copies would drift |
 | A wall-clock bound to prove no I/O | Mock transport, or a network namespace | Without a mock transport a time bound is the only pure-unit assertion available; the 500 ms threshold is ~10x headroom over the real cost and ~10x below the cheapest timeout it guards |
@@ -1781,7 +1798,7 @@ assertion holds whether or not lazy init ever fired.
 3. **`SonosSystem::speaker()`** (`src/system.rs`)
    - **Complexity**: O(1) on a hit; a 3s SSDP sweep on a miss
    - **Bottleneck**: the miss path, rate-limited to once per 30 s per system
-   - **Note**: `offline` systems skip it entirely (§8.5)
+   - **Note**: only `Discovery::Sdk` systems (`new()`) take the miss path (§8.5)
 
 4. **`SonosSystem::groups()`** (`src/system.rs`)
    - **Complexity**: O(groups x members), plus `ensure_topology()` if no topology is known
@@ -1886,6 +1903,7 @@ cache TTL (24 h) and the watch grace period (50 ms) are all constants.
 | API | Stability | Notes |
 |-----|-----------|-------|
 | `SonosSystem::new()` | Unstable | May gain a configuration argument |
+| `SonosSystem::from_ips()` | Evolving | Takes any `IntoIterator<Item = Ipv4Addr>`; port 1400 is fixed |
 | `speaker.<property>.get() / .fetch() / .watch()` | Stable | The core pattern |
 | `WatchHandle` | Stable | `value()` is a live read; the handle is the subscription lease |
 | `Speaker` command methods | Evolving | The set grows as operations are surfaced; existing signatures are stable |

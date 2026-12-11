@@ -1,6 +1,6 @@
 # sonos-discovery
 
-Internal implementation detail of [sonos-sdk](https://crates.io/crates/sonos-sdk). Published to crates.io as `sonos-sdk-discovery` so that `sonos-sdk` resolves as a dependency; not intended for direct use, and its API carries no stability promise. Applications should call `SonosSystem::new()`, which runs discovery for them.
+Internal implementation detail of [sonos-sdk](https://crates.io/crates/sonos-sdk). Published to crates.io as `sonos-sdk-discovery` so that `sonos-sdk` resolves as a dependency; not intended for direct use, and its API carries no stability promise. Applications should call `SonosSystem::new()`, which runs discovery for them, or `SonosSystem::from_ips()` when they already know the speakers' addresses.
 
 Discovers Sonos devices on the local network using SSDP (Simple Service Discovery Protocol) and UPnP device descriptions.
 
@@ -8,8 +8,10 @@ Discovers Sonos devices on the local network using SSDP (Simple Service Discover
 
 - One call returns every Sonos device on the LAN
 - An iterator that hands out each device as soon as its description is fetched
-- Probes every usable IPv4 interface, so a VPN or Docker bridge winning the
-  multicast route does not hide the speakers
+- Probes every usable IPv4 interface, each socket pinned to its interface with
+  `IP_MULTICAST_IF`, so a VPN or Docker bridge winning the multicast route does
+  not hide the speakers
+- `get_from_ips()` reads the speakers at known addresses without SSDP
 - Deduplicates devices and filters out non-Sonos UPnP devices
 - Configurable timeout
 

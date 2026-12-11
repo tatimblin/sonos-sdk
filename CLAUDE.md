@@ -130,8 +130,9 @@ cargo check
 - `get_iter()` yields each device as soon as its description is fetched (kept public for a
   planned sonos-cli startup screen)
 - Automatic device filtering and deduplication
-- Called by `sonos-sdk`'s `SonosSystem::new()`; `sonos-sdk` re-exports only `Device`, under
-  `test-support`
+- `get_from_ips()` reads the speakers at known addresses without SSDP
+- Called by `sonos-sdk`'s `SonosSystem::new()` and `SonosSystem::from_ips()`; `sonos-sdk`
+  re-exports only `Device`, under `test-support`
 
 **sonos-events** (package `sonos-sdk-events`) - UPnP event subscriptions
 - Used only by sonos-state. Public surface is eight types: `SonosEventManager`,

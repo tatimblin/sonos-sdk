@@ -107,8 +107,8 @@ src/
 | `error` | `DiscoveryError` enum and `Result` alias | private |
 
 The public surface is `Device`, `DeviceEvent`, `DiscoveryIterator` (a nameable return type
-with no public constructor) and the four functions `get`, `get_with_timeout`, `get_iter`,
-`get_iter_with_timeout`. No error type is public: discovery reports nothing it can fail on
+with no public constructor) and the five functions `get`, `get_with_timeout`, `get_iter`,
+`get_iter_with_timeout` and `get_from_ips` (§4.5). No error type is public: discovery reports nothing it can fail on
 (see §7).
 
 ### 2.3 Key Types
@@ -285,9 +285,11 @@ let request = format!(
 );
 ```
 
-The client enumerates usable IPv4 interfaces via `if-addrs`, binds one ephemeral-port socket per interface, sends to the SSDP multicast address from each, and reads responses until timeout.
+The client enumerates usable IPv4 interfaces via `if-addrs`, opens one ephemeral-port socket per interface (`probe_socket`), sends to the SSDP multicast address from each, and reads responses until timeout. Each socket is bound to its interface's address **and** has `IP_MULTICAST_IF` set to it.
 
 Interfaces are probed **per interface rather than from `0.0.0.0`** because a wildcard bind delegates the multicast egress interface to the OS routing table. On hosts with virtual adapters — Hyper-V/WSL `vEthernet`, Docker bridges, VPN tunnels — the winning route is frequently an interface with no path to the speakers, so the M-SEARCH leaves via the wrong NIC and discovery silently finds nothing on an otherwise healthy network. Single-NIC hosts worked only by chance. See [issue #76](https://github.com/tatimblin/sonos-sdk/issues/76).
+
+Binding to an interface's address is not enough on its own. It sets the datagram's source address, but on Windows and macOS the *outgoing interface* of a multicast datagram still comes from the multicast routing table, typically one default adapter. Without `IP_MULTICAST_IF` every per-interface M-SEARCH could leave through that same adapter, and speakers reachable only through another one never heard it. The oto project showed this with an A/B probe on a multi-NIC Windows host.
 
 Loopback and link-local (`169.254.0.0/16`) addresses are excluded: neither can reach a speaker, and link-local indicates a failed DHCP lease. Virtual adapters *are* probed, since their address alone does not reveal whether speakers sit behind them.
 
@@ -298,7 +300,7 @@ Loopback and link-local (`169.254.0.0/16`) addresses are excluded: neither can r
 | Blocking UDP socket | Async with tokio | Simpler API, no runtime dependency for consumers |
 | Buffer all responses first | Stream as received | Prevents partial iteration issues with early termination |
 | Fixed MX=2 delay | Configurable MX | 2 seconds is standard; timeout controls overall duration |
-| One socket bound per interface | Single socket with `IP_MULTICAST_IF` per send | `std::net::UdpSocket` does not expose `set_multicast_if_v4`; per-interface bind needs no `socket2` dependency |
+| One socket per interface, bound and with `IP_MULTICAST_IF` set | Bind only, to avoid the `socket2` dependency | Binding picks the source address but not the multicast egress interface on Windows and macOS, so the bind-only version still sent every M-SEARCH out one adapter. `std::net::UdpSocket` has no `set_multicast_if_v4` |
 | Probe interfaces concurrently | Probe serially | Serial probing multiplies the read timeout by interface count; threads keep wall-clock at ~timeout |
 | Absolute response deadline | Idle read timeout set once | Every reply restarted an idle timeout, so chatty non-Sonos UPnP devices made the sweep's length unbounded |
 | Skip failing interfaces | Fail discovery on first send error | Virtual adapters routinely reject multicast sends; one bad interface must not mask a working one |
@@ -384,6 +386,37 @@ A consumer that stops early (it found the speaker it wanted) must not leave sock
 Scoping the sockets to the probe threads makes that true by construction, so the iterator
 needs no `Drop` impl. An earlier no-op `Drop` and a `finished` flag that nothing read were
 removed for that reason.
+
+### 4.5 Feature: Lookup by IP
+
+#### What
+
+`get_from_ips(ips)` returns the Sonos speakers at known addresses without sending an M-SEARCH.
+`sonos-sdk`'s `SonosSystem::from_ips()` is its only caller.
+
+#### Why
+
+An application may find speakers its own way: its own SSDP, a user-entered address, or a
+network where multicast does not reach the speakers at all. It still needs `Device` records
+that match what discovery returns, so it can hand them to the SDK.
+
+#### How
+
+Each address becomes the location `http://{ip}:1400/xml/device_description.xml` and goes
+through the same steps as an SSDP answer: description fetch, Sonos validation, IP extraction
+(`DiscoveryIterator::from_addr`). The addresses are deduplicated, then read by up to 16
+worker threads pulling from one queue, so a dead address holds up only its own worker. Each
+device is sent on a channel as it is found, so a lookup that panics loses only its own address;
+the panic is logged at `warn`. IPv4 only, like SSDP: the signature takes
+`Ipv4Addr`, since an IPv6 location's bracketed host would not parse as a `Device` address.
+
+#### Trade-offs
+
+| Decision | Alternative Considered | Why We Chose This |
+|----------|----------------------|-------------------|
+| Reuse the SSDP answer pipeline | A separate fetch-and-parse path | One definition of what counts as a Sonos speaker |
+| Up to 16 workers on one queue | One at a time; all at once; fixed batches of 16 | Measured on a real household: 6.1 s for 8 addresses, 2 of them dead, one at a time. A thread per address would let a long list (a whole subnet) exhaust threads, and fixed batches made one dead address cost the whole batch 3 s |
+| Fixed port 1400 | Take `SocketAddr`s | Every Sonos speaker serves on 1400; the internal `from_addrs` takes addresses so tests can use an ephemeral port |
 
 ---
 
@@ -496,13 +529,14 @@ that can disagree.
 | `serde` | Struct serialization derive | Standard Rust serialization framework |
 | `thiserror` | `DiscoveryError` derivation | `Display` for the internal error that is logged when a step fails |
 | `if-addrs` | IPv4 interface enumeration | Needed to pick multicast egress interfaces; std has no equivalent. Pulls only `libc` |
+| `socket2` | `IP_MULTICAST_IF` on each probe socket | std's `UdpSocket` cannot set the multicast egress interface (§4.1). Already in the graph through `tokio` |
 | `tracing` | Diagnostic logging | Surfaces which interfaces were probed and why a send failed; matches the rest of the workspace |
 
 ### 6.2 Dependents (Downstream)
 
 | Crate | How It Uses Us | API Stability Notes |
 |-------|---------------|---------------------|
-| `sonos-sdk` | `get_with_timeout()` in `SonosSystem::new()` and its cache refresh; `Device` as the input to every constructor | Re-exports only `Device`, and only under the `test-support` feature (`sonos_sdk::sonos_discovery::Device`) |
+| `sonos-sdk` | `get_with_timeout()` in `SonosSystem::new()` and its cache refresh; `get_from_ips()` in `SonosSystem::from_ips()`; `Device` as the input to every constructor | Re-exports only `Device`, and only under the `test-support` feature (`sonos_sdk::sonos_discovery::Device`) |
 | `sonos-state` | `Device` as the input to `StateManager::add_devices` | `Device.id` format is stable (UDN) |
 | `sonos-api` | Dev-dependency only: examples call `get_with_timeout()` | None |
 
@@ -582,14 +616,17 @@ real speakers. The network path is tested against whatever devices the LAN has; 
 
 ### 8.2 Unit Tests
 
-**Location**: inline `#[cfg(test)]` in `src/ssdp.rs` and `src/device.rs`.
-`src/discovery.rs`, `src/lib.rs` and `src/error.rs` carry none; their behaviour is covered by
-the live tests in `tests/` (§8.3).
+**Location**: inline `#[cfg(test)]` in `src/ssdp.rs`, `src/device.rs` and `src/lib.rs`.
+`src/discovery.rs` and `src/error.rs` carry none; their behaviour is covered by
+the live tests in `tests/` (§8.3) and the lookup-by-IP test in `src/lib.rs`.
 
 **What is tested**:
 - [x] SSDP response parsing (valid, invalid, case-insensitive headers)
 - [x] Header value extraction
 - [x] Interface selection (loopback and link-local excluded)
+- [x] A probe socket's multicast egress interface is its own interface
+- [x] Lookup by IP keeps the speaker and skips a non-Sonos device and an address that hangs up
+      (served from local listeners)
 - [x] Every captured fixture parses to the expected model, room and UDN, with the top-level
       device winning over the nested `deviceList` sub-devices
 - [x] The router fixture is rejected; a non-Sonos manufacturer with a ZonePlayer type is accepted
