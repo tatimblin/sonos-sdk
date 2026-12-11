@@ -145,13 +145,13 @@ fn search_on_interface(
 /// read timeout to the time remaining, so a steady stream of replies (other
 /// UPnP devices on the LAN answer too) cannot stretch the sweep past `timeout`.
 fn collect_responses(socket: &UdpSocket, ip: Ipv4Addr, timeout: Duration) -> Vec<SsdpResponse> {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let mut buffer = [0u8; 2048];
     let mut responses = Vec::new();
 
     loop {
         // Checked before `set_read_timeout`, which rejects a zero duration.
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             break;
         }
@@ -176,10 +176,7 @@ fn collect_responses(socket: &UdpSocket, ip: Ipv4Addr, timeout: Duration) -> Vec
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
-                // Read timeout reached. The deadline check at the top of the
-                // loop decides whether the window is over, so a read the
-                // kernel ends slightly early does not cut the window short.
-                continue;
+                // The loop top decides whether the window is over.
             }
             Err(e) => {
                 tracing::debug!(%ip, error = %e, "ssdp receive failed; ending this interface's probe");
@@ -331,7 +328,6 @@ mod tests {
                 LOCATION: http://127.0.0.1:80/description.xml\r\n\
                 ST: upnp:rootdevice\r\n\
                 USN: uuid:2f402f80-da50-11e1-9b23-001788000000::upnp:rootdevice\r\n\
-                SERVER: Linux/3.14.0 UPnP/1.0 IpBridge/1.65.0\r\n\
                 \r\n";
             let started = Instant::now();
             while started.elapsed() < Duration::from_millis(550) {
@@ -352,6 +348,20 @@ mod tests {
             elapsed < timeout + Duration::from_millis(500),
             "replies stretched the window to {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn test_collect_responses_accepts_duration_max() {
+        // `Instant::now() + Duration::MAX` would overflow and panic.
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let probe = std::thread::spawn(move || {
+            collect_responses(&socket, Ipv4Addr::LOCALHOST, Duration::MAX)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        // Still waiting for replies is fine; having ended, it must not have panicked.
+        if probe.is_finished() {
+            assert!(probe.join().is_ok(), "collect_responses panicked");
+        }
     }
 
     #[test]

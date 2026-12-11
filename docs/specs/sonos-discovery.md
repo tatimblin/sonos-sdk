@@ -211,11 +211,8 @@ search runs to completion inside the first `next()`, so dropping it needs no `Dr
    - Sends M-SEARCH multicast to `239.255.255.250:1900` from every usable interface, one socket per interface, concurrently
    - Target: `urn:schemas-upnp-org:device:ZonePlayer:1`
    - Collects responses until `timeout` has elapsed since the M-SEARCH went out
-     (`collect_responses`). The window is an absolute deadline: each read sets the socket
-     read timeout to the time remaining, so replies from other UPnP devices on the LAN
-     cannot stretch it. With an idle timeout, a Hue bridge on one LAN stretched a nominal
-     3 s sweep to 6.1-7.2 s. The zero-remaining check comes before `set_read_timeout`,
-     which rejects a zero duration
+     (`collect_responses`): an absolute deadline, so replies from other UPnP devices cannot
+     stretch it
    - One `std::thread` per interface, joined before returning, so wall-clock stays ~`timeout`
      regardless of interface count
    - Interfaces that fail to send are skipped; an error is returned only if every interface
