@@ -1958,7 +1958,6 @@ manifest.
 
 | Debt Item | Location | Severity | Remediation Plan |
 |-----------|----------|----------|------------------|
-| `ensure_topology()` polls speakers serially until one answers | `src/system.rs` | Medium | With every speaker unreachable this costs 15 s per speaker; poll concurrently or bound the total |
 | Command coverage is uneven across services | `src/speaker.rs`, `src/group.rs` | Low | AVTransport and RenderingControl are well covered; GroupManagement is reached only indirectly |
 
 ---

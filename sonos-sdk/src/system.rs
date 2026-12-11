@@ -196,8 +196,9 @@ const REDISCOVERY_COOLDOWN_SECS: u64 = 30;
 const TOPOLOGY_RETRY_BACKOFF: Duration = Duration::from_secs(15);
 
 /// How many speakers one round of the topology fetch asks at once. Every
-/// speaker returns the same topology, so a few concurrent requests mean one asleep or departed speaker costs nothing while another
-/// answers, without flooding the network with one per speaker.
+/// speaker returns the same topology, so a few concurrent requests mean one
+/// asleep or departed speaker costs nothing while another answers, without
+/// flooding the network with one per speaker.
 const TOPOLOGY_RACE_WIDTH: usize = 3;
 
 /// One speaker's topology fetch. `Send + Sync + 'static` because each runs on
