@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.15.0...sonos-api-v0.15.1) - 2026-12-11
+
+### Other
+
+- *(sonos-api)* 1.5 s connect timeout and a 30 s memo of unreachable hosts ([#229](https://github.com/tatimblin/sonos-sdk/pull/229))
+
 ## [0.15.0](https://github.com/tatimblin/sonos-sdk/compare/sonos-api-v0.14.1...sonos-api-v0.15.0) - 2026-12-10
 
 ### Added
