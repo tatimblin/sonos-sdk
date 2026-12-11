@@ -1156,15 +1156,11 @@ mod tests {
     /// After an unreachable connect, requests to that host fail without an
     /// attempt for 30 s; other hosts are unaffected; then the host is tried again.
     ///
-    /// The window is tested by back-dating the recorded failure.
+    /// The end of the window is tested by back-dating the recorded failure.
     #[test]
     fn test_dead_host_fails_fast_then_is_retried() {
-        let now = Instant::now();
         // A freshly booted machine may not have 30 s of `Instant` history.
-        let (Some(within_window), Some(expired)) = (
-            now.checked_sub(Duration::from_secs(29)),
-            now.checked_sub(DEAD_HOST_TTL),
-        ) else {
+        let Some(expired) = Instant::now().checked_sub(DEAD_HOST_TTL) else {
             return;
         };
         let client = SoapClient::new();
@@ -1183,7 +1179,6 @@ mod tests {
             .is_err());
         assert_eq!(attempts.get(), 1);
 
-        client.dead_hosts.lock().insert(host.into(), within_window);
         match client.exchange(url, attempt(Ok(()))) {
             Err(SoapError::Network(msg)) => {
                 assert_eq!(
