@@ -299,6 +299,36 @@ impl SonosSystem {
         })
     }
 
+    /// Create a SonosSystem from the speakers at known IP addresses, for an
+    /// application that finds speakers its own way.
+    ///
+    /// Skips SSDP and the disk cache. Each address's device description is
+    /// read from port 1400; an address that does not answer within 3 seconds,
+    /// or is not a Sonos speaker, is left out. Everything after that matches
+    /// [`Self::new`]: topology is fetched, and a later lookup of an unknown
+    /// speaker name may still run SSDP to find it.
+    ///
+    /// Pass every speaker you know of: a speaker missing from `ips` gets no
+    /// [`Speaker`] handle until rediscovery finds it.
+    ///
+    /// Returns `Err(SdkError::DiscoveryFailed)` when no address is a Sonos speaker.
+    ///
+    /// ```no_run
+    /// # use std::net::{IpAddr, Ipv4Addr};
+    /// # use sonos_sdk::SonosSystem;
+    /// let system = SonosSystem::from_ips([IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))])?;
+    /// # Ok::<(), sonos_sdk::SdkError>(())
+    /// ```
+    pub fn from_ips(ips: impl IntoIterator<Item = IpAddr>) -> Result<Self, SdkError> {
+        let devices = sonos_discovery::get_from_ips(ips);
+        if devices.is_empty() {
+            return Err(SdkError::DiscoveryFailed(
+                "no Sonos speaker answered at the given addresses".to_string(),
+            ));
+        }
+        Self::construct(devices, false, |_| {})
+    }
+
     /// Create a SonosSystem from pre-discovered devices WITHOUT any network I/O.
     ///
     /// Runs the same construction sequence as the normal constructor, except
@@ -1488,6 +1518,14 @@ impl SonosSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_ips_without_a_speaker_fails() {
+        assert!(matches!(
+            SonosSystem::from_ips([]),
+            Err(SdkError::DiscoveryFailed(_))
+        ));
+    }
     use sonos_state::GroupInfo;
 
     /// Create a test SonosSystem with the given devices.

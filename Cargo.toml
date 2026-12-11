@@ -45,6 +45,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 url = "2.5"
 if-addrs = "0.15"
+# Sets IP_MULTICAST_IF on discovery's per-interface sockets; std has no API for it.
+socket2 = "0.6"
 parking_lot = "0.12"
 
 # Test-only

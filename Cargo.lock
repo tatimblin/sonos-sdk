@@ -1056,6 +1056,7 @@ dependencies = [
  "quick-xml",
  "serde",
  "serde_json",
+ "socket2",
  "thiserror",
  "tracing",
  "ureq",
