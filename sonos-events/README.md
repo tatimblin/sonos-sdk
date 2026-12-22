@@ -86,7 +86,9 @@ teardowns run on the worker thread and there is no timer thread.
 
 The worker never waits on the network. Each registration task sends its own SUBSCRIBE, RENEW,
 UNSUBSCRIBE and polls on Tokio's blocking pool, one GENA request at a time, so an unreachable
-speaker holds up only its own registration. Tasks send each event straight to the
+speaker holds up only its own registration. These requests go out even to a speaker that
+sonos-api's unreachable memo is skipping, since their own backoff already paces them, and every
+NOTIFY marks its speaker reachable in that memo. Tasks send each event straight to the
 `std::sync::mpsc::Sender` whose receiver `new()` returns; `send` never blocks. If the runtime
 or the callback server cannot be created, the worker logs and exits, and every later
 `acquire_watch` that needs a subscription returns `EventManagerError::WorkerDisconnected`.
@@ -121,7 +123,8 @@ A registration polls (every 5 s, backing off to 30 s on errors, never giving up)
 waiting for events when:
 
 - **SUBSCRIBE fails**. The SUBSCRIBE is retried meanwhile, from 2 s doubling to 150 s, until
-  it succeeds
+  it succeeds. A poll that succeeds after failed ones means the speaker is back, so the
+  SUBSCRIBE goes out at once and the backoff starts over
 - **No first NOTIFY** arrives within 15 s of a SUBSCRIBE. The subscription is kept, and the
   worker marks the device silent, so its next registration polls from the start until a
   NOTIFY from the device arrives. Silence after the first NOTIFY is an idle speaker, which

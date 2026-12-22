@@ -669,6 +669,14 @@ buffered for that SID. The speaker sends its initial NOTIFY as soon as the subsc
 often before the SUBSCRIBE response has been handled; the router's buffer holds it (§10.5), and
 the replay finds the SID already mapped.
 
+**The worker's requests skip sonos-api's unreachable memo.** `Env::client` and the
+`DeviceStatePoller` are `SonosClient::new().always_attempting()` clients: a speaker in the memo
+is still asked, and the outcome still updates the memo every other client reads. Registration
+retries are already paced (SUBSCRIBE backoff up to 150 s, polls up to 30 s), and with the memo
+in the way the first SUBSCRIBE or poll after a speaker came back failed at once, and its failure
+grew the backoff. A `ManagedSubscription` keeps the client that created it, so RENEWs and
+UNSUBSCRIBEs skip the check too.
+
 **GENA calls never run on the worker's loop.** `SonosClient` is blocking `ureq`, so every
 SUBSCRIBE, RENEW and UNSUBSCRIBE runs on `tokio::task::spawn_blocking` from its registration
 task, as polls do. The worker only spawns the task and moves on. A request to an unreachable
@@ -872,6 +880,14 @@ lands after polling stopped is dropped: the task holds each result until the mac
 `Polled` with `DeliverPolled`, which it does only while polling is on
 (`a_poll_that_lands_after_events_resume_is_dropped`).
 
+**A speaker that answers polls again is resubscribed at once.** With no subscription
+(`None { retry_at }`), a successful poll after one or more failed ones means the speaker is
+back, and the backoff before the next SUBSCRIBE may have grown to 150 s while it was gone. The
+machine sends the SUBSCRIBE now and resets `failures`, so a SUBSCRIBE that fails again retries
+2 s later (`recovered_polls_resubscribe_at_once`). A poll that succeeds with no failure before
+it changes nothing: those SUBSCRIBEs fail for a reason other than reachability, and the backoff
+stands.
+
 **Polling never gives up (L2).** A failed poll (`debug`, "poll failed; backing off") schedules
 the next one `poll_delay(errors)` later: 10, 20, then 30 s. A successful poll resets it to 5 s.
 There is no cap on how many registrations poll at once: each polls from its own task.
@@ -1064,8 +1080,10 @@ saves its later registrations, for other services, their own 15 s of stale state
 5. A later `Command::Subscribe` for that IP, for any service, starts its task with
    `Start { blocked: true }`: it subscribes and polls at once, first poll one interval later
    (`start_on_a_blocked_device_polls_at_once`). Its own first NOTIFY stops the polling.
-6. `route_notify` removes the IP from `silent` for every NOTIFY it routes from the device
-   (`a_notify_clears_the_silent_hint`).
+6. `route_notify` removes the IP from `silent` for every NOTIFY it routes from the device,
+   and calls `SonosClient::mark_reachable` for it: the NOTIFY proves the speaker is up, so a
+   connect failure sonos-api's memo recorded earlier no longer fails requests to it at once
+   (`a_notify_clears_the_silent_hint`). A NOTIFY on an unknown SID does neither.
 
 This replaces the per-device `FirewallDetectionCoordinator` (an
 `Unknown`/`Accessible`/`Blocked` cache with its own monitor task and a 100-device cap) and the
@@ -1578,6 +1596,7 @@ Pure: each test builds a `Machine` with `Timing::default()`, feeds it inputs at 
 | `a_forgotten_sid_resubscribes_and_polls_only_if_that_fails` | 412/expiry resubscribes at once; polls only if that fails; a NOTIFY stops it |
 | `resubscribing_rearms_the_first_notify_check` | A new SID must prove itself |
 | `polling_backs_off_on_errors_and_never_stops` | L2 |
+| `recovered_polls_resubscribe_at_once` | With no subscription, a poll that succeeds after failures SUBSCRIBEs now and restarts the backoff |
 | `close_unbinds_and_unsubscribes_then_finishes` | Teardown order and `is_finished` |
 | `close_during_subscribe_unsubscribes_what_lands` | A late SUBSCRIBE is undone, never bound |
 | `close_during_renewal_waits_for_it` | No UNSUBSCRIBE races a RENEW |
@@ -1635,7 +1654,7 @@ same fast `Timing` as the task tests), against `FakeSpeaker` under `speaker_port
 | `test_stalled_subscribe_does_not_hold_up_another_service` | A stalled SUBSCRIBE holds up neither another service on the same speaker nor the callback server |
 | `test_closed_registration_falls_silent` | With `refuse_subscribes = usize::MAX`, a closed registration sends no more SUBSCRIBE retries or polls |
 | `test_drop_unsubscribes_and_exits` | Dropping every holder and the manager unsubscribes both registrations concurrently (`slow_unsubscribe`) and the receiver disconnects |
-| `worker::tests::a_notify_clears_the_silent_hint` | A NOTIFY on a bound SID clears the device's silent mark and reaches the task; one on an unknown SID changes nothing |
+| `worker::tests::a_notify_clears_the_silent_hint` | A NOTIFY on a bound SID clears the device's silent mark, marks it reachable in sonos-api's memo and reaches the task; one on an unknown SID changes nothing |
 
 ### 8.5 Callback server tests
 

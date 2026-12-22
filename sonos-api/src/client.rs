@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use crate::operation::{ComposableOperation, UPnPOperation};
 use crate::soap::{device_url, SoapClient};
 use crate::{ManagedSubscription, Result, Service};
@@ -44,6 +46,45 @@ impl SonosClient {
         Self {
             soap_client: SoapClient::get().clone(),
         }
+    }
+
+    /// Record that the speaker at `ip` is reachable now.
+    ///
+    /// Every client shares a memo of speakers whose connect recently failed: for
+    /// 30 s after that, requests to one fail at once with
+    /// [`ApiError::NetworkError`](crate::ApiError::NetworkError) instead of waiting
+    /// out another connect timeout. Call this when something other than this
+    /// client proves the speaker is back, such as a device description fetched
+    /// from it or an event it sent, so its requests go out again at once.
+    pub fn mark_reachable(&self, ip: IpAddr) {
+        self.soap_client.mark_reachable(ip);
+    }
+
+    /// A client that sends every request, even to a speaker the unreachable memo
+    /// (see [`mark_reachable`](Self::mark_reachable)) would fail at once. What
+    /// its requests find out still updates the memo for every client.
+    ///
+    /// For a caller that paces its own retries to a missing speaker and must
+    /// notice the moment it answers again, such as a loop that polls or
+    /// resubscribes.
+    pub fn always_attempting(&self) -> Self {
+        Self {
+            soap_client: self.soap_client.always_attempt(),
+        }
+    }
+
+    /// Put the speaker at `ip` in the unreachable memo, as a connect timeout
+    /// would. Only with the `test-support` feature.
+    #[cfg(feature = "test-support")]
+    pub fn mark_unreachable(&self, ip: IpAddr) {
+        self.soap_client.mark_unreachable(ip);
+    }
+
+    /// Whether requests to the speaker at `ip` currently fail at once because of
+    /// the unreachable memo. Only with the `test-support` feature.
+    #[cfg(feature = "test-support")]
+    pub fn is_skipping(&self, ip: IpAddr) -> bool {
+        self.soap_client.is_skipping(ip)
     }
 
     /// Execute an enhanced UPnP operation with composability features

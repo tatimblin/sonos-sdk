@@ -359,7 +359,9 @@ impl Machine {
             }
             Input::Polled | Input::PollFailed => {
                 let failed = input == Input::PollFailed;
+                let mut recovered = false;
                 if let Polling::On { next, errors } = &mut self.polling {
+                    recovered = !failed && *errors > 0;
                     *errors = if failed { errors.saturating_add(1) } else { 0 };
                     *next = Some(now + self.timing.poll_delay(*errors));
                     if !failed {
@@ -368,6 +370,19 @@ impl Machine {
                 }
                 // A poll that returns after polling stopped is dropped: a NOTIFY
                 // already proved events work, and is at least as fresh.
+
+                // The device answers again after failing polls. If it has no
+                // subscription, it was unreachable when the last SUBSCRIBE went out:
+                // subscribe now, from a fresh backoff, instead of waiting out a
+                // backoff grown while it was gone.
+                if recovered && !self.gena_busy {
+                    if let Subscription::None { .. } = self.subscription {
+                        self.failures = 0;
+                        self.subscription = Subscription::Pending;
+                        self.gena_busy = true;
+                        actions.push(Action::Subscribe);
+                    }
+                }
             }
             Input::Tick => self.tick(now, &mut actions),
             Input::Restarted => {
@@ -646,6 +661,62 @@ mod tests {
         assert_eq!(
             m.handle(notified(), t0 + secs(9)),
             [Action::Deliver, Action::StopPolling]
+        );
+    }
+
+    /// Answer every SUBSCRIBE and poll in `actions` with a failure.
+    fn fail_all(m: &mut Machine, actions: Vec<Action>, now: Instant) {
+        for action in actions {
+            match action {
+                Action::Subscribe => drop(m.handle(Input::SubscribeFailed, now)),
+                Action::Poll => drop(m.handle(Input::PollFailed, now)),
+                _ => {}
+            }
+        }
+    }
+
+    /// A speaker that was gone long enough for the SUBSCRIBE backoff to grow is
+    /// resubscribed as soon as a poll reaches it again, and the backoff restarts.
+    /// A poll that succeeds without a failure before it changes nothing.
+    #[test]
+    fn recovered_polls_resubscribe_at_once() {
+        let t0 = Instant::now();
+        let mut m = Machine::new(timing(), t0);
+        let actions = m.handle(Input::Start { blocked: false }, t0);
+        fail_all(&mut m, actions, t0);
+        // Gone for five minutes, then answering: the first poll after that succeeds.
+        loop {
+            let now = m.next_deadline().unwrap();
+            let actions = m.handle(Input::Tick, now);
+            let last = now >= t0 + secs(300) && actions.contains(&Action::Poll);
+            fail_all(&mut m, actions, now);
+            if last {
+                break;
+            }
+        }
+        assert!(
+            m.failures >= 6,
+            "backoff has grown: {} failures",
+            m.failures
+        );
+        let now = m.next_deadline().unwrap();
+        let actions = m.handle(Input::Tick, now);
+        assert!(actions.contains(&Action::Poll), "{actions:?}");
+
+        assert_eq!(
+            m.handle(Input::Polled, now),
+            [Action::DeliverPolled, Action::Subscribe]
+        );
+        assert_eq!(m.handle(Input::SubscribeFailed, now), [], "still polling");
+        assert_eq!(
+            m.next_deadline(),
+            Some(now + secs(2)),
+            "the backoff starts over"
+        );
+        assert_eq!(
+            m.handle(Input::Polled, now),
+            [Action::DeliverPolled],
+            "polls that never failed do not resubscribe"
         );
     }
 

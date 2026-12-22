@@ -623,6 +623,15 @@ construct(devices, Discovery::Sdk, seed = set topology_ip)   src/system.rs
    disk cache is never read or written, since it records what `new()` found. The test
    constructors use `Offline`, which also skips the topology fetch.
 
+   Every speaker read from the network here, by SSDP in `new()` or by description fetch in
+   `from_ips()`, is passed to `SonosClient::mark_reachable` (`mark_reachable` in
+   `src/system.rs`), as is every speaker a rediscovery finds (`try_rediscover`). Discovery uses
+   its own HTTP client, so without this a speaker whose connect timed out within the last 30 s
+   (a Roam waking, a speaker that rebooted) stayed in sonos-api's unreachable memo after it
+   answered, and the topology fetch that follows failed at once: `from_ips()` then built a
+   system with no groups (`test_from_ips_reaches_a_speaker_the_memo_was_skipping`). Speakers
+   read from the disk cache are not marked, since the cache proves nothing about now.
+
 2. **Assemble** (`src/system.rs`): the in-memory half, which performs no network I/O. It
    creates the `StateManager`, registers every device with it, installs the lazy `EventInitFn`
    and the refresh hook (§4.7), clones the SOAP client and builds a provisional speaker
