@@ -15,10 +15,14 @@
 //! Polling turns on when:
 //!
 //! - a SUBSCRIBE fails. The SUBSCRIBE is then retried with backoff, so a speaker that
-//!   was unreachable at first moves back to events once it answers (L7);
-//! - no NOTIFY arrives within the first-notify deadline of a SUBSCRIBE, which is what a
-//!   firewall that drops callbacks looks like;
-//! - the device is already known to drop callbacks (the worker's hint), from the start.
+//!   was unreachable at first moves back to events once it answers (L7). The first poll
+//!   goes out one interval later;
+//! - no NOTIFY arrives within a second of an accepted SUBSCRIBE. The first poll goes out
+//!   at once, so the consumer gets the first state then rather than whenever the NOTIFY
+//!   comes. If none has come by the first-notify deadline, which is what a firewall that
+//!   drops callbacks looks like, the device is reported silent;
+//! - the device is already known to drop callbacks (the worker's hint): from the start,
+//!   first poll at once.
 //!
 //! An idle speaker that has delivered its first NOTIFY stays on events however long it
 //! is quiet (L1), and polling never gives up on errors, it only backs off (L2).
@@ -37,7 +41,10 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Timing {
     /// How long after a successful SUBSCRIBE the first NOTIFY may take before the
-    /// registration falls back to polling.
+    /// registration polls for the first state. Its first poll goes out at once.
+    pub(crate) first_poll: Duration,
+    /// How long after a successful SUBSCRIBE the first NOTIFY may take before the
+    /// device is reported silent: one that cannot deliver events.
     pub(crate) first_notify: Duration,
     /// The polling interval while polls succeed.
     pub(crate) poll_interval: Duration,
@@ -52,6 +59,7 @@ pub(crate) struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
+            first_poll: Duration::from_secs(1),
             first_notify: Duration::from_secs(15),
             poll_interval: Duration::from_secs(5),
             poll_max: Duration::from_secs(30),
@@ -154,15 +162,22 @@ enum Subscription {
         renew_at: Instant,
         /// A RENEW is in flight.
         renewing: bool,
-        /// Whether a NOTIFY has arrived on this SID; while not, the instant past which
-        /// the registration polls.
+        /// Whether a NOTIFY has arrived on this SID, and if not, when to poll and when
+        /// to report the device silent.
         heard: Heard,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Heard {
-    Waiting { deadline: Instant },
+    /// No NOTIFY yet on this SID.
+    Waiting {
+        /// Polling starts here, first poll at once, unless it is already on.
+        poll_at: Instant,
+        /// `ReportSilent` goes out here, once.
+        report_at: Instant,
+        reported: bool,
+    },
     Yes,
 }
 
@@ -256,11 +271,18 @@ impl Machine {
                 ..
             } => {
                 let renew = (!renewing && !self.gena_busy).then_some(*renew_at);
-                let first_notify = match heard {
-                    Heard::Waiting { deadline } if !self.is_polling() => Some(*deadline),
-                    _ => None,
+                let (poll, report) = match *heard {
+                    Heard::Waiting {
+                        poll_at,
+                        report_at,
+                        reported,
+                    } => (
+                        (!self.is_polling()).then_some(poll_at),
+                        (!reported).then_some(report_at),
+                    ),
+                    Heard::Yes => (None, None),
                 };
-                [renew, first_notify].into_iter().flatten().min()
+                [renew, poll, report].into_iter().flatten().min()
             }
             _ => None,
         };
@@ -284,6 +306,7 @@ impl Machine {
                 self.gena_busy = true;
                 actions.push(Action::Subscribe);
                 if blocked {
+                    // Known to drop callbacks: no point waiting for a NOTIFY.
                     self.start_polling(now, &mut actions);
                 }
             }
@@ -296,7 +319,9 @@ impl Machine {
                     renew_at: now + renew_in,
                     renewing: false,
                     heard: Heard::Waiting {
-                        deadline: now + self.timing.first_notify,
+                        poll_at: now + self.timing.first_poll,
+                        report_at: now + self.timing.first_notify,
+                        reported: false,
                     },
                 };
                 // Polling, if on, stays on until the first NOTIFY proves events work.
@@ -307,7 +332,7 @@ impl Machine {
                 self.subscription = Subscription::None {
                     retry_at: now + self.timing.retry_backoff(self.failures),
                 };
-                self.start_polling(now, &mut actions);
+                self.start_polling(now + self.timing.poll_interval, &mut actions);
             }
             Input::Renewed { renew_in } => {
                 self.gena_busy = false;
@@ -456,11 +481,21 @@ impl Machine {
                 renewing,
                 heard,
             } => {
-                if let Heard::Waiting { deadline } = heard {
-                    if *deadline <= now && !matches!(self.polling, Polling::On { .. }) {
+                if let Heard::Waiting {
+                    poll_at,
+                    report_at,
+                    reported,
+                } = heard
+                {
+                    if !*reported && *report_at <= now {
+                        *reported = true;
                         actions.push(Action::ReportSilent);
+                    }
+                    // No NOTIFY yet: read the first state now rather than wait for it.
+                    // A NOTIFY that comes later still stops polling.
+                    if *poll_at <= now && !matches!(self.polling, Polling::On { .. }) {
                         self.polling = Polling::On {
-                            next: Some(now + self.timing.poll_interval),
+                            next: Some(now),
                             errors: 0,
                         };
                         actions.push(Action::StartPolling);
@@ -482,11 +517,11 @@ impl Machine {
         }
     }
 
-    /// Turn polling on, first poll one interval from now, unless it is already on.
-    fn start_polling(&mut self, now: Instant, actions: &mut Vec<Action>) {
+    /// Turn polling on, first poll at `first`, unless it is already on.
+    fn start_polling(&mut self, first: Instant, actions: &mut Vec<Action>) {
         if !self.is_polling() {
             self.polling = Polling::On {
-                next: Some(now + self.timing.poll_interval),
+                next: Some(first),
                 errors: 0,
             };
             actions.push(Action::StartPolling);
@@ -544,7 +579,7 @@ mod tests {
     }
 
     /// A device the worker already knows drops callbacks polls from the start, first
-    /// poll one interval later, while it still subscribes.
+    /// poll at once, while it still subscribes.
     #[test]
     fn start_on_a_blocked_device_polls_at_once() {
         let t0 = Instant::now();
@@ -553,8 +588,8 @@ mod tests {
             m.handle(Input::Start { blocked: true }, t0),
             [Action::Subscribe, Action::StartPolling]
         );
-        assert_eq!(m.next_deadline(), Some(t0 + secs(5)));
-        assert_eq!(m.handle(Input::Tick, t0 + secs(5)), [Action::Poll]);
+        assert_eq!(m.next_deadline(), Some(t0));
+        assert_eq!(m.handle(Input::Tick, t0), [Action::Poll]);
     }
 
     #[test]
@@ -573,8 +608,8 @@ mod tests {
         assert_eq!(m.sid(), Some(SID));
         assert_eq!(
             m.next_deadline(),
-            Some(t0 + secs(15)),
-            "the first-notify deadline comes before the renewal"
+            Some(t0 + secs(1)),
+            "the first poll comes before the silent report and the renewal"
         );
     }
 
@@ -589,18 +624,35 @@ mod tests {
         assert!(!m.is_polling());
     }
 
+    /// Without a NOTIFY, polling starts a second after the SUBSCRIBE, first poll at
+    /// once; at the first-notify deadline the device is reported, once, and polling
+    /// carries on.
     #[test]
     fn no_first_notify_polls_and_reports_the_device() {
         let t0 = Instant::now();
         let mut m = subscribed(t0);
-        assert_eq!(m.handle(Input::Tick, t0 + secs(14)), [], "not yet");
         assert_eq!(
-            m.handle(Input::Tick, t0 + secs(15)),
-            [Action::ReportSilent, Action::StartPolling]
+            m.handle(Input::Tick, t0 + Duration::from_millis(999)),
+            [],
+            "not yet"
         );
+        assert_eq!(
+            m.handle(Input::Tick, t0 + secs(1)),
+            [Action::StartPolling, Action::Poll]
+        );
+        assert_eq!(
+            m.handle(Input::Polled, t0 + secs(1)),
+            [Action::DeliverPolled]
+        );
+        for at in [6, 11] {
+            assert_eq!(m.handle(Input::Tick, t0 + secs(at)), [Action::Poll]);
+            m.handle(Input::Polled, t0 + secs(at));
+        }
+        assert_eq!(m.next_deadline(), Some(t0 + secs(15)), "the report");
+        assert_eq!(m.handle(Input::Tick, t0 + secs(15)), [Action::ReportSilent]);
+        assert_eq!(m.next_deadline(), Some(t0 + secs(16)), "reported once");
         assert!(m.is_polling());
         assert_eq!(m.sid(), Some(SID), "the subscription is kept");
-        assert_eq!(m.next_deadline(), Some(t0 + secs(20)), "first poll");
     }
 
     #[test]
@@ -624,7 +676,85 @@ mod tests {
             sid: "uuid:old".into(),
         };
         assert_eq!(m.handle(stale, t0), []);
-        assert_eq!(m.handle(Input::Tick, t0 + secs(15)).len(), 2, "still polls");
+        assert_eq!(
+            m.handle(Input::Tick, t0 + secs(1)),
+            [Action::StartPolling, Action::Poll],
+            "still polls"
+        );
+    }
+
+    /// What a subscription whose first NOTIFY comes at `notify_at` (or never) looks
+    /// like over its first minute, with every poll answered at once.
+    #[derive(Debug, PartialEq)]
+    struct FirstMinute {
+        /// When the first state was delivered, by a poll or the NOTIFY.
+        first_state: Duration,
+        polls: usize,
+        reports: usize,
+        polling_at_end: bool,
+    }
+
+    fn first_minute(notify_at: Option<Duration>) -> FirstMinute {
+        let t0 = Instant::now();
+        let end = t0 + secs(60);
+        let mut m = subscribed(t0);
+        let mut notify_at = notify_at.map(|d| t0 + d);
+        let (mut first_state, mut polls, mut reports) = (None, 0, 0);
+        loop {
+            let next = m.next_deadline().unwrap();
+            let (now, actions) = match notify_at {
+                Some(at) if at <= next => {
+                    notify_at = None;
+                    (at, m.handle(notified(), at))
+                }
+                _ if next >= end => break,
+                _ => (next, m.handle(Input::Tick, next)),
+            };
+            for action in actions {
+                let delivered = match action {
+                    Action::Poll => {
+                        polls += 1;
+                        m.handle(Input::Polled, now)
+                            .contains(&Action::DeliverPolled)
+                    }
+                    Action::Deliver => true,
+                    Action::ReportSilent => {
+                        reports += 1;
+                        false
+                    }
+                    _ => false,
+                };
+                if delivered && first_state.is_none() {
+                    first_state = Some(now - t0);
+                }
+            }
+        }
+        FirstMinute {
+            first_state: first_state.expect("no state in a minute"),
+            polls,
+            reports,
+            polling_at_end: m.is_polling(),
+        }
+    }
+
+    /// The first state comes within a second of the SUBSCRIBE whenever the NOTIFY
+    /// does, polling stops at the NOTIFY, and only a speaker silent past 15 s is
+    /// reported.
+    #[test]
+    fn first_state_within_a_second_whenever_the_notify_comes() {
+        let ms = Duration::from_millis;
+        let expect = |first_state, polls, reports, polling_at_end| FirstMinute {
+            first_state,
+            polls,
+            reports,
+            polling_at_end,
+        };
+        assert_eq!(first_minute(Some(ms(300))), expect(ms(300), 0, 0, false));
+        assert_eq!(first_minute(Some(secs(3))), expect(secs(1), 1, 0, false));
+        // Polls at 1, 6, 11 and 16 s; the NOTIFY at 21 s comes before the next.
+        assert_eq!(first_minute(Some(secs(21))), expect(secs(1), 4, 1, false));
+        // Polls every 5 s from 1 s to 56 s.
+        assert_eq!(first_minute(None), expect(secs(1), 12, 1, true));
     }
 
     /// L7: a failed first SUBSCRIBE polls, retries the SUBSCRIBE with backoff, and
@@ -802,9 +932,14 @@ mod tests {
             t0 + secs(900),
         );
         assert_eq!(
-            m.handle(Input::Tick, t0 + secs(915)),
-            [Action::ReportSilent, Action::StartPolling],
+            m.handle(Input::Tick, t0 + secs(901)),
+            [Action::StartPolling, Action::Poll],
             "the new SID must prove itself too"
+        );
+        m.handle(Input::Polled, t0 + secs(901));
+        assert_eq!(
+            m.handle(Input::Tick, t0 + secs(915)),
+            [Action::ReportSilent, Action::Poll]
         );
     }
 

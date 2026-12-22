@@ -125,10 +125,11 @@ waiting for events when:
 - **SUBSCRIBE fails**. The SUBSCRIBE is retried meanwhile, from 2 s doubling to 150 s, until
   it succeeds. A poll that succeeds after failed ones means the speaker is back, so the
   SUBSCRIBE goes out at once and the backoff starts over
-- **No first NOTIFY** arrives within 15 s of a SUBSCRIBE. The subscription is kept, and the
-  worker marks the device silent, so its next registration polls from the start until a
-  NOTIFY from the device arrives. Silence after the first NOTIFY is an idle speaker, which
-  stays on events
+- **No first NOTIFY** arrives within 1 s of a SUBSCRIBE. The first poll goes out at once, so
+  the first state does not wait on a late NOTIFY, and the subscription is kept. If none has
+  arrived by 15 s, the worker marks the device silent, so its next registration polls from
+  the start, first poll at once, until a NOTIFY from the device arrives. Silence after the
+  first NOTIFY is an idle speaker, which stays on events
 
 Polling stops when a NOTIFY arrives on the registration's live subscription. Subscriptions are
 renewed at half their granted timeout; a RENEW answered 412, or one for a subscription that has
@@ -143,7 +144,8 @@ are `registration::machine::Timing::default()`:
 | Setting | Default | Meaning |
 |-------|---------|---------|
 | `callback_port_range` | `(3400, 3500)` | Port range the callback server binds within |
-| `first_notify` | 15s | How long a subscription's first NOTIFY may take before the registration polls |
+| `first_poll` | 1s | How long a subscription's first NOTIFY may take before the registration polls for the first state |
+| `first_notify` | 15s | How long a subscription's first NOTIFY may take before the device is marked silent |
 | `poll_interval` | 5s | Poll interval (fixed) |
 | `poll_max` | 30s | Cap on the backoff after a failed poll |
 | `retry_base` | 2s | First retry delay after a failed SUBSCRIBE or RENEW; doubles per failure |

@@ -214,13 +214,15 @@ system.iter() yields ChangeEvent; WatchHandle::value() re-reads the store
 
 #### 5. Polling Fallback Flow
 ```
-A registration gets no first NOTIFY within 15 s of a SUBSCRIBE, or its
+A registration gets no first NOTIFY within 1 s of a SUBSCRIBE, or its
 SUBSCRIBE fails (an idle speaker that sent a first NOTIFY is never polled)
     │
     ▼
 Its state machine turns polling on (every 5 s, backing off to 30 s on
-errors). A failed SUBSCRIBE is retried with backoff meanwhile; a missed
-first NOTIFY marks the device silent, so its next registration polls at once
+errors; the first poll goes out at once for a missing NOTIFY, 5 s later
+after a failed SUBSCRIBE). A failed SUBSCRIBE is retried with backoff
+meanwhile; no first NOTIFY by 15 s marks the device silent, so its next
+registration polls at once
     │
     ▼
 Polling stops when a NOTIFY arrives on the live subscription

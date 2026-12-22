@@ -158,9 +158,11 @@ cargo check
   NOTIFY-only, 64 KiB body cap, independent SID/NT/NTS validation; `EventRouter` hands each
   NOTIFY to the worker, which routes it by SID to the registration's task
 - Polls a service (every 5 s, errors back off to 30 s, never gives up) while events do
-  not arrive: a failed SUBSCRIBE (retried until it succeeds), no first NOTIFY within 15 s
-  of a SUBSCRIBE, or a device the worker already marked silent. A NOTIFY on the live SID
-  stops polling; a speaker that has sent its first NOTIFY never polls for being idle
+  not arrive: a failed SUBSCRIBE (retried until it succeeds; first poll 5 s later), no
+  NOTIFY within 1 s of a SUBSCRIBE (first poll at once; the device is reported silent at
+  15 s), or a device the worker already marked silent (first poll at once). A NOTIFY on
+  the live SID stops polling; a speaker that has sent its first NOTIFY never polls for
+  being idle
 - NOTIFYs and polls both become `EnrichedEvent`s carrying sonos-api's state type in
   `EventData` and an `EventSource` saying where they came from. Each registration task
   sends them straight to the consumer's `std::sync::mpsc::Sender`;
@@ -217,7 +219,8 @@ End Users → sonos-sdk → sonos-state → sonos-events → sonos-api
 **Event Transparency with Fallback** - sonos-events switches between the two sources:
 - Prefers real-time UPnP events when available
 - Polls a registration whose SUBSCRIBE failed or whose first NOTIFY did not arrive within
-  15 s; the worker remembers such a device, so its next registration polls at once
+  1 s, so the first state never waits on a late NOTIFY; a device with none by 15 s is
+  remembered as silent, so its next registration polls at once
 - One event stream whatever the source; `EventSource` says which
 
 ## Typical Development Workflow

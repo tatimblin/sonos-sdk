@@ -3,8 +3,9 @@
 ## Overview
 
 Polling is the fallback when a service's UPnP events do not arrive: the SUBSCRIBE failed (it is
-retried meanwhile), no first NOTIFY arrived within 15 s of the SUBSCRIBE, or the device already
-missed one and the worker marked it silent. The registration's state machine
+retried meanwhile), no first NOTIFY arrived within 1 s of the SUBSCRIBE (the first poll goes
+out at once, and the device is marked silent at 15 s), or the device already missed one and the
+worker marked it silent. The registration's state machine
 (`sonos-events/src/registration/machine.rs`) decides when; its task does the polling. Each service needs one arm in
 the `match` in `poll_sonos()` in `sonos-events/src/polling/strategies.rs`.
 

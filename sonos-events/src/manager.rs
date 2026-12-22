@@ -739,6 +739,7 @@ mod tests {
             registry,
             Config {
                 timing: Timing {
+                    first_poll: Duration::from_millis(100),
                     first_notify: Duration::from_millis(400),
                     poll_interval: Duration::from_millis(50),
                     poll_max: Duration::from_millis(200),
