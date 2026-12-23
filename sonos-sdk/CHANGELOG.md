@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.3](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.15.2...sonos-sdk-v0.15.3) - 2026-12-23
+
+### Added
+
+- *(api)* add SonosClient::mark_reachable and stop skipping speakers that are back ([#241](https://github.com/tatimblin/sonos-sdk/pull/241))
+
+### Fixed
+
+- *(events)* poll for the first state 1 s after a SUBSCRIBE with no NOTIFY ([#242](https://github.com/tatimblin/sonos-sdk/pull/242))
+
 ## [0.15.2](https://github.com/tatimblin/sonos-sdk/compare/sonos-sdk-v0.15.1...sonos-sdk-v0.15.2) - 2026-12-11
 
 ### Added
