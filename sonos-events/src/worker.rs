@@ -137,7 +137,9 @@ async fn run(
     let router = std::sync::Arc::clone(server.router());
     let (from_tasks_tx, mut from_tasks) = tokio_mpsc::unbounded_channel();
     let env = Env {
-        client: SonosClient::new(),
+        // Its retries already pace a missing speaker, and the first one after the
+        // speaker answers again must go out rather than wait out the memo's 30 s.
+        client: SonosClient::new().always_attempting(),
         callback_url: server.base_url().to_string(),
         poller: Arc::new(DeviceStatePoller::new()),
         events,
@@ -192,7 +194,7 @@ async fn run(
                 handle_task_message(message, &router, &registrations, &mut sids, &mut silent, &mut boot_seqs).await;
             }
             Some(payload) = notifies.recv() => {
-                route_notify(payload, &registrations, &sids, &mut silent);
+                route_notify(payload, &registrations, &sids, &mut silent, &env.client);
             }
             () = sleep(due), if due.is_some() => {
                 clock.sync();
@@ -311,13 +313,16 @@ fn route_notify(
     registrations: &HashMap<Key, Running>,
     sids: &HashMap<String, Key>,
     silent: &mut HashSet<IpAddr>,
+    client: &SonosClient,
 ) {
     let Some(key) = sids.get(&payload.subscription_id) else {
         debug!(sid = %payload.subscription_id, "NOTIFY for an unbound SID dropped");
         return;
     };
-    // This device delivers events after all.
+    // This device delivers events after all, and is up: requests to it need not
+    // wait out a connect failure recorded earlier.
     silent.remove(&key.0);
+    client.mark_reachable(key.0);
     if let Some(running) = registrations.get(key) {
         let _ = running.inbox.send(ToTask::Notify(payload));
     }
@@ -361,11 +366,12 @@ mod tests {
     }
 
     /// A NOTIFY from a device the worker had marked silent clears the mark, so its
-    /// next registration no longer polls from the start; one for an unknown SID
-    /// changes nothing.
+    /// next registration no longer polls from the start, and ends any unreachable
+    /// skip on it; one for an unknown SID changes nothing.
     #[test]
     fn a_notify_clears_the_silent_hint() {
-        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        // RFC 5737 TEST-NET-1: the memo is process-wide, so keep clear of real hosts.
+        let ip: IpAddr = "192.0.2.20".parse().unwrap();
         let key = (ip, Service::RenderingControl);
         let (inbox, mut inbox_rx) = tokio_mpsc::unbounded_channel();
         let registrations = HashMap::from([(
@@ -378,12 +384,29 @@ mod tests {
         let sids = HashMap::from([("uuid:known".to_string(), key)]);
         let mut silent = HashSet::from([ip]);
 
-        route_notify(payload("uuid:stranger"), &registrations, &sids, &mut silent);
+        let client = SonosClient::new();
+        client.mark_unreachable(ip);
+
+        route_notify(
+            payload("uuid:stranger"),
+            &registrations,
+            &sids,
+            &mut silent,
+            &client,
+        );
         assert!(silent.contains(&ip), "an unknown SID says nothing");
+        assert!(client.is_skipping(ip));
         assert!(inbox_rx.try_recv().is_err());
 
-        route_notify(payload("uuid:known"), &registrations, &sids, &mut silent);
+        route_notify(
+            payload("uuid:known"),
+            &registrations,
+            &sids,
+            &mut silent,
+            &client,
+        );
         assert!(!silent.contains(&ip), "the device delivers after all");
+        assert!(!client.is_skipping(ip), "a NOTIFY proves the device is up");
         assert!(matches!(inbox_rx.try_recv(), Ok(ToTask::Notify(_))));
     }
 

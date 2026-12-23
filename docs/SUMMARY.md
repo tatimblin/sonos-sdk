@@ -266,7 +266,8 @@ module is private; `SoapClient::get()` is `pub(crate)`.
 ```rust
 static SHARED_SOAP_CLIENT: LazyLock<SoapClient> = LazyLock::new(SoapClient::new);
 // SoapClient::new(): one ureq agent (1.5 s connect, 10 s response, 10 s body)
-// and an empty memo of hosts whose connect failed, skipped for 30 s.
+// and an empty memo of hosts whose connect failed, skipped for 30 s or until
+// they answer or are marked reachable.
 ```
 
 #### 3. Trait-Based Operations (sonos-api)

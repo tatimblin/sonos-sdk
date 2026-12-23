@@ -32,6 +32,8 @@ tracing = { workspace = true }
 reqwest = { workspace = true }
 # Raw-socket tests.
 tokio = { workspace = true, features = ["io-util"] }
+# `SonosClient::mark_unreachable`, to put a speaker in the unreachable memo.
+sonos-api = { path = "../sonos-api", version = "0.15.2", features = ["test-support"] }
 
 [lints]
 workspace = true

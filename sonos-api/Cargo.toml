@@ -18,6 +18,11 @@ quick-xml = { workspace = true, features = ["serialize"] }
 tracing = { workspace = true }
 ureq = { workspace = true }
 
+[features]
+# `SonosClient::mark_unreachable` and `is_skipping`, for tests that need a speaker
+# in the unreachable memo without waiting out a real connect timeout.
+test-support = []
+
 [dev-dependencies]
 # Used only by examples (cli_example, validate_rendering_control), which CI
 # compiles via `cargo clippy --all-targets`.

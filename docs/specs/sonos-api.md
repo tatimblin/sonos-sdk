@@ -199,7 +199,12 @@ pub struct SonosClient {
 **Invariants**:
 - Always holds a clone of the shared SOAP client
 - Cheap to clone and share across threads: `SoapClient` wraps a `ureq::Agent`, whose clones
-  share one connection pool
+  share one connection pool, and an `Arc` of the unreachable-host memo
+
+**Reachability**: `mark_reachable(ip)` tells the shared memo a speaker is up;
+`always_attempting()` returns a client that tries even a skipped speaker (§4.6). With the
+`test-support` feature, `mark_unreachable(ip)` and `is_skipping(ip)` let tests set and read
+the memo.
 
 **Ownership**: Created by users, owned by users. Multiple clients can coexist sharing the same underlying HTTP resources.
 
@@ -732,23 +737,47 @@ None of these are configurable; changing one means editing `SoapClient::new`.
 
 **Unreachable hosts are remembered** (`DeadHosts`, keyed by the URL's host). Without it each
 request to a speaker that is off or on another network paid the full connect timeout again,
-so a command touching several such speakers took tens of seconds.
+so a command touching several such speakers took tens of seconds. Each host keeps two
+instants, `failed_at` and `alive_at`:
 
-| Outcome of a request | Memo |
-|----------------------|------|
-| Connect timed out (`ureq::Timeout::Connect`), or `HostUnreachable`/`NetworkUnreachable`/`NetworkDown` | Host recorded with the time |
-| Any response, whatever its status (including a SOAP fault) | Host cleared |
+| What happened | Memo |
+|---------------|------|
+| Connect timed out (`ureq::Timeout::Connect`) or `HostUnreachable` | `failed_at` = now, unless `alive_at` is later than the moment the attempt began |
+| Any response, whatever its status (including a SOAP fault) | `alive_at` = now |
+| `SonosClient::mark_reachable(ip)` | `alive_at` = now |
+| `NetworkUnreachable`, `NetworkDown` | Unchanged: they describe this machine's network (Wi-Fi off, a VPN switching), and recording them would mark every speaker dead at once |
 | Refused connection, slow reply (receive timeout), other errors | Unchanged: the host answered, or the failure says nothing about reachability |
 
-For `DEAD_HOST_TTL` (30 s) after a host is recorded, `call`, `subscribe`, `renew` and
-`unsubscribe` to it return `SoapError::Network("{host} is unreachable (connect failed in the
-last 30 s)")` at once, with no network I/O; that is `ApiError::NetworkError` to callers. The
-first request after 30 s goes to the network again, so a long-lived process (`sonos-events`'
-retrying SUBSCRIBEs and polls) recovers on its own. The fast failures still advance a caller's
-retry backoff, so a speaker that wakes may be resubscribed up to one backoff step after the
-30 s ends. Two requests racing to a host not yet recorded can each pay one connect timeout. The
-memo is per process and in memory only. Tests cover the window by back-dating a recorded
-failure.
+A host is skipped while `failed_at` is under `DEAD_HOST_TTL` (30 s) old and later than
+`alive_at`. While it is, `call`, `subscribe`, `renew` and `unsubscribe` to it return
+`SoapError::Network("{host} is unreachable (connect failed in the last 30 s)")` at once, with
+no network I/O; that is `ApiError::NetworkError` to callers. The first request after 30 s goes
+to the network again.
+
+Two rules keep the memo from blocking a speaker that is back:
+
+- **Proof from elsewhere ends the skip.** `SonosClient::mark_reachable(ip)` sets `alive_at`.
+  sonos-sdk calls it for every speaker it has just read from the network (an SSDP reply and
+  description fetch, or a `from_ips()` description fetch), and sonos-events for every NOTIFY on
+  a known SID. Both arrive over other HTTP clients, so the memo would not see them otherwise.
+  Before, a speaker whose connect timed out while it woke was skipped for 30 s even after it
+  answered SSDP, and `from_ips()` built a system without its topology.
+- **A late failure is ignored.** `exchange` notes when each attempt began, and a failure whose
+  attempt began before `alive_at` is not recorded: a connect that was already timing out says
+  nothing about the host as it is now (`test_late_failure_after_a_mark_is_ignored`).
+
+**Clients that always attempt.** `SonosClient::always_attempting()` returns a client that skips
+the check but still updates the memo (`SoapClient::skip_dead` off). The flag lives on the
+handle, not in `exchange`'s callers, so a `ManagedSubscription` created through such a client
+renews and unsubscribes the same way. sonos-events uses one for its SUBSCRIBEs and polls: its
+own backoff already paces a missing speaker, and the first attempt after the speaker answers
+must go out rather than wait out the 30 s. Every other caller keeps the fast failure.
+
+Two requests racing to a host not yet recorded can each pay one connect timeout. The memo is
+per process and in memory only. Tests cover the window by back-dating a recorded failure. With
+the `test-support` feature, `SonosClient::mark_unreachable(ip)` records a failure and
+`is_skipping(ip)` reads the memo, so other crates' tests can put a speaker in it without a
+real timeout.
 
 **Control responses** go through `control_result(status, body, action)`:
 
@@ -799,7 +828,9 @@ not a reason to abandon a working subscription.
 | `call` returns `String` | Return a parsed tree | Response shape belongs to the operation; the transport only answers "did the device refuse?" |
 | Global singleton | Per-client agents | Shares one pool across every client and thread |
 | Fixed timeouts | Caller-configurable | No caller has needed different values |
-| Memo unreachable hosts for 30 s | Retry every request | Each retry cost a full connect timeout. A speaker that wakes inside the window is skipped for at most 30 s |
+| Memo unreachable hosts for 30 s | Retry every request | Each retry cost a full connect timeout. A speaker that wakes inside the window is skipped until it answers a request that skips the check, something marks it reachable, or the 30 s end |
+| Keep `alive_at` beside `failed_at` | Clear the host on a response | A connect that began before the host was proven alive can fail after it, and clearing could not tell that failure from a new one |
+| `always_attempting()` per handle | A flag per call, or bypass in the GENA path | A handle carries it into the `ManagedSubscription`s it creates, and only callers that pace their own retries ask for it |
 | Fall back to the requested timeout | Fail on a bad `TIMEOUT` header | Tolerates non-compliant firmware |
 
 ### 4.7 Feature: Browsing ContentDirectory containers
@@ -1328,6 +1359,9 @@ There are no spans. The natural structure, if `execute_enhanced` is instrumented
 |--------|------|---------|-------------|
 | Validation level | `ValidationLevel` | `Basic` | Controls request validation depth. Only `None` and `Basic` exist |
 | Subscription timeout | `u32` (seconds) | 1800 | UPnP subscription duration. `subscribe()` hard-codes it; `subscribe_with_timeout()` takes it |
+
+Cargo feature `test-support` (off by default) adds `SonosClient::mark_unreachable` and
+`is_skipping`. sonos-sdk's `test-support` turns it on.
 
 ### 12.2 Environment Variables
 

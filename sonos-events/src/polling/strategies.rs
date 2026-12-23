@@ -38,9 +38,11 @@ pub(crate) enum DeviceStatePoller {
 }
 
 impl DeviceStatePoller {
-    /// A poller that talks to real speakers.
+    /// A poller that talks to real speakers. Its polls go out even to a speaker in
+    /// sonos-api's unreachable memo: polling is how a registration notices the
+    /// speaker is back, and its own backoff already paces the attempts.
     pub(crate) fn new() -> Self {
-        Self::Sonos(SonosClient::new())
+        Self::Sonos(SonosClient::new().always_attempting())
     }
 
     /// Poll the current state of `service` on the speaker at `ip`.

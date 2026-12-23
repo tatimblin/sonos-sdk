@@ -50,6 +50,23 @@ fn display_name(device: &Device) -> String {
     }
 }
 
+/// Tell the SOAP client's unreachable memo that `devices` just answered.
+///
+/// Each was read from the network a moment ago (an SSDP reply and a description
+/// fetch, or a fetch from a known IP), which sonos-discovery does with its own
+/// HTTP client. A connect failure the SOAP client recorded earlier would otherwise
+/// fail every request to the speaker for up to 30 s, including the topology fetch
+/// that follows. Devices read from the disk cache prove nothing and are not passed.
+fn mark_reachable(devices: &[Device]) {
+    let client = SonosClient::new();
+    for ip in devices
+        .iter()
+        .filter_map(|d| d.ip_address.parse::<IpAddr>().ok())
+    {
+        client.mark_reachable(ip);
+    }
+}
+
 /// Save the discovery cache, logging rather than failing on error.
 ///
 /// A missing cache only costs the next run an SSDP sweep, so it is not fatal,
@@ -288,6 +305,7 @@ impl SonosSystem {
                     );
                     (cached.devices, cached.topology_ip)
                 } else {
+                    mark_reachable(&fresh);
                     save_cache(&fresh, cached.topology_ip);
                     (fresh, cached.topology_ip)
                 }
@@ -300,6 +318,7 @@ impl SonosSystem {
                         "no Sonos devices found on the network".to_string(),
                     ));
                 }
+                mark_reachable(&fresh);
                 save_cache(&fresh, None);
                 (fresh, None)
             }
@@ -352,6 +371,7 @@ impl SonosSystem {
         probe: TopologyProbe,
     ) -> Result<Self, SdkError> {
         let mut devices = lookup(ips);
+        mark_reachable(&devices);
         let ips = devices.iter().filter_map(|d| d.ip_address.parse().ok());
         let topology = race_topology(&topology_candidates(ips, None), &probe);
 
@@ -367,7 +387,9 @@ impl SonosSystem {
                 })
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
-                devices.extend(lookup(missing));
+                let found = lookup(missing);
+                mark_reachable(&found);
+                devices.extend(found);
             }
         }
 
@@ -938,6 +960,8 @@ impl SonosSystem {
             );
             return;
         }
+
+        mark_reachable(&devices);
 
         // 2. Register devices with state manager (required for property tracking)
         if let Err(e) = self.state_manager.add_devices(devices.clone()) {
@@ -2591,6 +2615,36 @@ mod tests {
 
         assert!(system.speaker("RINCON_B").is_some());
         assert_eq!(system.speakers().len(), 2);
+    }
+
+    /// A speaker whose connect failed a moment ago, and that answers its
+    /// device description now, is asked for topology rather than skipped by the
+    /// SOAP client's unreachable memo.
+    #[test]
+    fn test_from_ips_reaches_a_speaker_the_memo_was_skipping() {
+        // RFC 5737 TEST-NET-1, used by no other test: the memo is process-wide.
+        let ip = Ipv4Addr::new(192, 0, 2, 70);
+        let (lookup, household_probe) =
+            household(&[("RINCON_A", "192.0.2.70", false)], &["192.0.2.70"]);
+        // Fails at once for a skipped speaker, as the real topology fetch does.
+        let probe: TopologyProbe = Arc::new(move |speaker| {
+            let skipped = SonosClient::new().is_skipping(speaker.parse().unwrap());
+            if skipped {
+                Err(sonos_api::ApiError::NetworkError("skipped".into()))
+            } else {
+                household_probe(speaker)
+            }
+        });
+        SonosClient::new().mark_unreachable(IpAddr::V4(ip));
+
+        let system = SonosSystem::from_ips_with(vec![ip], lookup, probe).unwrap();
+
+        assert_eq!(
+            system.state_manager.group_count(),
+            1,
+            "topology was skipped"
+        );
+        assert!(!SonosClient::new().is_skipping(IpAddr::V4(ip)));
     }
 
     /// Finding only the hidden half of a stereo pair is finding no speaker.
