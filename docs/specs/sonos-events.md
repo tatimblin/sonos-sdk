@@ -74,8 +74,9 @@ stream of `EnrichedEvent`s.
 - [x] A re-acquire racing a teardown registers after the teardown's unregister, never before
 - [x] A failed acquire holds nothing and registers nothing
 - [x] A NOTIFY sent to the callback URL comes out of the event receiver
-- [x] A subscription with no first NOTIFY within 15 s polls; one that delivered its first NOTIFY
-      never polls for being idle
+- [x] A subscription with no NOTIFY within 1 s of its SUBSCRIBE polls for its first state at
+      once, and one with none within 15 s reports its device silent; one that delivered its
+      first NOTIFY never polls for being idle
 - [x] A subscription the speaker forgot (RENEW answered 412, or expired) is resubscribed
 - [x] Invalid NOTIFYs are rejected with the right status; oversized bodies before being buffered
 - [x] The pending-event buffer cannot grow without bound from unrecognised SIDs
@@ -487,7 +488,8 @@ impl Machine {
 One registration's state, as a pure state machine. `handle` takes an input and the current
 instant and returns the actions to carry out; it does no I/O and reads no clock.
 `next_deadline` is the earliest instant at which a `Tick` has something to do (a SUBSCRIBE
-retry, a RENEW, the first-NOTIFY deadline or a poll), or `None`.
+retry, a RENEW, the first-poll or silent-report time of a SID with no NOTIFY yet, or a poll),
+or `None`.
 
 | `Input` | Meaning |
 |---------|---------|
@@ -511,13 +513,14 @@ retry, a RENEW, the first-NOTIFY deadline or a poll), or `None`.
 | `StartPolling`, `StopPolling` | Polling turns on (forget the last polled state) or off |
 | `Poll` | Read the service's state |
 | `DeliverPolled` | Deliver the state just polled, if it changed |
-| `ReportSilent` | Tell the worker the device missed its first-NOTIFY deadline |
+| `ReportSilent` | Tell the worker the device missed its first-NOTIFY deadline (once per SID) |
 
 `Timing` holds the tunables; production uses `Timing::default()`:
 
 | Field | Default | Use |
 |-------|---------|-----|
-| `first_notify` | 15 s | How long after a successful SUBSCRIBE the first NOTIFY may take |
+| `first_poll` | 1 s | How long after a successful SUBSCRIBE the first NOTIFY may take before polling starts, first poll at once |
+| `first_notify` | 15 s | How long after a successful SUBSCRIBE the first NOTIFY may take before the device is reported silent |
 | `poll_interval` | 5 s | Polling interval while polls succeed |
 | `poll_max` | 30 s | Longest polling interval after repeated poll failures |
 | `retry_base` | 2 s | First retry delay after a failed SUBSCRIBE or RENEW |
@@ -643,12 +646,13 @@ worker loop                                             src/worker.rs
         │
         ▼  (registration task)
 task::run                                               src/registration/task.rs
-  Machine::handle(Start { blocked }) -> [Subscribe] (+ StartPolling if blocked)
+  Machine::handle(Start { blocked }) -> [Subscribe] (+ StartPolling, first poll now, if blocked)
   SUBSCRIBE on spawn_blocking
     Ok  -> Subscribed { sid, renew_in } -> Bind(sid) -> FromTask::Bind
              worker: sids[sid] = key, then EventRouter::register(sid)
-           renewal due after renew_in; first-NOTIFY deadline 15 s from now
-    Err -> SubscribeFailed -> StartPolling; SUBSCRIBE retried after retry_backoff (§3.4)
+           renewal due after renew_in; no NOTIFY by 1 s: poll now; by 15 s: ReportSilent
+    Err -> SubscribeFailed -> StartPolling (first poll in 5 s); SUBSCRIBE retried after
+           retry_backoff (§3.4)
 ```
 
 **The order of 1 and 2 is the one load-bearing rule of the facade.** A teardown unregisters the
@@ -809,8 +813,9 @@ next to the call, before the error is flattened to text for the machine. On `gon
   request; doing it also marks the old `ManagedSubscription` inactive, so dropping it later
   sends nothing;
 - the machine emits `Unbind(old_sid)` and `Subscribe`, and the subscription becomes `Pending`;
-- the new SID is bound on `Subscribed` and re-arms the first-NOTIFY deadline, because a working
-  old SID says nothing about the new one (`resubscribing_rearms_the_first_notify_check`);
+- the new SID is bound on `Subscribed` and re-arms the first-poll and silent-report times,
+  because a working old SID says nothing about the new one
+  (`resubscribing_rearms_the_first_notify_check`);
 - polling starts only if that SUBSCRIBE fails (`a_failed_resubscribe_polls`), and the
   SUBSCRIBE is then retried with backoff like any failed one.
 
@@ -822,9 +827,10 @@ rather than the 412, triggered the resubscribe.
 ### 3.4 Secondary Flow: polling fallback (start and stop)
 
 ```
- Start { blocked: true }  (the worker's silent hint) ──┐
- SUBSCRIBE failed (first, retry or resubscribe) ───────┼─▶ Action::StartPolling
- no NOTIFY on the live SID by its first-NOTIFY deadline┘     (+ ReportSilent, for this one)
+ Start { blocked: true }  (the worker's silent hint) ──┐  first poll at once
+ SUBSCRIBE failed (first, retry or resubscribe) ───────┼─▶ Action::StartPolling  first poll in 5 s
+ no NOTIFY on the live SID 1 s after its SUBSCRIBE ────┘  first poll at once
+ still none 15 s after its SUBSCRIBE ─▶ Action::ReportSilent (once; polling carries on)
                                                         │
                                                         ▼
             Tick at the next poll ─▶ Action::Poll ─▶ DeviceStatePoller::poll (spawn_blocking)
@@ -843,15 +849,25 @@ machine tracks, per SID, whether its first NOTIFY has arrived (`Heard`):
 
 | State | Set by | Polling |
 |-------|--------|---------|
-| `Live`, `Heard::Waiting { deadline }` | `Subscribed` (every new SID) | At `deadline` (15 s after the SUBSCRIBE returned), if not already polling: `ReportSilent` and `StartPolling` |
+| `Live`, `Heard::Waiting { poll_at, report_at, reported }` | `Subscribed` (every new SID) | At `poll_at` (1 s after the SUBSCRIBE returned), if not already polling: `StartPolling`, first poll at once. At `report_at` (15 s), once: `ReportSilent`, and polling goes on |
 | `Live`, `Heard::Yes` | `Notified` on the live SID | Never for silence (`idle_after_the_first_notify_never_polls`) |
-| `None { retry_at }` | `SubscribeFailed` | At once; the SUBSCRIBE is retried at `retry_at` |
+| `None { retry_at }` | `SubscribeFailed` | On, first poll in 5 s; the SUBSCRIBE is retried at `retry_at` |
 | `Pending` | `Start`, a retry, or a `gone` RENEW | Unchanged |
 
 UPnP sends an initial NOTIFY with the full state right after every SUBSCRIBE; in the live run
-each arrived within about 100 ms. A SID with none after 15 s cannot deliver events: a firewall,
-or a callback URL the speaker cannot reach. Polling then starts, and the subscription is kept:
-renewals go on, and its first NOTIFY, however late, stops polling.
+each arrived within about 100 ms. One that has not come within 1 s may yet come, but the
+consumer is waiting for a first state, so the registration polls for it at once and every 5 s
+after, and the subscription is kept: renewals go on, and its first NOTIFY, however late, stops
+polling. A SID with none after 15 s cannot deliver events: a firewall, or a callback URL the
+speaker cannot reach. Then the device is reported silent, once, so the worker's next
+registration for it polls from the start (§4.3).
+
+Before, polling began only at 15 s and its first poll went out 5 s later, so a speaker behind a
+firewall showed no state for 20 s after a watch began, and one whose NOTIFY was late but came
+showed none until it did. The cost of the change is the polls a late-but-working speaker gets
+between 1 s and its NOTIFY: one SOAP request per 5 s for a few seconds. A NOTIFY on time, which
+is nearly every one, still costs no poll (`first_state_within_a_second_whenever_the_notify_comes`
+runs a NOTIFY at 0.3, 3 and 21 s and none at all).
 
 The cost: a speaker that silently stops delivering after its first NOTIFY is not noticed until
 something else reveals it. For a reboot that is a BootSeq change in a topology event, when one is
@@ -862,7 +878,10 @@ server is never noticed (§14.1). Polling every idle speaker to cover those case
 rule removed.
 
 **Entering polling.** `start_polling` does nothing if polling is already on, so the three
-triggers never stack. The first poll goes out one `poll_interval` (5 s) after polling starts.
+triggers never stack. Where the first poll goes out depends on the trigger: at once for a
+missing first NOTIFY and for the silent hint, since in both the consumer has no state yet and
+the speaker answers polls; one `poll_interval` (5 s) after a failed SUBSCRIBE, which usually
+means the speaker cannot be reached, so a poll at once would fail too.
 `StartPolling` makes the task forget the last polled state, so the first poll of each run is
 delivered even if it matches what an earlier run last saw.
 
@@ -1056,29 +1075,33 @@ caller may subscribe knowing events have somewhere to land.
 
 #### What
 
-Each subscription must deliver its first NOTIFY within 15 s of the SUBSCRIBE returning, or its
-registration polls, keeping the subscription. The worker remembers a device that missed the
-deadline, so the device's next registration polls from the start while it subscribes.
+A subscription with no NOTIFY 1 s after its SUBSCRIBE returned polls for its first state, first
+poll at once, keeping the subscription. One with none after 15 s is reported silent. The worker
+remembers a silent device, so its next registration polls from the start, first poll at once,
+while it subscribes.
 
 #### Why
 
 UPnP sends an initial full-state NOTIFY right after every SUBSCRIBE, so a SID with none after
 15 s cannot deliver events: a firewall, or a callback URL the speaker cannot reach. Waiting
-for silence after that point would poll every idle speaker (§3.4). Remembering the device
-saves its later registrations, for other services, their own 15 s of stale state.
+for silence after that point would poll every idle speaker (§3.4). The consumer, though, is
+waiting for a first state from the moment it watches, and the 15 s were all spent showing
+nothing; polling from 1 s gives it one then. Remembering the device saves its later
+registrations, for other services, even that second.
 
 #### How
 
-1. `Subscribed` sets `Heard::Waiting { deadline: now + first_notify }` for the new SID
-   (`src/registration/machine.rs`).
+1. `Subscribed` sets `Heard::Waiting { poll_at: now + first_poll, report_at: now +
+   first_notify, reported: false }` for the new SID (`src/registration/machine.rs`).
 2. A NOTIFY on that SID sets `Heard::Yes`, and stops polling if it was on.
-3. A `Tick` at the deadline with polling off emits `ReportSilent` and `StartPolling`
-   (`no_first_notify_polls_and_reports_the_device`). While polling is already on the deadline
-   is not scheduled at all.
+3. A `Tick` at `poll_at` with polling off emits `StartPolling` and, in the same tick, `Poll`.
+   A `Tick` at `report_at` emits `ReportSilent` and sets `reported`, so it goes out once per
+   SID, whether or not polling was already on for another reason
+   (`no_first_notify_polls_and_reports_the_device`).
 4. The task sends `FromTask::Silent { ip }`, and the worker adds the IP to `silent`
    (`src/worker.rs`).
 5. A later `Command::Subscribe` for that IP, for any service, starts its task with
-   `Start { blocked: true }`: it subscribes and polls at once, first poll one interval later
+   `Start { blocked: true }`: it subscribes and polls at once, first poll at once
    (`start_on_a_blocked_device_polls_at_once`). Its own first NOTIFY stops the polling.
 6. `route_notify` removes the IP from `silent` for every NOTIFY it routes from the device,
    and calls `SonosClient::mark_reachable` for it: the NOTIFY proves the speaker is up, so a
@@ -1097,7 +1120,8 @@ reached through `next_deadline` like any other; the hint is one set on the worke
 | Deadline per SID, in the machine | A monitor task scanning every registration | No task and no lock; the deadline is one more `next_deadline` |
 | Silent hint cleared by any NOTIFY from the device | A verdict cached for the process lifetime | A device that starts delivering is believed at once |
 | Keep the subscription while polling | Drop it | Its first NOTIFY, if late, returns the registration to events |
-| 15 s wait | 5 s | The initial NOTIFY normally takes ~100 ms; 15 s leaves margin for a slow device |
+| Poll for the first state at 1 s | Poll only once the device is judged silent | The initial NOTIFY normally takes ~100 ms, so 1 s rarely costs a poll; waiting cost every firewalled watch 20 s with no state |
+| Report silent at 15 s | 5 s | The silent mark makes every later registration on the device poll; 15 s leaves margin for a slow device before marking it |
 | Event-based detection | Active probing of the callback port | Uses the UPnP flow that has to happen anyway |
 | Per-device hint | Global status | Networks can be asymmetric |
 | No cap on the silent set | A fixed cap with eviction | One entry per device the consumer watched that missed a deadline; a household has at most 32 players |
@@ -1369,8 +1393,8 @@ one `Machine` (`src/registration/machine.rs`).
 #### Polling
 
 ```
-            SubscribeFailed, or Start { blocked: true },
-            or first-NOTIFY deadline passed (+ ReportSilent)
+            SubscribeFailed (next = +5 s), Start { blocked: true }
+            or 1 s with no NOTIFY on the live SID (next = now)
  ┌─────┐ ──────────────────────────────────────────────▶ ┌─────────────────────────┐
  │ Off │                                                  │ On { next, errors }     │──┐ Tick at next: Poll
  └─────┘ ◀────────────────────────────────────────────── └─────────────────────────┘◀─┘ Polled: errors = 0, next = +5 s
@@ -1384,7 +1408,7 @@ one `Machine` (`src/registration/machine.rs`).
 |--------------|-------------|------------|
 | `Pending` | Subscribing: the first attempt, or a resubscribe after a `gone` RENEW | Subscribing while polling: a blocked start, or a retry after a failure |
 | `None { retry_at }` | Unreachable: a failed SUBSCRIBE always turns polling on | Polling; the SUBSCRIBE is retried at `retry_at` |
-| `Live`, `Heard::Waiting` | Subscribed, first-NOTIFY deadline armed | Polling until this SID's first NOTIFY (blocked start, retried SUBSCRIBE, or deadline passed) |
+| `Live`, `Heard::Waiting` | Subscribed, under 1 s ago: first poll and silent report armed | Polling until this SID's first NOTIFY (blocked start, retried SUBSCRIBE, or 1 s passed); the silent report goes out at 15 s unless already sent |
 | `Live`, `Heard::Yes` | On events, idle or not | Unreachable: the NOTIFY that set `Yes` also stopped polling |
 | `Closed` | Finished once no GENA request is in flight | Waiting for the poll in flight, whose result is dropped |
 
@@ -1584,10 +1608,11 @@ Pure: each test builds a `Machine` with `Timing::default()`, feeds it inputs at 
 | Test | Guards |
 |------|--------|
 | `start_subscribes_without_polling` | `Start` sends one SUBSCRIBE; nothing is due while it is out |
-| `start_on_a_blocked_device_polls_at_once` | The silent hint polls from the start, first poll 5 s later, while subscribing |
-| `subscribe_binds_the_sid_and_arms_renewal_and_first_notify` | `Subscribed` binds the SID and arms both deadlines |
+| `start_on_a_blocked_device_polls_at_once` | The silent hint polls from the start, first poll at once, while subscribing |
+| `subscribe_binds_the_sid_and_arms_renewal_and_first_notify` | `Subscribed` binds the SID; the first poll (1 s) comes before the silent report and the renewal |
 | `idle_after_the_first_notify_never_polls` | L1: after a first NOTIFY, silence never means polling |
-| `no_first_notify_polls_and_reports_the_device` | The 15 s deadline polls and emits `ReportSilent` |
+| `no_first_notify_polls_and_reports_the_device` | No NOTIFY by 1 s polls at once; `ReportSilent` goes out once, at 15 s |
+| `first_state_within_a_second_whenever_the_notify_comes` | A first NOTIFY at 0.3, 3 and 21 s and never: when the first state is delivered, how many polls, how many reports |
 | `a_notify_stops_polling` / `a_notify_on_another_sid_is_ignored` | Only the live SID's NOTIFY counts |
 | `a_failed_subscribe_polls_and_is_retried_until_events_flow` | L7: poll, retry with backoff, back to events on the new SID's first NOTIFY |
 | `retry_backoff_doubles_up_to_the_cap` / `poll_delay_backs_off_to_the_cap` | The two backoff curves |
@@ -1605,7 +1630,7 @@ Pure: each test builds a `Machine` with `Timing::default()`, feeds it inputs at 
 
 ### 8.3 Registration task tests (`src/registration/task.rs`)
 
-A `Harness` spawns `task::run` on a Tokio test runtime with fast `Timing` (first NOTIFY 400 ms,
+A `Harness` spawns `task::run` on a Tokio test runtime with fast `Timing` (first poll 100 ms, silent report 400 ms,
 polls every 50 ms, caps at 200 ms, retries from 50 ms), holds the worker's side of both
 channels, and reads events from the consumer's side. Tests that need a speaker run against
 `FakeSpeaker` on `127.0.0.1:1400` under `speaker_port()`; tests that only poll target
@@ -1891,7 +1916,8 @@ None public. `SonosEventManager::new` always uses `Config::default()` (`src/work
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `Config::callback_port_range` | `(u16, u16)` | `(3400, 3500)` | Ports tried for the callback server |
-| `Timing::first_notify` | `Duration` | 15 s | First-NOTIFY wait per SID |
+| `Timing::first_poll` | `Duration` | 1 s | Wait for a first NOTIFY before polling for the first state |
+| `Timing::first_notify` | `Duration` | 15 s | Wait for a first NOTIFY before reporting the device silent |
 | `Timing::poll_interval` | `Duration` | 5 s | Polling interval (fixed) |
 | `Timing::poll_max` | `Duration` | 30 s | Cap on the poll error backoff |
 | `Timing::retry_base` | `Duration` | 2 s | First SUBSCRIBE/RENEW retry delay, doubling |

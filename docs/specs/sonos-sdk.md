@@ -511,7 +511,7 @@ pub enum WatchMode {
 `mode_reader` (`src/property/handles.rs`), which asks
 `StateManager::is_polling(ip, service)` about the subscription the handle holds — the
 coordinator's for a `PerCoordinator` property. `sonos-events` switches a subscription to
-polling when its NOTIFYs cannot arrive (no first NOTIFY within 15 s of the SUBSCRIBE, a
+polling when its NOTIFYs cannot arrive (no first NOTIFY within 1 s of the SUBSCRIBE, a
 failed SUBSCRIBE, which is retried meanwhile, or a device that already missed a first NOTIFY)
 and back when one arrives on its live subscription, and tells nobody; but every `EnrichedEvent` carries its `EventSource`, and the state worker
 records the source of each subscription's latest update ([sonos-state.md](sonos-state.md)).

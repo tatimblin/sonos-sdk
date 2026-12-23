@@ -24,7 +24,7 @@ If a firewall blocks incoming connections to your machine, step 3 fails silently
 
 The SDK detects this and falls back to polling. You don't need to change your code — `watch()` and `sonos.iter()` work the same way regardless of whether values arrive via push or poll.
 
-**How detection works:** detection needs no probe traffic. A Sonos speaker sends a full-state event right after every subscription, so after each one the SDK waits up to **15 seconds** for it. If none arrives, that subscription switches to polling (the subscription is kept), and the speaker is remembered as silent, so later subscriptions to it poll from the start instead of waiting again. Any event that does arrive from the speaker clears that mark and stops polling for its subscription.
+**How detection works:** detection needs no probe traffic. A Sonos speaker sends a full-state event right after every subscription, usually within a tenth of a second. If none has arrived after **1 second**, that subscription polls the speaker at once, so you get its current state without waiting, and keeps polling until an event arrives (the subscription is kept). If none has arrived after **15 seconds**, the speaker is remembered as silent, so later subscriptions to it poll from the start instead of waiting again. Any event that does arrive from the speaker clears that mark and stops polling for its subscription.
 
 A speaker sends events only when something changes, so a speaker that goes quiet after its first event is idle, not blocked, and stays on push events. The SDK also polls a speaker whose subscription request failed, keeps retrying the subscription (backing off up to 2.5 minutes), and goes back to push events once one succeeds and its first event arrives.
 

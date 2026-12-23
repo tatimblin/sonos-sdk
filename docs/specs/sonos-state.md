@@ -230,7 +230,7 @@ reference to `StateManager`. Every `iter()` registers a **new subscriber with it
 receiver. `StateManager` is not `Clone`; the SDK shares it as an `Arc<StateManager>`.
 
 **Why `deliveries`**: `sonos-events` falls back to polling a subscription whose NOTIFYs cannot
-arrive (no first NOTIFY within 15 s, a failed SUBSCRIBE, or a device that already missed a
+arrive (no first NOTIFY within 1 s, a failed SUBSCRIBE, or a device that already missed a
 first NOTIFY), and returns to events when one arrives, without telling anyone. The event worker records each
 event's `EventSource` against its `(ip, service)` — `Delivery::Poll` for `PollingDetection`,
 `Delivery::Notify` for `UPnPNotification` — before any filtering, since a polled update nobody watches is still
